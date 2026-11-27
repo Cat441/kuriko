@@ -353,7 +353,7 @@ describe("gateway", () => {
     });
     assert.equal(r.error, false, JSON.stringify(r.body));
     assert.equal(r.body.state, "ready"); // a pages-only tool got Kuriko's server and Dockerfile, so it built
-    assert.match(r.body.style, /index\.html doesn't link \.\/_kuriko\/ui\.css/); // a nudge toward the shared look
+    assert.match(r.body.style, /index\.html doesn't use Kuriko's UI kit or stylesheet/); // a nudge toward the shared look
     assert.match(r.body.preview, /\/tools\/pages\?preview=d-/);
     assert.equal((await sql`select message from deployments where id = ${r.body.deploy}`)[0]!.message, "First page");
 

@@ -12,6 +12,16 @@ COPY packages/adapters/local/package.json packages/adapters/local/
 COPY packages/adapters/gcp/package.json packages/adapters/gcp/
 RUN npm ci --omit=dev --workspace=@kuriko/gateway --include-workspace-root=false --ignore-scripts --no-audit --no-fund
 
+# The UI kit tools import from ./_kuriko/ui/ (packages/ui-kit), built here so the image serves it.
+FROM node:22.23.0-bookworm-slim@sha256:d9f850096136edbc402debdd8729579a288aac64574ada0ff4db26b6ae58b0b2 AS ui-kit
+WORKDIR /app
+COPY package.json package-lock.json ./
+COPY packages/ui-kit/package.json packages/ui-kit/
+RUN npm ci --workspace=@kuriko/ui-kit --include-workspace-root=false --ignore-scripts --no-audit --no-fund
+COPY packages/ui-kit packages/ui-kit
+COPY apps/gateway/src/ui.css apps/gateway/src/ui.css
+RUN npm run build -w @kuriko/ui-kit
+
 FROM node:22.23.0-bookworm-slim@sha256:d9f850096136edbc402debdd8729579a288aac64574ada0ff4db26b6ae58b0b2
 ENV NODE_ENV=production
 WORKDIR /app
@@ -19,6 +29,7 @@ WORKDIR /app
 COPY --from=deps /app ./
 COPY packages ./packages
 COPY apps/gateway ./apps/gateway
+COPY --from=ui-kit /app/packages/ui-kit/dist ./packages/ui-kit/dist
 COPY LICENSE NOTICE ./
 USER node
 EXPOSE 3939
