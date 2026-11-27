@@ -599,7 +599,10 @@ describe("gateway", () => {
     const ok = await post(pass, "/t/hello/x");
     assert.equal(ok.status, 303);
     assert.equal(ok.headers.get("location"), "/t/hello/x");
-    assert.match(ok.headers.get("set-cookie") ?? "", /^kuriko_pass=.+; Path=\/t\/; Max-Age=\d+; HttpOnly; SameSite=Lax/);
+    // Partitioned even over plain http on localhost, as when running locally: browsers treat localhost
+    // as secure, and refuse a Lax cookie inside Kuriko's page (the tool's address is another site),
+    // which sent the tool's frame round sign-in in a loop.
+    assert.match(ok.headers.get("set-cookie") ?? "", /^kuriko_pass=.+; Path=\/t\/; Max-Age=\d+; HttpOnly; Secure; SameSite=None; Partitioned$/);
     // Over https it's a __Host- cookie (Secure, Path=/, no Domain), so no other host can plant one.
     const hostCookie = (await post(pass, "/t/hello/", hello, { "x-forwarded-proto": "https" })).headers.get("set-cookie") ?? "";
     assert.match(hostCookie, /^__Host-kuriko_pass=.+; Path=\/; Max-Age=\d+; HttpOnly; Secure; SameSite=None; Partitioned$/);

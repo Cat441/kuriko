@@ -98,7 +98,7 @@ That starts everything on your machine. When it's ready:
    ```bash
    claude mcp add --transport http kuriko-local http://localhost:3939/mcp
    ```
-3. Ask Claude for a tool.
+3. Ask Claude for a tool, for example: "a pipeline board of the deals in the demo database, grouped by stage, where I can leave a note on a deal". `npm run try` prints what to try after that, as other people with other access.
 
 Tools build and run in Docker, as they would in a real install. Ctrl-C stops it; `npm run dev:down` stops the rest.
 

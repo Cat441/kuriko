@@ -88,8 +88,12 @@ Kuriko is running on this machine.
        claude mcp add --transport http kuriko-local ${GATEWAY}/mcp
      then run /mcp in Claude Code and sign in as dan.
 
-  3. Ask Claude: "Make me a Kuriko tool: a page that greets whoever opens it."
+  3. Ask Claude: "Make me a Kuriko tool: a pipeline board of the deals in the demo database,
+     grouped by stage with a total for each, where I can leave a note on a deal."
      It deploys a preview; ask it to publish, then open the tool from ${WEB}.
+     dan is in sales, which sees deals with contact emails masked (•••). Ask Claude to share it
+     with everyone, then sign in as tariq (finance too): the same tool shows the emails. priya
+     (support) can't open it at all, because her grants don't cover deals.
 
 Tools build and run in Docker (the first build pulls node:24-slim, so it takes a minute).
 Ctrl-C stops Kuriko. \`npm run dev:down\` also stops Keycloak and Postgres.

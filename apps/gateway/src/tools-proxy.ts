@@ -50,6 +50,8 @@ const cookieNames = (secure: boolean) => ({
   path: (toolPrefix: string) => (secure ? "/" : `${toolPrefix}/`),
   passPath: secure ? "/" : "/t/",
 });
+/** localhost or a name under it, with any port: a secure context to browsers even over plain http. */
+const isLocalhost = (host: string | undefined) => !!host && /^([a-z0-9-]+\.)*localhost(:\d+)?$/i.test(host);
 /** Kuriko's cookies in either form: never forwarded to a tool, and never accepted from one. */
 const isKurikoCookie = (name: string) => /^(__host-)?kuriko_/i.test(name);
 const PREVIEW_PARAM = "kuriko-preview";
@@ -110,9 +112,12 @@ export function createToolsProxy(o: ToolsProxyOptions) {
   /**
    * Kuriko shows tools inside its own page, where a tool's address is a cross-site frame. Partitioned
    * cookies (CHIPS) work there, and only there: the cookie set inside Kuriko's page is kept apart
-   * from every other site's, so it can't follow anyone around. Plain http (local) can't use them.
+   * from every other site's, so it can't follow anyone around. Running locally too: browsers treat
+   * localhost as secure even over plain http, and a tool's address (t-….localhost) is another site
+   * from kuriko-web's (localhost), so a Lax cookie is refused in the frame and the tool goes round
+   * sign-in in a loop. Only plain http anywhere else (no browser would keep a Secure cookie) is Lax.
    */
-  const attrs = (req: IncomingMessage) => (secure(req) ? "; HttpOnly; Secure; SameSite=None; Partitioned" : "; HttpOnly; SameSite=Lax");
+  const attrs = (req: IncomingMessage) => (secure(req) || isLocalhost(req.headers.host) ? "; HttpOnly; Secure; SameSite=None; Partitioned" : "; HttpOnly; SameSite=Lax");
   const notShared = (res: ServerResponse, toolId: string) =>
     page(res, 404, "Not shared with you", `There's no tool called “${escape(toolId)}” that you can open. If someone sent you this link, ask them to share it.`);
 
