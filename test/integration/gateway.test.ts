@@ -220,6 +220,9 @@ describe("gateway", () => {
     const guide = (await as("priya")).instructions() ?? "";
     for (const step of ["register_tool", "./_kuriko/sdk.js", "./_kuriko/ui.css", "X-Forwarded-Prefix", "deploy_files", "deploy_tool", "storage.googleapis.com", "deploy_status", "publish_tool"])
       assert.ok(guide.includes(step), step);
+    // Each file is written once, into the call, and a change sends only what changed.
+    assert.match(guide, /Write each file once, straight into the deploy_files call/);
+    assert.match(guide, /only the files you changed/);
   });
 
   test("whoami reflects IdP groups mapped through Postgres policy", async () => {
