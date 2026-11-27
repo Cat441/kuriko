@@ -98,7 +98,7 @@ Installs pull Kuriko's images through a pull-only registry that checks an access
 
 **The gateway never calls Kuriko.** kuriko-web calls it only for the usage report, with an ID that can send reports and nothing else (not the access key). The web framework's and sign-in library's own telemetry is off. Tool analytics stay in the install's own database.
 
-Revoking an access key stops new installs and upgrades. By design a running install isn't affected: it already has its images, and the only thing it sends Kuriko is the report, which nothing depends on. But **this hasn't yet been proven on Google Cloud**.
+Revoking an access key stops new installs and upgrades. By design a running install isn't affected: it already has its images, and the only thing it sends Kuriko is the report, which nothing depends on. Checked on Google Cloud (2026-11-27): an Artifact Registry remote repository pulling Kuriko's image through the registry with an access key, then the key revoked and refused by the registry. Twenty minutes later a Cloud Run service with no instances left started a new one and served, and a Cloud Run job (as the migrate job runs) ran. It was checked once, not over days.
 
 ## Known gaps
 
