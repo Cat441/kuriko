@@ -31,7 +31,7 @@ As with any web request, Kuriko's service also sees the address the request came
 
 Kuriko **keeps reports**, to see how its use changes over time, including to help decide pricing. It doesn't delete them on a schedule.
 
-**You can ask Kuriko to delete yours.** The reports sent with your access key are then deleted from Kuriko's database. Kuriko checks first that you made the key, or speak for the company it was issued to. Its daily database backups can still hold them for about a week afterwards. An install that goes on sending will be recorded again, so also turn the report off (below) if you want that to stop. The web request itself (time and address, never the report's contents) appears in the hosting provider's request logs, which deleting reports doesn't change.
+**You can ask Kuriko to delete yours:** email [help@kuriko.dev](mailto:help@kuriko.dev) from the address you made the key with, or from your company. The reports sent with your access key are then deleted from Kuriko's database. Kuriko checks first that you made the key, or speak for the company it was issued to. Its daily database backups can still hold them for about a week afterwards. An install that goes on sending will be recorded again, so also turn the report off (below) if you want that to stop. The web request itself (time and address, never the report's contents) appears in the hosting provider's request logs, which deleting reports doesn't change.
 
 ## Which part sends it, and when
 
