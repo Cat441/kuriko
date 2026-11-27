@@ -23,30 +23,44 @@ const Code = ({ children }: { children: ReactNode }) => (
 );
 const B = ({ children }: { children: ReactNode }) => <strong className="font-medium text-foreground">{children}</strong>;
 
+/** An address on this machine: localhost, a name under it, or a loopback IP. */
+export const isLocal = (url: string) => {
+  try {
+    return /^(([a-z0-9-]+\.)*localhost|127\.0\.0\.1|\[::1\])$/i.test(new URL(url).hostname);
+  } catch {
+    return false;
+  }
+};
+
 /**
  * Connecting and signing in, per app. These apps change their settings screens often: keep the
  * wording to what's stable (the command, the URL, where to sign in) rather than exact menu paths.
  */
 function setup(id: string, url: string): Step[] | null {
+  // A Kuriko on this machine is "kuriko-local", as npm run try and the README say, so it never clashes
+  // with a real install someone has connected as "kuriko".
+  const local = isLocal(url);
+  const name = local ? "kuriko-local" : "kuriko";
+  const label = local ? "Kuriko (local)" : "Kuriko";
   switch (id) {
     case "claude-code":
       return [
-        { title: "Connect Kuriko", body: <p>Run this once in your terminal:</p>, copy: { text: `claude mcp add --transport http kuriko ${url}`, shell: true } },
-        { title: "Sign in from Claude Code", body: <p>In Claude Code, run <Code>/mcp</Code>, pick <B>kuriko</B> and sign in.</p> },
+        { title: "Connect Kuriko", body: <p>Run this once in your terminal:</p>, copy: { text: `claude mcp add --transport http ${name} ${url}`, shell: true } },
+        { title: "Sign in from Claude Code", body: <p>In Claude Code, run <Code>/mcp</Code>, pick <B>{name}</B> and sign in.</p> },
       ];
     case "claude":
       return [
         {
           title: "Add Kuriko as a connector",
-          body: <p>In Claude, open <B>Settings → Connectors</B>, add a custom connector named <B>Kuriko</B> with this URL:</p>,
+          body: <p>In Claude, open <B>Settings → Connectors</B>, add a custom connector named <B>{label}</B> with this URL:</p>,
           copy: { text: url },
         },
-        { title: "Sign in from Claude", body: <p>Click <B>Connect</B> on the Kuriko connector and sign in, then turn it on for your chat.</p> },
+        { title: "Sign in from Claude", body: <p>Click <B>Connect</B> on the {label} connector and sign in, then turn it on for your chat.</p> },
       ];
     case "codex":
       return [
-        { title: "Connect Kuriko", body: <p>Run this once in your terminal:</p>, copy: { text: `codex mcp add kuriko --url ${url}`, shell: true } },
-        { title: "Sign in from Codex", body: <p>Then run this and sign in in the browser it opens:</p>, copy: { text: "codex mcp login kuriko", shell: true } },
+        { title: "Connect Kuriko", body: <p>Run this once in your terminal:</p>, copy: { text: `codex mcp add ${name} --url ${url}`, shell: true } },
+        { title: "Sign in from Codex", body: <p>Then run this and sign in in the browser it opens:</p>, copy: { text: `codex mcp login ${name}`, shell: true } },
       ];
     case "chatgpt":
       return [
@@ -59,21 +73,21 @@ function setup(id: string, url: string): Step[] | null {
       ];
     case "vscode":
       return [
-        { title: "Connect Kuriko", body: <p>Run this once in your terminal:</p>, copy: { text: `code --add-mcp '{"name":"kuriko","type":"http","url":"${url}"}'`, shell: true } },
-        { title: "Sign in from VS Code", body: <p>In Copilot Chat&apos;s agent mode, start <B>kuriko</B> (MCP: List Servers) and allow the sign-in it asks for.</p> },
+        { title: "Connect Kuriko", body: <p>Run this once in your terminal:</p>, copy: { text: `code --add-mcp '${JSON.stringify({ name, type: "http", url })}'`, shell: true } },
+        { title: "Sign in from VS Code", body: <p>In Copilot Chat&apos;s agent mode, start <B>{name}</B> (MCP: List Servers) and allow the sign-in it asks for.</p> },
       ];
     case "cursor":
       return [
         {
           title: "Connect Kuriko",
           body: <p>Add this to <Code>~/.cursor/mcp.json</Code> (or merge it into what&apos;s there):</p>,
-          copy: { text: JSON.stringify({ mcpServers: { kuriko: { url } } }, null, 2) },
+          copy: { text: JSON.stringify({ mcpServers: { [name]: { url } } }, null, 2) },
         },
-        { title: "Sign in from Cursor", body: <p>In Cursor&apos;s settings, under MCP, <B>kuriko</B> says it needs a login: click it and sign in.</p> },
+        { title: "Sign in from Cursor", body: <p>In Cursor&apos;s settings, under MCP, <B>{name}</B> says it needs a login: click it and sign in.</p> },
       ];
     case "lovable":
       return [
-        { title: "Add Kuriko as a connector", body: <p>In Lovable&apos;s connectors, add a custom MCP server named <B>Kuriko</B> with this URL:</p>, copy: { text: url } },
+        { title: "Add Kuriko as a connector", body: <p>In Lovable&apos;s connectors, add a custom MCP server named <B>{label}</B> with this URL:</p>, copy: { text: url } },
         { title: "Sign in from Lovable", body: <p>Sign in when Lovable asks. It works as you, with your access.</p> },
       ];
     default:

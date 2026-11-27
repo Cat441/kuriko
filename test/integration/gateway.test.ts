@@ -233,7 +233,7 @@ describe("gateway", () => {
     const dan = await (await as("dan")).call("query_data", { connector: "demo-db", resource: "deals" });
     assert.equal(dan.error, false);
     assert.deepEqual(dan.body.masked, ["contact_email"]);
-    assert.equal(dan.body.rows.length, 3);
+    assert.equal(dan.body.rows.length, 40); // every deal in dev/postgres/01-demo-db.sql
     assert.ok(dan.body.rows.every((r: { contact_email: string }) => r.contact_email === MASK));
 
     // Tariq also holds finance, which grants deals unmasked, so the field is visible to him.
@@ -599,7 +599,10 @@ describe("gateway", () => {
     const ok = await post(pass, "/t/hello/x");
     assert.equal(ok.status, 303);
     assert.equal(ok.headers.get("location"), "/t/hello/x");
-    assert.match(ok.headers.get("set-cookie") ?? "", /^kuriko_pass=.+; Path=\/t\/; Max-Age=\d+; HttpOnly; SameSite=Lax/);
+    // Partitioned even over plain http on localhost, as when running locally: browsers treat localhost
+    // as secure, and refuse a Lax cookie inside Kuriko's page (the tool's address is another site),
+    // which sent the tool's frame round sign-in in a loop.
+    assert.match(ok.headers.get("set-cookie") ?? "", /^kuriko_pass=.+; Path=\/t\/; Max-Age=\d+; HttpOnly; Secure; SameSite=None; Partitioned$/);
     // Over https it's a __Host- cookie (Secure, Path=/, no Domain), so no other host can plant one.
     const hostCookie = (await post(pass, "/t/hello/", hello, { "x-forwarded-proto": "https" })).headers.get("set-cookie") ?? "";
     assert.match(hostCookie, /^__Host-kuriko_pass=.+; Path=\/; Max-Age=\d+; HttpOnly; Secure; SameSite=None; Partitioned$/);
@@ -1389,7 +1392,7 @@ describe("gateway", () => {
     const deals = await get("dan", "demo-db/deals");
     assert.equal(deals.status, 200);
     assert.deepEqual(deals.body.masked, ["contact_email"]);
-    assert.equal(deals.body.rows.length, 3);
+    assert.equal(deals.body.rows.length, 40);
     // Tariq's groups leave the field visible: same tool, his own view of the data.
     assert.deepEqual((await get("tariq", "demo-db/deals")).body.masked, []);
 

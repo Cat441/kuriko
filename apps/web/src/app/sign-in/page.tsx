@@ -70,7 +70,7 @@ export default async function SignIn({ searchParams }: { searchParams: Search })
             </p>
           )}
 
-          <SignInButton providerId={idp.providerId} provider={google ? "google" : "sso"} />
+          <SignInButton providerId={idp.providerId} provider={google ? "google" : "sso"} chooseAccount={q["signed-out"] === "1"} />
 
           <p className="mt-8 flex items-start gap-1.5 text-xs leading-relaxed text-muted-foreground">
             <ShieldCheck className="mt-px size-3.5 shrink-0 text-emerald-500" />

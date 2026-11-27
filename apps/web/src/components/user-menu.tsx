@@ -38,7 +38,9 @@ export function UserMenu({ name, email }: { name: string; email: string }) {
   async function signOut() {
     setBusy(true);
     await authClient.signOut();
-    router.push("/sign-in");
+    // The identity provider still remembers who they were: asking it to show its account chooser on
+    // the next sign-in is what lets someone come back as somebody else.
+    router.push("/sign-in?signed-out=1");
   }
 
   return (
