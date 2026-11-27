@@ -6,7 +6,8 @@
 //   in a running install only the usage report calls Kuriko, with its own ID, never the key.
 //
 // What this can't show is Google's side: that Cloud Run keeps starting instances and running the
-// migrate job once the install's Artifact Registry can no longer reach the registry (not yet proven).
+// migrate job once the install's Artifact Registry can no longer reach the registry. That was checked
+// by hand on Google Cloud (2026-11-27, docs/security/threat-model.md).
 // The fake cloud answers no request to Kuriko's registry unless a rule says so, and writes it down.
 import { test } from "node:test";
 import assert from "node:assert/strict";
