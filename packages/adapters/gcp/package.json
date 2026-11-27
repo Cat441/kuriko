@@ -1,0 +1,11 @@
+{
+  "name": "@kuriko/adapter-gcp",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": "./src/index.ts",
+  "dependencies": {
+    "@kuriko/adapter-core": "*",
+    "google-auth-library": "11.3.1"
+  }
+}

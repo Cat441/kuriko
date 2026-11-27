@@ -1,0 +1,456 @@
+// The `api` connector kind: a JSON API described in policy.yaml instead of written as code. Which URL
+// lists each resource, where the rows are in the answer, how to ask for the next page, how Kuriko
+// signs in (a shared credential from Secret Manager, or each person's own OAuth sign-in). Pure: this
+// checks and normalizes the description; the gateway reads with it (apps/gateway/src/json-api.ts).
+//
+//   linear:
+//     name: Linear
+//     kind: api
+//     base_url: https://api.linear.app
+//     secret: linear-api-key          # shared: the API key, in Secret Manager
+//     auth: header Authorization      # bearer (default), basic (secret is user:password), or header <Name>
+//     resources:
+//       issues:
+//         path: /graphql
+//         method: POST
+//         body: { query: "query($after: String) { issues(first: 100, after: $after) { nodes { id title } pageInfo { hasNextPage endCursor } } }" }
+//         rows: data.issues.nodes
+//         next: { cursor: data.issues.pageInfo.endCursor, more: data.issues.pageInfo.hasNextPage, body: variables.after }
+//
+// A resource that takes new rows says how, under add (always a POST under base_url):
+//
+//       contacts:
+//         path: /crm/v3/objects/contacts
+//         rows: results
+//         add: { path: /crm/v3/objects/contacts, body: { properties: $row }, row: "" }
+//
+// $row is where the tool's values go; without a body they're sent as they are. row: where the new
+// row is in the answer (default: the answer).
+//
+// A resource whose address depends on what the tool is looking at names the parts under params, each
+// with the pattern a value must match in full. Tools pass values with kuriko.data(id, name, { ... }):
+//
+//       cells:
+//         path: /spreadsheets/{spreadsheet}/values/{range}
+//         params: { spreadsheet: "[A-Za-z0-9_-]{20,100}", range: "[^/\\\\?#]{1,200}" }
+//         rows: values
+//
+// Values only ever fill a placeholder in the path, encoded, so they can't add a path segment or a query.
+//
+// The credential only ever goes to base_url's host: every page Kuriko follows is checked against it.
+import { looksLikeCredential } from "./policy-file.ts";
+
+/** How the next page is asked for. */
+export type ApiPaging =
+  /** A cursor in the answer (at `cursor`), sent back as a query parameter or in the request body. `more`: a flag saying there is a next page. */
+  | { cursor: string; param?: string; body?: string; more?: string }
+  /** The next page's URL in the answer. */
+  | { url: string }
+  /** The next page's URL in the Link header (rel="next"), as GitHub and Shopify do. */
+  | "link"
+  /** Numbered pages from `start` (default 1), until one comes back empty. */
+  | { page: string; start?: number }
+  /** A row offset, until a page comes back empty. */
+  | { offset: string };
+
+/** How a resource takes a new row: a POST to `path`, with `$row` in `body` standing for the tool's values. */
+export interface ApiWrite {
+  path: string;
+  body?: unknown;
+  /** Where the new row is in the answer (dotted); missing: the answer is the row. */
+  row?: string;
+}
+
+export interface ApiResource {
+  path: string;
+  method?: "GET" | "POST";
+  body?: unknown;
+  /** Where the list of rows is in the answer (dotted, e.g. data.items); missing: the answer is the list. */
+  rows?: string;
+  next?: ApiPaging;
+  /** Present when the resource takes new rows (so a write grant is allowed). */
+  add?: ApiWrite;
+  /** The {placeholders} in path and add.path, each with the pattern its value must match in full. */
+  params?: Record<string, string>;
+}
+
+/** Each person's own sign-in. The client secret is the connector's secret. */
+export interface ApiOAuth {
+  authorize_url: string;
+  token_url: string;
+  client_id: string;
+  scopes?: string[];
+  /** How scopes are joined in the authorize URL: " " (the standard), "," for some providers. */
+  scope_separator?: string;
+  /** Extra settings for the authorize URL a provider wants (e.g. access_type: offline). */
+  authorize_params?: Record<string, string>;
+  /** How the client secret is sent to token_url: in the form body (default), or as HTTP Basic. */
+  client_auth?: "body" | "basic";
+  /** Where the account's name or email is in the token answer, to show who connected (dotted). */
+  account?: string;
+}
+
+/** An `api` connector's config, as stored (in the file's own words, so it round-trips). */
+export interface ApiConfig {
+  base_url: string;
+  /** For a shared credential. Per-person sources always send the person's token as a bearer token. */
+  auth?: "bearer" | "basic" | `header ${string}`;
+  headers?: Record<string, string>;
+  resources: Record<string, ApiResource>;
+  oauth?: ApiOAuth;
+}
+
+const RESOURCE = /^[a-z][a-z0-9_-]{0,40}$/;
+const HEADER = /^[A-Za-z0-9-]{1,64}$/;
+/** Headers Kuriko sets itself, or that carry a credential (which goes in Secret Manager, never in the file). */
+const RESERVED_HEADERS = new Set(["authorization", "proxy-authorization", "cookie", "host", "content-length", "content-type", "transfer-encoding", "connection", "user-agent"]);
+const DOTTED = /^[A-Za-z0-9_$@-]+(\.[A-Za-z0-9_$@-]+)*$/;
+const PARAM = /^[A-Za-z0-9_.[\]-]{1,64}$/;
+const MAX_BODY = 20_000;
+const PLACEHOLDER = /\{([a-z][a-z0-9_]{0,40})\}/g;
+const MAX_PARAM_PATTERN = 200;
+const MAX_PARAM_VALUE = 200;
+
+/** The {placeholders} in a path, before any query. */
+const placeholders = (path: string) => [...path.split("?")[0]!.matchAll(PLACEHOLDER)].map((m) => m[1]!);
+
+/**
+ * A resource with the tool's values in its address, for listing or for adding. Each value must match
+ * its pattern in full, and goes in encoded: it fills its placeholder and can't change the rest of the
+ * path. Returns why not, in words safe to show the person asking.
+ */
+export function bindParams(r: ApiResource, given: Record<string, string>, use: "list" | "add"): { resource: ApiResource } | { problem: string } {
+  const patterns = r.params ?? {};
+  for (const name of Object.keys(given)) if (!Object.hasOwn(patterns, name)) return { problem: `doesn't take "${name}".` };
+  const template = use === "add" ? r.add?.path ?? "" : r.path;
+  const values = new Map<string, string>();
+  for (const name of placeholders(template)) {
+    const value = Object.hasOwn(given, name) ? given[name] : undefined;
+    if (value === undefined) return { problem: `needs "${name}". A tool passes it as kuriko.data(connector, resource, { ${name}: ... }); query_data takes it in params. list_connectors shows what each resource needs.` };
+    const fits = value.length <= MAX_PARAM_VALUE && !/\p{Cs}/u.test(value) && !/^\.+$/.test(value) && !/[\x00-\x1f\x7f]/.test(value) && new RegExp(`^(?:${patterns[name]})$`).test(value);
+    if (!fits) return { problem: `"${name}" isn't a value it accepts.` };
+    values.set(name, encodeURIComponent(value));
+  }
+  const filled = template.replace(PLACEHOLDER, (whole, name: string) => values.get(name) ?? whole);
+  return { resource: use === "add" ? { ...r, add: { ...r.add!, path: filled } } : { ...r, path: filled } };
+}
+
+/**
+ * What someone building on a resource needs to know: whether it takes new rows, and which values
+ * listing and adding each need. Holds nothing secret: paths and patterns, never a credential.
+ */
+export function describeApiResource(r: ApiResource | undefined) {
+  if (!r) return {};
+  return {
+    ...(r.add && { takesNewRows: true }),
+    ...(r.params && {
+      params: r.params,
+      listNeeds: placeholders(r.path),
+      ...(r.add && { addNeeds: placeholders(r.add.path) }),
+      api: { list: `${r.method ?? "GET"} ${r.path}`, ...(r.add && { add: `POST ${r.add.path}` }) },
+    }),
+  };
+}
+
+/** Checks a resource's params against the placeholders its paths use. */
+function checkParams(raw: unknown, r: ApiResource, at: string, problems: string[]): Record<string, string> | null {
+  const used = new Set([...placeholders(r.path), ...placeholders(r.add?.path ?? "")]);
+  for (const path of [r.path, r.add?.path ?? ""]) if ((path.split("?")[1] ?? "").includes("{")) problems.push(`${at}: placeholders go in the path, not after the ?.`);
+  if (raw !== undefined && !isObject(raw)) return void problems.push(`${at}.params should map each {placeholder} to the pattern its value must match.`), null;
+  const declared = (raw ?? {}) as Record<string, unknown>;
+  for (const name of used) if (!Object.hasOwn(declared, name)) problems.push(`${at}: {${name}} needs a pattern under params, saying which values are allowed.`);
+  const out: Record<string, string> = {};
+  for (const [name, pattern] of Object.entries(declared)) {
+    if (!used.has(name)) problems.push(`${at}.params: "${name}" isn't a {placeholder} in the resource's paths.`);
+    else if (typeof pattern !== "string" || !pattern || pattern.length > MAX_PARAM_PATTERN) problems.push(`${at}.params.${name} should be a pattern of up to ${MAX_PARAM_PATTERN} characters.`);
+    else {
+      try {
+        new RegExp(pattern);
+        out[name] = pattern;
+      } catch {
+        problems.push(`${at}.params.${name} isn't a valid pattern.`);
+      }
+    }
+  }
+  return Object.keys(out).length ? out : null;
+}
+
+/**
+ * An address Kuriko may send a credential to: https, a real hostname (not an IP address, localhost or
+ * an internal name such as metadata.google.internal), no user or password in it. Returns why not, or null.
+ */
+export function unsafeUrl(s: string): string | null {
+  let u: URL;
+  try {
+    u = new URL(s);
+  } catch {
+    return "isn't a URL";
+  }
+  if (u.protocol !== "https:") return "should start with https://";
+  if (u.username || u.password) return "shouldn't have a user or password in it";
+  const host = u.hostname.toLowerCase();
+  if (/^\[|^[0-9.]+$/.test(host)) return "should be a hostname, not an IP address";
+  if (!host.includes(".") || /(^|\.)(localhost|internal|local|localdomain|home\.arpa)$/.test(host)) return "should be a public hostname";
+  return null;
+}
+
+/** A value at a dotted path (data.items, errors.0.message), or undefined. */
+export function pick(v: unknown, path: string | undefined): unknown {
+  if (!path) return v;
+  let at: unknown = v;
+  for (const k of path.split(".")) {
+    if (at === null || typeof at !== "object") return undefined;
+    at = (at as Record<string, unknown>)[k];
+  }
+  return at;
+}
+
+/** A copy of `v` with `value` at a dotted path (made as it goes). */
+export function place(v: unknown, path: string, value: unknown): Record<string, unknown> {
+  const out = structuredClone(v && typeof v === "object" && !Array.isArray(v) ? v : {}) as Record<string, unknown>;
+  const keys = path.split(".");
+  let at = out;
+  for (const k of keys.slice(0, -1)) {
+    if (!at[k] || typeof at[k] !== "object") at[k] = {};
+    at = at[k] as Record<string, unknown>;
+  }
+  at[keys.at(-1)!] = value;
+  return out;
+}
+
+/** The full URL for a resource's path, or null if it would leave base_url. */
+export function resolvePath(baseUrl: string, path: string): URL | null {
+  const u = new URL(baseUrl + path);
+  return within(baseUrl, u) ? u : null;
+}
+
+/** Whether `u` is on base_url's host and under its path, so the credential may go there. */
+export function within(baseUrl: string, u: URL): boolean {
+  const base = new URL(baseUrl);
+  const prefix = base.pathname.replace(/\/$/, "");
+  return u.protocol === "https:" && u.origin === base.origin && !u.username && !u.password && (u.pathname === prefix || u.pathname.startsWith(prefix + "/") || !prefix);
+}
+
+const isObject = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
+
+/** Checks an `api` connector's settings (besides name, kind, secret, credentials). */
+export interface CheckedApi {
+  /** As stored: the file's own words. */
+  config: Record<string, unknown>;
+  /** The resource names tools use, and the ones that take new rows. */
+  resources: string[];
+  writable: string[];
+  problems: string[];
+}
+
+/** Checks an `api` connector's settings (besides name, kind, secret, credentials). */
+export function checkApi(c: Record<string, unknown>, at: string, perPerson: boolean): CheckedApi {
+  const problems: string[] = [];
+  const config: ApiConfig = { base_url: "", resources: {} };
+
+  const why = typeof c.base_url === "string" ? unsafeUrl(c.base_url.trim()) : "is missing";
+  if (why) problems.push(`${at}: base_url ${why} (e.g. https://api.hubapi.com).`);
+  else {
+    const u = new URL((c.base_url as string).trim());
+    if (u.search || u.hash) problems.push(`${at}: base_url shouldn't have a ? or # part; put query settings in each resource's path.`);
+    config.base_url = `${u.origin}${u.pathname.replace(/\/+$/, "")}`;
+  }
+
+  if (perPerson) {
+    if (c.auth !== undefined) problems.push(`${at}: a per-person source signs in with each person's own token; leave auth out.`);
+  } else if (c.auth !== undefined) {
+    const auth = typeof c.auth === "string" ? c.auth.trim() : "";
+    const header = /^header\s+(\S+)$/i.exec(auth)?.[1];
+    if (auth === "bearer" || auth === "basic") config.auth = auth;
+    else if (header && HEADER.test(header) && !["cookie", "host"].includes(header.toLowerCase())) config.auth = `header ${header}`;
+    else problems.push(`${at}: auth should be bearer, basic, or header <Name> (e.g. header X-Api-Key).`);
+  }
+
+  if (c.headers !== undefined) {
+    if (!isObject(c.headers)) problems.push(`${at}.headers should map a header name to its value.`);
+    else {
+      const headers: Record<string, string> = {};
+      for (const [k, v] of Object.entries(c.headers)) {
+        const value = typeof v === "number" ? String(v) : v;
+        if (!HEADER.test(k)) problems.push(`${at}.headers: "${k}" isn't a header name.`);
+        else if (RESERVED_HEADERS.has(k.toLowerCase())) problems.push(`${at}.headers: Kuriko sets ${k} itself${/auth/i.test(k) ? " (the credential goes in Secret Manager: name it in secret)" : ""}.`);
+        else if (typeof value !== "string" || /[\r\n]/.test(value) || value.length > 500) problems.push(`${at}.headers.${k} should be one line of text.`);
+        else if (looksLikeCredential(value) || /key|token|secret|auth/i.test(k)) problems.push(`${at}.headers.${k} looks like it carries a credential. Put it in Secret Manager and use auth: header ${k}.`);
+        else headers[k] = value;
+      }
+      if (Object.keys(headers).length) config.headers = headers;
+    }
+  }
+
+  const res = c.resources;
+  if (!isObject(res) || !Object.keys(res).length) problems.push(`${at}.resources should map a name tools use to the API path that lists it.`);
+  else
+    for (const [name, r] of Object.entries(res)) {
+      const rat = `${at}.resources.${name}`;
+      if (!RESOURCE.test(name)) problems.push(`${at}.resources: "${name}" should be lowercase letters, digits, - and _.`);
+      const spec = typeof r === "string" ? { path: r } : r;
+      if (!isObject(spec)) {
+        problems.push(`${rat} should be a path (e.g. /v1/contacts), or settings with a path.`);
+        continue;
+      }
+      for (const k of Object.keys(spec)) if (!["path", "method", "body", "rows", "next", "add", "params"].includes(k)) problems.push(`${rat}: unknown setting "${k}".`);
+      const out: ApiResource = { path: "" };
+      const path = checkPath(spec.path, config.base_url, rat, "/crm/v3/objects/contacts?limit=100", problems);
+      if (path) out.path = path;
+
+      if (spec.method !== undefined) {
+        const m = typeof spec.method === "string" ? spec.method.toUpperCase() : "";
+        if (m !== "GET" && m !== "POST") problems.push(`${rat}: method should be GET or POST (POST for search or GraphQL endpoints). It's how the resource is listed; adding rows goes under add.`);
+        else if (m === "POST") out.method = "POST";
+      }
+      if (spec.body !== undefined) {
+        if (out.method !== "POST") problems.push(`${rat}: a body needs method: POST.`);
+        else if (!isObject(spec.body)) problems.push(`${rat}.body should be the JSON object sent.`);
+        else if (JSON.stringify(spec.body).length > MAX_BODY) problems.push(`${rat}.body is too long.`);
+        else out.body = spec.body;
+      }
+      if (spec.rows !== undefined) {
+        if (typeof spec.rows !== "string" || !DOTTED.test(spec.rows)) problems.push(`${rat}: rows should say where the list is in the answer, e.g. results or data.items.`);
+        else out.rows = spec.rows;
+      }
+      if (spec.next !== undefined) {
+        const next = checkPaging(spec.next, `${rat}.next`, out.method === "POST", problems);
+        if (next) out.next = next;
+      }
+      if (spec.add !== undefined) {
+        const add = checkWrite(spec.add, `${rat}.add`, config.base_url, problems);
+        if (add) out.add = add;
+      }
+      const params = checkParams(spec.params, out, rat, problems);
+      if (params) out.params = params;
+      config.resources[name] = out;
+    }
+
+  if (perPerson) {
+    const o = c.oauth;
+    if (!isObject(o)) problems.push(`${at}: a per-person source needs oauth (authorize_url, token_url, client_id, scopes).`);
+    else {
+      for (const k of Object.keys(o))
+        if (!["authorize_url", "token_url", "client_id", "scopes", "scope_separator", "authorize_params", "client_auth", "account"].includes(k)) problems.push(`${at}.oauth: unknown setting "${k}".`);
+      const oauth: Partial<ApiOAuth> = {};
+      for (const k of ["authorize_url", "token_url"] as const) {
+        const w = typeof o[k] === "string" ? unsafeUrl(o[k].trim()) : "is missing";
+        if (w) problems.push(`${at}.oauth: ${k} ${w}.`);
+        else oauth[k] = (o[k] as string).trim();
+      }
+      const id = checkClientId(o.client_id, at, problems);
+      if (id) oauth.client_id = id;
+      const scopes = checkScopes(o.scopes, at, problems);
+      if (scopes) oauth.scopes = scopes;
+      if (o.scope_separator !== undefined) {
+        if (o.scope_separator !== " " && o.scope_separator !== ",") problems.push(`${at}.oauth: scope_separator should be " " or ",".`);
+        else if (o.scope_separator === ",") oauth.scope_separator = ",";
+      }
+      if (o.authorize_params !== undefined) {
+        const RESERVED = new Set(["client_id", "redirect_uri", "state", "response_type", "scope"]);
+        if (!isObject(o.authorize_params) || !Object.entries(o.authorize_params).every(([k, v]) => PARAM.test(k) && !RESERVED.has(k) && typeof v === "string" && v.length <= 200))
+          problems.push(`${at}.oauth: authorize_params should map extra settings to text (not client_id, redirect_uri, state, response_type or scope).`);
+        else if (Object.keys(o.authorize_params).length) oauth.authorize_params = o.authorize_params as Record<string, string>;
+      }
+      if (o.client_auth !== undefined) {
+        if (o.client_auth !== "body" && o.client_auth !== "basic") problems.push(`${at}.oauth: client_auth should be body or basic.`);
+        else if (o.client_auth === "basic") oauth.client_auth = "basic";
+      }
+      if (o.account !== undefined) {
+        if (typeof o.account !== "string" || !DOTTED.test(o.account)) problems.push(`${at}.oauth: account should say where the account's email or name is in the token answer, e.g. user.email.`);
+        else oauth.account = o.account;
+      }
+      if (oauth.authorize_url && oauth.token_url && oauth.client_id) config.oauth = oauth as ApiOAuth;
+    }
+  } else if (c.oauth !== undefined) problems.push(`${at}: oauth is for per-person sources (credentials: per-person).`);
+
+  const names = Object.keys(config.resources);
+  return { config: config as unknown as Record<string, unknown>, resources: names, writable: names.filter((n) => config.resources[n]!.add), problems };
+}
+
+function checkClientId(v: unknown, at: string, problems: string[]): string | null {
+  if (typeof v !== "string" || !/^[A-Za-z0-9._~:@-]{4,200}$/.test(v.trim())) return void problems.push(`${at}.oauth: client_id should be your OAuth app's client ID.`), null;
+  if (looksLikeCredential(v.trim()) && /secret/i.test(v)) return void problems.push(`${at}.oauth: client_id looks like a client secret; that goes in Secret Manager.`), null;
+  return v.trim();
+}
+
+function checkScopes(v: unknown, at: string, problems: string[]): string[] | null {
+  if (v === undefined) return null;
+  const scopes = Array.isArray(v) ? v : typeof v === "string" ? v.split(/\s+/).filter(Boolean) : null;
+  if (!scopes || !scopes.every((s) => typeof s === "string" && /^[\x21-\x7e]{1,200}$/.test(s) && !s.includes(","))) return void problems.push(`${at}.oauth: scopes should be a list, e.g. [crm.objects.contacts.read].`), null;
+  return scopes.length ? (scopes as string[]) : null;
+}
+
+/** A path under base_url, or null (with the problem said). */
+function checkPath(v: unknown, baseUrl: string, at: string, example: string, problems: string[]): string | null {
+  const path = typeof v === "string" ? v.trim() : "";
+  if (!/^\/(?!\/)[^\s#\\]*$/.test(path) || path.length > 1000 || /(^|\/)\.\.?(\/|\?|$)/.test(path) || /%2e|%2f/i.test(path))
+    return void problems.push(`${at}: path should be the API path under base_url, starting with / (e.g. ${example}).`), null;
+  if (baseUrl && !resolvePath(baseUrl, path)) return void problems.push(`${at}: path leaves base_url.`), null;
+  return path;
+}
+
+/** The places "$row" stands in a body template. */
+const rowSlots = (v: unknown): number =>
+  v === ROW ? 1 : Array.isArray(v) ? v.reduce((n: number, x) => n + rowSlots(x), 0) : isObject(v) ? Object.values(v).reduce((n: number, x) => n + rowSlots(x), 0) : 0;
+const ROW = "$row";
+
+function checkWrite(raw: unknown, at: string, baseUrl: string, problems: string[]): ApiWrite | null {
+  const spec = typeof raw === "string" ? { path: raw } : raw;
+  if (!isObject(spec)) return void problems.push(`${at} should be a path (e.g. /v1/contacts), or settings with a path.`), null;
+  for (const k of Object.keys(spec))
+    if (!["path", "body", "row"].includes(k))
+      problems.push(k === "method" ? `${at}: new rows are always sent with POST; leave method out.` : `${at}: unknown setting "${k}" (add takes path, body and row).`);
+  const out: ApiWrite = { path: "" };
+  const path = checkPath(spec.path, baseUrl, at, "/crm/v3/objects/contacts", problems);
+  if (path) out.path = path;
+  if (spec.body !== undefined) {
+    if (!isObject(spec.body)) problems.push(`${at}.body should be the JSON object sent, with $row where the tool's values go, e.g. { properties: $row }.`);
+    else if (JSON.stringify(spec.body).length > MAX_BODY) problems.push(`${at}.body is too long.`);
+    else if (rowSlots(spec.body) !== 1) problems.push(`${at}.body should have $row exactly once, where the tool's values go (e.g. { properties: $row }).`);
+    else out.body = spec.body;
+  }
+  if (spec.row !== undefined && spec.row !== "") {
+    if (typeof spec.row !== "string" || !DOTTED.test(spec.row)) problems.push(`${at}: row should say where the new row is in the answer, e.g. data.issueCreate.issue (or leave it out if the answer is the row).`);
+    else out.row = spec.row;
+  }
+  return path ? out : null;
+}
+
+/** The body for adding `row`: the template with $row replaced, or the row itself. */
+export function fillRow(template: unknown, row: unknown): unknown {
+  if (template === undefined) return row;
+  const fill = (v: unknown): unknown =>
+    v === ROW ? row : Array.isArray(v) ? v.map(fill) : isObject(v) ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, fill(x)])) : v;
+  return fill(template);
+}
+
+/** An `api` connector's stored config, typed. */
+export const apiConfig = (stored: Record<string, unknown>): ApiConfig => stored as unknown as ApiConfig;
+
+function checkPaging(raw: unknown, at: string, post: boolean, problems: string[]): ApiPaging | null {
+  const bad = (m: string) => (problems.push(`${at}: ${m}`), null);
+  if (raw === "link") return "link";
+  if (!isObject(raw)) return bad("should be link, or { cursor, param }, { cursor, body }, { url }, { page } or { offset }.");
+  const keys = Object.keys(raw);
+  const dotted = (k: string) => typeof raw[k] === "string" && DOTTED.test(raw[k] as string);
+  const param = (k: string) => typeof raw[k] === "string" && PARAM.test(raw[k] as string);
+  if ("cursor" in raw) {
+    if (keys.some((k) => !["cursor", "param", "body", "more"].includes(k))) return bad("a cursor takes cursor, param or body, and more.");
+    if (!dotted("cursor")) return bad("cursor should say where the next cursor is in the answer, e.g. paging.next.after.");
+    if (("param" in raw) === ("body" in raw)) return bad("say where the cursor goes: param (a query parameter) or body (a field in a POST's body).");
+    if ("param" in raw && !param("param")) return bad("param should be a query parameter name, e.g. after.");
+    if ("body" in raw && (!post || !dotted("body"))) return bad(post ? "body should be the field it goes in, e.g. variables.after." : "body needs method: POST.");
+    if ("more" in raw && !dotted("more")) return bad("more should say where the has-more flag is, e.g. has_more.");
+    return { cursor: raw.cursor as string, ...("param" in raw ? { param: raw.param as string } : { body: raw.body as string }), ...("more" in raw ? { more: raw.more as string } : {}) };
+  }
+  if ("url" in raw) return keys.length === 1 && dotted("url") ? { url: raw.url as string } : bad("url should say where the next page's URL is in the answer, e.g. links.next.");
+  if ("page" in raw) {
+    if (keys.some((k) => k !== "page" && k !== "start") || !param("page")) return bad("page should be the page-number parameter, e.g. page.");
+    if ("start" in raw && (typeof raw.start !== "number" || !Number.isInteger(raw.start) || raw.start < 0)) return bad("start should be the first page's number (0 or 1).");
+    return { page: raw.page as string, ...(raw.start !== undefined && raw.start !== 1 ? { start: raw.start as number } : {}) };
+  }
+  if ("offset" in raw) return keys.length === 1 && param("offset") ? { offset: raw.offset as string } : bad("offset should be the offset parameter, e.g. offset.");
+  return bad("should be link, or { cursor, param }, { cursor, body }, { url }, { page } or { offset }.");
+}
+

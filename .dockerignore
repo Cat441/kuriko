@@ -1,0 +1,18 @@
+# Build context is the repo root; send only what images need.
+**/node_modules
+**/.next
+**/.env*
+!**/.env.example
+**/*.tsbuildinfo
+.git
+.kuriko
+.terraform
+*.tfstate*
+dev
+docs
+infra
+# The install module, for images that apply it.
+!infra/terraform/gcp
+test
+templates
+**/*.test.ts

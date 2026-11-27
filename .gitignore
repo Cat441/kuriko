@@ -1,0 +1,21 @@
+node_modules/
+.env*
+!.env.example
+*.tfstate
+*.tfstate.*
+.terraform/
+.kuriko/
+# What the local cloud has deployed (apps/gateway/.env: KURIKO_LOCAL_DATA_DIR)
+dev/.local-cloud/
+.DS_Store
+.next/
+next-env.d.ts
+*.tsbuildinfo
+apps/cli/dist/
+
+# Local Terraform settings and saved plans
+infra/terraform/*/*.auto.tfvars
+infra/terraform/*/*.plan
+
+# Your own notes for coding agents, not shared
+CLAUDE.local.md

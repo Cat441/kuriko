@@ -1,0 +1,79 @@
+# Developing Kuriko
+
+How the repository is laid out, and how to run, test and change it. Start with [CONTRIBUTING.md](../CONTRIBUTING.md), and read the [rules that don't bend](../README.md#rules-that-dont-bend) before changing `apps/gateway`, `packages/access` or `packages/adapters`.
+
+## Layout
+
+```
+apps/
+  cli/            kuriko install / upgrade / destroy
+  web/            control-plane UI
+  gateway/        MCP + data gateway
+  registry/       Kuriko's own: the registry installs pull from, and its access keys
+packages/
+  access/         policy: grants, deny-by-default, masking (pure, no I/O)
+  db/             Postgres schema + migrations
+  adapters/
+    core/         cloud interfaces + the contract suite every adapter must pass
+    local/        in-process adapter for dev and CI
+    gcp/          first real cloud (then aws/, azure/)
+infra/terraform/  one module per cloud
+templates/tool/   the single fixed template every built tool starts from
+```
+
+## Running it
+
+Requires Node 22.18+ (source runs on Node's built-in TypeScript type stripping; there is no build step yet).
+
+```bash
+npm install
+npm test               # unit tests, adapter contract, and the CLI against a fake cloud (test/cli)
+npm run typecheck
+
+npm run dev:up         # Keycloak on :8080, Postgres on :54329 (waits until both are ready)
+npm run dev:seed       # the apps' .env files if missing, Kuriko + sign-in schema, dev policy
+npm run test:integration
+npm run dev:gateway    # MCP gateway on :3939, tools on :4000 (see apps/gateway/README.md)
+npm run dev:web        # web app on :3000 (see apps/web/README.md)
+npm run test:e2e       # sign-in, Claude's MCP sign-in, and a first tool built and opened
+npm run dev:down
+```
+
+`npm run try` is `dev:up`, `dev:seed`, `dev:web` and `dev:gateway` in one command.
+
+With `KURIKO_CLOUD=local` (the dev default) the gateway is its own small cloud: tools build with `docker build`, each revision runs in its own container (published on 127.0.0.1 only), and their addresses answer on `KURIKO_LOCAL_TOOLS_PORT` (4000) to the gateway alone. What's deployed is kept in `dev/.local-cloud`, so tools keep working when the gateway restarts. `npm test` runs the adapter contract against it, so it needs Docker; without Docker those tests are skipped and say why.
+
+## The whole stack as containers
+
+`npm run stack:up` builds the gateway and web images (the ones a cloud install runs) and starts them with Keycloak and Postgres: web on :3000, gateway on :3939, so stop `dev:web` / `dev:gateway` first. `npm run dev:down` stops everything. The gateway container has no Docker of its own, so tools can't be built in this stack; use `npm run try` (or `dev:gateway`) for that.
+
+```bash
+npm run stack:up
+npm run test:e2e                                                   # web sign-in against the web container
+KURIKO_GATEWAY_URL=http://localhost:3939 node --test test/e2e/mcp-oauth.test.ts   # Claude Code flow against the gateway container
+```
+
+| Image | Dockerfile | Notes |
+| --- | --- | --- |
+| gateway | `apps/gateway/Dockerfile` | TypeScript source run directly by Node, production dependencies only |
+| web | `apps/web/Dockerfile` | Next standalone server; target `migrate` applies the schema and exits (a job before each release) |
+
+Images contain nothing install-specific: every setting comes from env at runtime. Inside the compose network, containers reach each other by service name (`keycloak:8080`, `web:3000`) via `KURIKO_IDP_DISCOVERY_URL` and `OIDC_JWKS_URL`, while the issuers that tokens are checked against stay the public `localhost` URLs.
+
+## Local identity provider
+
+Keycloak stands in for a customer's IdP in dev and CI, seeded from `dev/keycloak/kuriko-realm.json`. Everything in it is dev-only, including the passwords and client secret.
+
+| User | Password | Groups |
+| --- | --- | --- |
+| `maya` | `password` | kuriko-builders, sales, marketing, ops |
+| `dan` | `password` | kuriko-builders, sales |
+| `priya` | `password` | support (viewer) |
+| `tariq` | `password` | kuriko-admins + every team |
+
+- OIDC client `kuriko-local` (issuer `http://localhost:8080/realms/kuriko`), groups in the `groups` claim.
+- SAML client `kuriko-local-saml`, metadata at `http://localhost:8080/realms/kuriko/protocol/saml/descriptor`, groups in the `groups` attribute.
+- Admin console: http://localhost:8080 (`admin` / `admin`).
+
+Real IdPs (Okta, Entra) are checked by hand and before releases. Their quirks (Entra sends group IDs, not names) don't show up here.
+

@@ -1,0 +1,39 @@
+{
+  "name": "kuriko",
+  "private": true,
+  "type": "module",
+  "workspaces": [
+    "apps/*",
+    "packages/*",
+    "packages/adapters/*"
+  ],
+  "engines": {
+    "node": ">=22.18"
+  },
+  "scripts": {
+    "kuriko": "node apps/cli/src/main.ts",
+    "try": "node dev/try.ts",
+    "test": "node --test \"packages/**/*.test.ts\" \"apps/**/src/**/*.test.ts\" \"test/cli/*.test.ts\"",
+    "typecheck": "tsc --noEmit -p . && npm run typecheck -w @kuriko/web",
+    "dev:up": "docker compose up -d --wait && npm run dev:kc-admin",
+    "dev:kc-admin": "docker compose exec -T keycloak sh -c '/opt/keycloak/bin/kcadm.sh config credentials --server http://localhost:8080 --realm master --user admin --password admin >/dev/null && /opt/keycloak/bin/kcadm.sh update realms/master -s sslRequired=NONE'",
+    "dev:down": "docker compose --profile app down && node dev/clear-local-cloud.ts",
+    "dev:reset": "docker compose --profile app down && node dev/clear-local-cloud.ts && docker compose up -d --wait && npm run dev:kc-admin && npm run dev:seed",
+    "stack:up": "docker compose --profile app up -d --build --wait && npm run dev:kc-admin && npm run dev:seed",
+    "dev:seed": "node dev/seed.ts",
+    "dev:gateway": "npm run dev -w @kuriko/gateway",
+    "test:integration": "node --test --test-concurrency=1 \"test/integration/*.test.ts\"",
+    "dev:web": "npm run dev -w @kuriko/web",
+    "test:gcp": "node --test --test-timeout=900000 packages/adapters/gcp/src/gcp.test.ts",
+    "test:e2e": "node --test --test-concurrency=1 \"test/e2e/*.test.ts\""
+  },
+  "devDependencies": {
+    "@kuriko/access": "*",
+    "@kuriko/db": "*",
+    "@kuriko/gateway": "*",
+    "@modelcontextprotocol/sdk": "1.32.2",
+    "@types/node": "^22",
+    "fast-check": "4.11.0",
+    "typescript": "^5.9"
+  }
+}

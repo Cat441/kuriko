@@ -1,0 +1,88 @@
+// How far each install got, read from its Terraform state (in its cloud state bucket), and the
+// install menu every command uses: each install with its status, the ones a command can't act on
+// shown dimmed.
+import { existsSync } from "node:fs";
+import { basename, join } from "node:path";
+import { CommandError, run } from "./exec.ts";
+import { requireSignIn } from "./gcp.ts";
+import { findInstallDir, installStatus, kurikoRunConfig, listInstallDirs, projectGone, readConfig, shortPath } from "./installs.ts";
+import { select, spinning } from "./ui.ts";
+
+export type Status = ReturnType<typeof installStatus> | "gone" | "unknown";
+
+export interface InstallInfo {
+  dir: string;
+  project: string;
+  region: string;
+  status: Status;
+  detail?: string;
+  web?: string;
+  mcp?: string;
+}
+
+export const STATUS_TEXT: Record<Status, { mark: string; text: string }> = {
+  installed: { mark: "●", text: "installed" },
+  partial: { mark: "◐", text: "partly installed" },
+  empty: { mark: "○", text: "not installed" },
+  gone: { mark: "○", text: "project deleted" },
+  unknown: { mark: "?", text: "status unknown" },
+};
+
+export async function inspectInstall(dir: string): Promise<InstallInfo> {
+  const { project, region } = readConfig(dir);
+  const info: InstallInfo = { dir, project: project ?? basename(dir), region: region ?? "?", status: "unknown" };
+  // Kuriko runs it: there's no state here to read, and Kuriko keeps it installed and up to date.
+  const byKuriko = kurikoRunConfig(dir);
+  if (byKuriko) return { ...info, status: "installed", web: byKuriko.web, mcp: byKuriko.mcp, detail: "run by Kuriko (Managed by Kuriko)" };
+  if (!existsSync(join(dir, ".terraform"))) return { ...info, detail: "Terraform isn't set up here yet (run install to continue)" };
+  try {
+    // Both read the state from the cloud (the install's state bucket), so this is current.
+    const [addresses, outputs] = await Promise.all([
+      run("terraform", ["state", "list", "-no-color"], { cwd: dir }),
+      run("terraform", ["output", "-json"], { cwd: dir }).then((o) => JSON.parse(o) as Record<string, { value: unknown }>),
+    ]);
+    info.status = installStatus(addresses.split("\n"));
+    if (info.status === "installed") {
+      info.web = String(outputs.web_url?.value ?? "");
+      info.mcp = String(outputs.mcp_url?.value ?? "");
+    }
+  } catch (e) {
+    const reason = e instanceof CommandError ? e.reason : String(e);
+    if (projectGone(reason)) return { ...info, status: "gone", detail: `Delete the leftover config when you're done with it: rm -r ${shortPath(dir)}` };
+    info.detail = `Couldn't read its state: ${reason}`;
+  }
+  return info;
+}
+
+export const inspectAll = (dirs: string[]) =>
+  spinning(`Reading ${dirs.length} install${dirs.length === 1 ? "" : "s"}`, () => Promise.all(dirs.map(inspectInstall)));
+
+/**
+ * The install a command acts on: `--dir` if given, else a menu of every install with its status.
+ * Installs whose status isn't in `usable` are shown dimmed with `why[status]`, and can't be picked.
+ */
+export async function chooseInstall(
+  explicit: string | undefined,
+  question: string,
+  usable: Status[],
+  why: Partial<Record<Status, string>> = {},
+): Promise<string> {
+  if (explicit) return findInstallDir(explicit);
+  const dirs = listInstallDirs();
+  if (!dirs.length) return findInstallDir(undefined); // throws "no installs yet"
+  // Reading Terraform state needs Terraform's sign-in; installs Kuriko runs have none to read.
+  if (!dirs.every((d) => kurikoRunConfig(d))) await requireSignIn({ terraformOnly: true });
+  const infos = await inspectAll(dirs);
+  const ok = infos.filter((i) => usable.includes(i.status));
+  if (!ok.length)
+    throw new Error(`None of your installs can be used for this:\n${infos.map((i) => `  ${i.project}: ${STATUS_TEXT[i.status].text}`).join("\n")}`);
+  if (infos.length === 1) return infos[0]!.dir;
+  return select(
+    question,
+    infos.map((i) => {
+      const s = STATUS_TEXT[i.status];
+      const can = usable.includes(i.status);
+      return { label: i.project, value: i.dir, disabled: !can, hint: `${i.region}  ${s.mark} ${s.text}${!can && why[i.status] ? `: ${why[i.status]}` : ""}` };
+    }),
+  );
+}

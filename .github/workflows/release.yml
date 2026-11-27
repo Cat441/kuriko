@@ -1,0 +1,148 @@
+# One version for everything (README, "Rules that don't bend" #6): pushing tag vX.Y.Z publishes
+# Kuriko's images (private: Kuriko's Artifact Registry, which installs pull through kuriko-registry
+# with an access key; and ghcr.io/usekuriko while installs move off it), stages the CLI on npm ("kuriko", with the Terraform
+# module inside it) for a maintainer to approve, and writes the release. The tag must match
+# apps/cli/package.json.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+# Every action is pinned to a commit (a tag can be moved to other code); the comment says which release.
+permissions: {}
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22.23.0
+      - run: npm ci
+      - run: npm run typecheck
+      # The unit tests build real tools with Docker (the local adapter), and the contract requires that a
+      # build can't reach a cloud credential service. A cloud builder sees to that itself; here the runner's
+      # own metadata address is closed to containers (DOCKER-USER is only their traffic, not the runner's).
+      # The local adapter doesn't do this on its own yet.
+      - name: Keep builds away from the runner's metadata service
+        run: sudo iptables -I DOCKER-USER -d 169.254.169.254 -j DROP
+      - run: npm test
+
+  release:
+    needs: check
+    runs-on: ubuntu-latest
+    # Waits for a maintainer's approval (the environment's required reviewers), so pushing a v* tag
+    # alone publishes nothing. Kuriko's registry only trusts tokens from this environment, too.
+    environment: release
+    permissions:
+      contents: write # the GitHub release
+      packages: write # images on ghcr.io
+      id-token: write # npm trusted publishing and Kuriko's registry: GitHub proves who's publishing, so there are no keys
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - name: Tag matches the CLI version
+        run: |
+          v=$(node -p "require('./apps/cli/package.json').version")
+          if [ "v$v" != "$GITHUB_REF_NAME" ]; then echo "Tag $GITHUB_REF_NAME doesn't match apps/cli/package.json ($v)"; exit 1; fi
+          echo "VERSION=$v" >> "$GITHUB_ENV"
+
+      # No registry-url: with it, setup-node writes an .npmrc whose token is a placeholder
+      # (NODE_AUTH_TOKEN=XXXXX-…). When trusted publishing's OIDC exchange doesn't succeed, npm falls
+      # back to that placeholder and fails with a misleading E401 "token seems to be invalid".
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22.23.0
+
+      - run: npm ci
+
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
+      - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      # Kuriko's Artifact Registry, signed in with GitHub's OIDC token:
+      # no stored key. The three repository variables are that module's outputs.
+      - id: gcp
+        uses: google-github-actions/auth@c200f3691d83b41bf9bbd8638997a462592937ed # v2.1.13
+        with:
+          workload_identity_provider: ${{ vars.KURIKO_RELEASES_WIF_PROVIDER }}
+          service_account: ${{ vars.KURIKO_RELEASES_SERVICE_ACCOUNT }}
+          token_format: access_token
+      - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
+        with:
+          registry: europe-west2-docker.pkg.dev # where Kuriko's Artifact Registry is
+          username: oauth2accesstoken
+          password: ${{ steps.gcp.outputs.access_token }}
+
+      # Images first: a CLI is never published without the images it installs.
+      # An image already pushed for this version is skipped, so a failed release can be re-run:
+      # Kuriko's Artifact Registry has immutable tags, and a rebuild never has the same digest.
+      - name: Images
+        env:
+          REPO: ${{ vars.KURIKO_RELEASES_REPOSITORY }}
+        run: |
+          set -euo pipefail
+          pushed() { docker buildx imagetools inspect "$1" >/dev/null 2>&1; }
+          build() { # name dockerfile [target]
+            if pushed "ghcr.io/usekuriko/$1:$VERSION" && pushed "$REPO/$1:$VERSION"; then
+              echo "$1:$VERSION is already pushed; skipping"
+              return
+            fi
+            docker buildx build --platform linux/amd64 -f "$2" ${3:+--target "$3"} \
+              --label org.opencontainers.image.source=https://github.com/UseKuriko/kuriko \
+              --label org.opencontainers.image.version="$VERSION" \
+              --label org.opencontainers.image.licenses=Apache-2.0 \
+              -t "ghcr.io/usekuriko/$1:$VERSION" -t "$REPO/$1:$VERSION" --push .
+          }
+          digest() { echo "- \`$1:$VERSION\`: \`$(docker buildx imagetools inspect "$REPO/$1:$VERSION" --format '{{.Manifest.Digest}}')\`" >> digests.md; }
+          build gateway apps/gateway/Dockerfile
+          build web apps/web/Dockerfile
+          build web-migrate apps/web/Dockerfile migrate
+          # What this version is, for anyone checking an install's images (ghcr.io tags can be moved).
+          echo "Images (Kuriko's registry, immutable tags):" > digests.md
+          for i in gateway web web-migrate; do digest "$i"; done
+
+      # Staged, not published: CI (trusted publishing, no npm token) can only stage a version, and it
+      # goes live when a maintainer approves it with 2FA (npmjs.com, or `npm stage approve <id>`).
+      # So a compromised repo or workflow can't ship a CLI to customers on its own.
+      # Skipped if this version is already on npm, e.g. published by hand.
+      - name: CLI (staged for approval)
+        run: |
+          npm run build -w @kuriko/cli
+          if npm view "kuriko@$VERSION" version >/dev/null 2>&1; then
+            echo "kuriko@$VERSION is already on npm; skipping"
+          else
+            npm install -g npm@12.2.2 # staged publishing and trusted publishing
+            # Verbose: shows whether the OIDC exchange with npm worked, and why not if it didn't.
+            # A prerelease (0.12.0-canary.1) goes out under its own dist-tag, never as latest: npx kuriko
+            # keeps installing the last release, and npx kuriko@canary installs this one.
+            case "$VERSION" in
+              *-*) tag="${VERSION#*-}"; tag="${tag%%.*}" ;;
+              *) tag=latest ;;
+            esac
+            npm stage publish ./apps/cli/dist --access public --tag "$tag" --loglevel verbose
+            echo "::notice::kuriko@$VERSION is staged on npm. Approve it with 2FA to publish: npm stage list kuriko"
+          fi
+
+      - name: GitHub release
+        # What an admin must know before upgrading (docs/release-notes/<X.Y.Z>.md, if there is one),
+        # then the images' digests. A prerelease is marked as one.
+        run: |
+          set -euo pipefail
+          notes="docs/release-notes/${VERSION%%-*}.md"
+          { if [ -f "$notes" ]; then cat "$notes"; echo; fi; cat digests.md; } > release-notes.md
+          case "$VERSION" in *-*) pre=--prerelease ;; *) pre= ;; esac
+          gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 || gh release create "$GITHUB_REF_NAME" --title "Kuriko $VERSION" $pre --generate-notes --notes-file release-notes.md
+        env:
+          GH_TOKEN: ${{ github.token }}

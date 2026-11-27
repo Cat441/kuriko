@@ -1,0 +1,27 @@
+# Dependency updates as pull requests, grouped so there are few of them. CI checks each one like any
+# other change; nothing merges on its own.
+version: 2
+updates:
+  - package-ecosystem: npm
+    directory: /
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+    groups:
+      npm-minor-and-patch:
+        update-types: [minor, patch]
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      actions:
+        patterns: ["*"]
+  # Base images are pinned by digest; this keeps the digests current.
+  - package-ecosystem: docker
+    directories: [/apps/gateway, /apps/web]
+    schedule:
+      interval: weekly
+    groups:
+      base-images:
+        patterns: ["*"]

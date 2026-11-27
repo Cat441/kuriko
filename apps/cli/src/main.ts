@@ -1,0 +1,257 @@
+#!/usr/bin/env node
+import { parseArgs } from "node:util";
+import { destroy } from "./destroy.ts";
+import { install } from "./install.ts";
+import { managed } from "./managed.ts";
+import { list } from "./list.ts";
+import { upgrade } from "./upgrade.ts";
+import { init } from "./init.ts";
+import { policy, pullPolicy } from "./policy.ts";
+import { groups } from "./groups.ts";
+import { person } from "./person.ts";
+import { secret } from "./secret.ts";
+import { keys } from "./keys.ts";
+import { RELEASE } from "./release.ts";
+import { installsRoot, shortPath } from "./installs.ts";
+import { bold, dim, red } from "./ui.ts";
+
+type Values = { dir?: string; "allow-dirty"?: boolean; confirm?: string; "dry-run"?: boolean; yes?: boolean; to?: string };
+
+interface Command {
+  usage: string;
+  summary: string;
+  details: string[];
+  run: (v: Values, args: string[]) => Promise<void>;
+}
+
+const COMMANDS: Record<string, Command> = {
+  install: {
+    usage: "install [--dir <install>] [--allow-dirty]",
+    summary: "Put Kuriko in your Google Cloud project, or have Kuriko run it for you, for a company on Google Workspace",
+    details: [
+      "Walks through every step, including the three done in Google's admin pages (an OAuth app,",
+      "two Google Groups, and the Groups Reader role), explaining each and checking it before moving on.",
+      "Takes about 30 minutes, mostly waiting for the database. Safe to re-run: it continues where it stopped.",
+      "Managed by Kuriko needs only gcloud and a Kuriko access key: Kuriko builds and runs the install.",
+      "",
+      "  --dir <install>   Continue a specific install, by project ID (default: asks, if there are any)",
+      "  --allow-dirty     Install from a checkout with uncommitted changes (images get a -dirty tag)",
+    ],
+    run: (v) => install({ dir: v.dir, allowDirty: v["allow-dirty"] }),
+  },
+  managed: {
+    usage: "managed [--dir <install>] [--allow-dirty]",
+    summary: "For Kuriko's operators: set up Kuriko for a customer, in Kuriko's own Google Cloud",
+    details: [
+      "One project per customer, in the folder managed.json names (asked the first time). Their people sign in",
+      "with Google Workspace, Okta, Entra or another OIDC provider; they need no Google Cloud. What their IT does",
+      "is written to SETUP.md in the install's folder, to send them. Stop any time and run it again to continue.",
+      "Upgrade, list, policy and destroy work on managed installs like any other.",
+      "",
+      "  --dir <install>   Continue a specific install, by project ID (default: asks, if there are any)",
+      "  --allow-dirty     Install from a checkout with uncommitted changes (images get a -dirty tag)",
+    ],
+    run: (v) => managed({ dir: v.dir, allowDirty: v["allow-dirty"] }),
+  },
+  list: {
+    usage: "list",
+    summary: "Show your installs, how far each got, and their URLs",
+    details: ["Reads each install's Terraform state, so it shows what's actually in the cloud. Installs Kuriko runs show as run by Kuriko."],
+    run: () => list(),
+  },
+  upgrade: {
+    usage: "upgrade [--dir <install>] [--dry-run] [--allow-dirty]",
+    summary: "Move an install to the version in this checkout",
+    details: [
+      "Shows the version change, the commits in it and what changes in the cloud, then asks.",
+      "Builds and pushes the new images, migrates the database with the new version, and only then",
+      "switches the web app and gateway over. Never deletes anything; a plan that would is refused.",
+      "",
+      "  --dir <install>   Which install, by project ID (default: asks, if there's more than one)",
+      "  --dry-run         Show what would change, change nothing (no images built)",
+      "  --allow-dirty     Upgrade to a checkout with uncommitted changes (images get a -dirty tag)",
+    ],
+    run: (v) => upgrade({ dir: v.dir, allowDirty: v["allow-dirty"], dryRun: v["dry-run"] }),
+  },
+  policy: {
+    usage: "policy plan|apply|pull [--dir <install>] [--yes]",
+    summary: "Change who can do what: roles, data sources and access, from the install's policy.yaml",
+    details: [
+      "Each install's access lives in policy.yaml next to its Terraform: which Google groups are admins and",
+      "builders, which data sources exist (naming their secrets, never holding them), and who may use what.",
+      "plan shows what applying the file would change; apply shows the same, asks, and makes the install match.",
+      "Runs inside the cloud; every change is in the audit log. Commit the file so the repo is the record.",
+      "For an install Kuriko runs, the same commands go through Kuriko, which checks you're one of its admins;",
+      "pull gets the policy.yaml it has applied into its folder.",
+      "",
+      "  --dir <install>   Which install, by project ID (default: asks, if there's more than one)",
+      "  --yes             Apply without asking (for CI)",
+    ],
+    run: (v, args) => {
+      if (args[0] === "pull") return pullPolicy({ dir: v.dir, yes: v.yes });
+      if (args[0] !== "plan" && args[0] !== "apply") throw new UsageError('Say "kuriko policy plan", "kuriko policy apply" or "kuriko policy pull".');
+      return policy(args[0], { dir: v.dir, yes: v.yes });
+    },
+  },
+  groups: {
+    usage: "groups [search] [--dir <install>]",
+    summary: "List your Google Groups, to name in policy.yaml, and which ones it already uses",
+    details: [
+      "Shows every group in the install's Google Workspace with its name, marks the ones policy.yaml gives a",
+      "role or access to, and warns about groups policy.yaml names that don't exist. Membership is never",
+      "copied into Kuriko: people's groups are read from Workspace each time they sign in.",
+      "",
+      "  search            Only groups whose email, name or description contains this",
+      "  --dir <install>   Which install, by project ID (default: asks, if there's more than one)",
+    ],
+    run: (v, args) => groups({ dir: v.dir, search: args.join(" ") || undefined }),
+  },
+  person: {
+    usage: "person remove <email> --to <email> [--dir <install>] [--yes]",
+    summary: "Remove someone who has left, or whose email address is going to someone else",
+    details: [
+      "Signs them out of Kuriko everywhere at once (browser and every AI app), deletes their own connected",
+      "accounts, and hands their tools to --to. Until this is run, a new person given their address can't",
+      "sign in, so nobody inherits another person's things. Remove them at your sign-in provider too.",
+      "Runs inside the cloud; recorded in the audit log.",
+      "",
+      "  --to <email>      Who takes over their tools (someone who has signed in to Kuriko)",
+      "  --dir <install>   Which install, by project ID (default: asks, if there's more than one)",
+      "  --yes             Remove without asking",
+    ],
+    run: (v, args) => {
+      if (args[0] !== "remove" || !args[1]) throw new UsageError('Say "kuriko person remove <email> --to <email>".');
+      return person(args[1], { dir: v.dir, to: v.to, yes: v.yes });
+    },
+  },
+  secret: {
+    usage: "secret set <name> [--dir <install>]",
+    summary: "Store a data source's credential in the install's Secret Manager, for policy.yaml to name",
+    details: [
+      "Asks for the value hidden (or reads it from a pipe, e.g. from your password manager's CLI). It goes",
+      "straight to the install's Secret Manager and is never shown or written to a file. For an install Kuriko",
+      "runs, it goes through Kuriko, which checks you're one of its admins first. Names starting kuriko- are Kuriko's own.",
+      "",
+      "  --dir <install>   Which install, by project ID (default: asks, if there's more than one)",
+    ],
+    run: (v, args) => {
+      if (args[0] !== "set" || !args[1]) throw new UsageError('Say "kuriko secret set <name>".');
+      return secret(args[1], { dir: v.dir });
+    },
+  },
+  keys: {
+    usage: "keys [create <label> | revoke <key> | sign-out]",
+    summary: "Your free access keys: one per install, made after signing in with GitHub or Google",
+    details: [
+      "Every install pulls Kuriko's images with an access key. kuriko install makes one for you; this lists",
+      "yours with when each was last used, makes one (shown once), or revokes one. Revoking stops installs",
+      "and upgrades with that key within 15 minutes; an install already running keeps running.",
+      "Signing in opens the browser: sign in with GitHub or Google and approve the code the terminal shows.",
+      "The same keys are at https://registry.kuriko.dev/keys.",
+      "",
+      "  create <label>    Make a key, with a label that tells you which install it's for (e.g. acme-prod)",
+      "  revoke <key>      Revoke one, by its prefix (kuriko_1a2b3c4d) or ID",
+      "  sign-out          Forget the sign-in on this machine",
+    ],
+    run: (_v, args) => keys(args),
+  },
+  destroy: {
+    usage: "destroy [--dir <install>] [--dry-run] [--confirm <project-id>]",
+    summary: "Remove an install from its cloud project",
+    details: [
+      "Shows what will be deleted (the database and everything in it, services, accounts) and what stays",
+      "(the KMS key, your own secrets, the state bucket, the project), then asks for the project ID.",
+      "",
+      "  --dir <install>          Which install, by project ID (default: asks, if there's more than one)",
+      "  --dry-run                Show what would happen, change nothing",
+      "  --confirm <project-id>   Give the project ID up front instead of typing it",
+    ],
+    run: (v) => destroy({ dir: v.dir, dryRun: v["dry-run"], confirm: v.confirm }),
+  },
+  init: {
+    usage: "init [folder]",
+    summary: "Make a folder the installs repo you share with whoever runs Kuriko",
+    details: [
+      "Installs (answers and Terraform config, no secrets) live in a git repo. Whoever can clone it sees",
+      "the installs; changing one also needs permissions on its cloud project. Commands find the repo",
+      "from inside it, from $KURIKO_INSTALLS, or as a kuriko-installs checkout next to the Kuriko one.",
+    ],
+    run: (_v, args) => init(args[0]),
+  },
+  help: {
+    usage: "help [command]",
+    summary: "Show this, or the details of one command",
+    details: [],
+    run: async (_v, args) => help(args[0]),
+  },
+};
+
+function help(name?: string) {
+  if (name) {
+    const c = COMMANDS[name];
+    if (!c) throw new UsageError(`No command "${name}".`);
+    console.log(`${bold(`kuriko ${c.usage}`)}\n\n${c.summary}.${c.details.length ? `\n\n${c.details.join("\n")}` : ""}`);
+    return;
+  }
+  const width = Math.max(...Object.keys(COMMANDS).map((n) => n.length));
+  console.log(`${bold("kuriko")} ${dim("· Kuriko in your own cloud, or run by Kuriko for you")}
+
+Usage: kuriko <command> [options]    ${dim(RELEASE ? `version ${RELEASE.version}` : "development build, from a Kuriko checkout")}
+
+Commands:
+${Object.entries(COMMANDS)
+  .map(([n, c]) => `  ${n.padEnd(width)}  ${c.summary}`)
+  .join("\n")}
+
+Run ${bold("kuriko help <command>")} for a command's options.
+${where()}`);
+}
+
+function where() {
+  const root = installsRoot();
+  return root ? `Installs repo: ${shortPath(root)}` : "No installs repo yet: clone yours next to the Kuriko checkout, or run kuriko init <folder>.";
+}
+
+class UsageError extends Error {}
+
+/** The oldest Node the CLI runs on (the published package says so too, in engines). */
+const NODE_MIN = [22, 18] as const;
+
+try {
+  const [major = 0, minor = 0] = process.versions.node.split(".").map(Number);
+  if (major < NODE_MIN[0] || (major === NODE_MIN[0] && minor < NODE_MIN[1]))
+    throw new Error(`Kuriko needs Node ${NODE_MIN.join(".")} or newer; this is ${process.versions.node}. Install a newer Node (https://nodejs.org), then run this again.`);
+  const { positionals, values } = parseArgs({
+    allowPositionals: true,
+    options: {
+      dir: { type: "string" },
+      "allow-dirty": { type: "boolean" },
+      confirm: { type: "string" },
+      "dry-run": { type: "boolean" },
+      yes: { type: "boolean" },
+      to: { type: "string" },
+      help: { type: "boolean", short: "h" },
+      version: { type: "boolean", short: "v" },
+    },
+  });
+  const [name, ...rest] = positionals;
+  if (values.version) console.log(RELEASE ? RELEASE.version : "development build");
+  else if (!name) help();
+  else if (!COMMANDS[name]) throw new UsageError(`No command "${name}".`);
+  else if (values.help) help(name);
+  else await COMMANDS[name].run(values, rest);
+} catch (e) {
+  const raw = e instanceof Error ? e.message : String(e);
+  // Node's parser explains how to pass "--x" as a positional argument, which isn't useful here.
+  const option = /Unknown option '([^']+)'/.exec(raw)?.[1];
+  const message = option ? `No option ${option}.` : raw;
+  const code = (e as { code?: unknown }).code; // a string for Node's argument errors, a number for failed commands
+  if (e instanceof UsageError || (typeof code === "string" && code.startsWith("ERR_PARSE_ARGS"))) {
+    console.error(`${red("✗")} ${message}\n`);
+    help();
+    process.exitCode = 2;
+  } else {
+    console.error(`\n${red("✗")} ${message}`);
+    process.exitCode = 1;
+  }
+}

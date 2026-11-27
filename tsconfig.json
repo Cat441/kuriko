@@ -1,0 +1,21 @@
+{
+  // Source runs directly on Node's built-in type stripping, so only erasable TypeScript is allowed
+  // (no enums, namespaces or parameter properties) and imports use explicit .ts extensions.
+  "compilerOptions": {
+    "target": "ES2023",
+    "module": "nodenext",
+    "moduleResolution": "nodenext",
+    "strict": true,
+    "noEmit": true,
+    "skipLibCheck": true,
+    "allowImportingTsExtensions": true,
+    "rewriteRelativeImportExtensions": false,
+    "verbatimModuleSyntax": true,
+    "erasableSyntaxOnly": true,
+    "noUncheckedIndexedAccess": true,
+    "types": ["node"]
+  },
+  "include": ["packages/**/*.ts", "apps/**/*.ts", "test/**/*.ts", "dev/**/*.ts"],
+  // apps/web is typechecked by Next with its own tsconfig.
+  "exclude": ["apps/web", "node_modules"]
+}

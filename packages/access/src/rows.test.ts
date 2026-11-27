@@ -1,0 +1,170 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { MASK, applyMasking, rowFilter, writeViolation } from "./policy.ts";
+import { checkRule, describeRule, resolveRule, rowMatches } from "./rows.ts";
+import { describeChange, diffPolicy, parsePolicy } from "./policy-file.ts";
+import type { Grant, Principal } from "./types.ts";
+
+const as = (email: string, ...grants: Grant[][]): Principal => ({
+  email,
+  name: email,
+  role: "Viewer",
+  groups: grants.map((g, i) => ({ id: `g${i}`, name: `g${i}`, idpGroups: [], grants: g })),
+  idpGroups: [],
+});
+
+const deals = [
+  { id: 1, rep_email: "ana@acme.com", stage: "won", amount: 500 },
+  { id: 2, rep_email: "ben@acme.com", stage: "won", amount: 300 },
+  { id: 3, rep_email: "Ana@Acme.com", stage: "open", amount: 100 },
+];
+const own: Grant = { connector: "wh", resources: ["deals"], access: "read", rows: { rep_email: "$me" } };
+const closedMasked: Grant = { connector: "wh", resources: ["deals"], access: "read", rows: { stage: ["won", "lost"] }, mask: ["rep_email"] };
+
+test("$me is the viewer's email, matched whatever its case; other values match exactly, as text", () => {
+  const me = resolveRule({ rep_email: "$me", amount: 500 }, "ANA@acme.com");
+  assert.ok(rowMatches(deals[0]!, me));
+  assert.ok(!rowMatches(deals[1]!, me));
+  assert.ok(!rowMatches(deals[2]!, me), "amount 100 isn't 500");
+  assert.ok(rowMatches({ tags: ["vip", "eu"] }, resolveRule({ tags: "eu" }, "x@y")), "a list field matches if any item does");
+  assert.ok(!rowMatches({ stage: "Won" }, resolveRule({ stage: "won" }, "x@y")), "only $me ignores case");
+  assert.ok(!rowMatches({}, resolveRule({ stage: "won" }, "x@y")), "a missing field never matches");
+});
+
+test("a rep sees only their own deals; with no row rule, every row", () => {
+  const r = applyMasking(as("ana@acme.com", [own]), "wh", "deals", deals);
+  assert.ok(r.ok);
+  assert.deepEqual(r.rows.map((x) => x.id), [1, 3]);
+  assert.equal(r.limited, true);
+  const all = applyMasking(as("cfo@acme.com", [{ connector: "wh", resources: ["deals"], access: "read" }]), "wh", "deals", deals);
+  assert.ok(all.ok && all.rows.length === 3 && !all.limited);
+});
+
+test("in two groups, each row is masked only by the groups that let it through", () => {
+  // Ana is a rep (her own deals, names shown) and in finance (closed deals, names hidden).
+  const r = applyMasking(as("ana@acme.com", [own], [closedMasked]), "wh", "deals", deals);
+  assert.ok(r.ok);
+  const byId = Object.fromEntries(r.rows.map((x) => [x.id, x]));
+  assert.equal(byId[1]!.rep_email, "ana@acme.com", "her own deal: the rep grant lets it through unmasked");
+  assert.equal(byId[2]!.rep_email, MASK, "Ben's deal comes only through finance, so his name stays hidden");
+  assert.equal(byId[3]!.rep_email, "Ana@Acme.com");
+  assert.deepEqual(r.masked, ["rep_email"]);
+});
+
+test("the row filter a connector queries by: none when any grant is unrestricted, else any rule", () => {
+  assert.equal(rowFilter(as("a@x", [{ connector: "wh", resources: ["deals"], access: "read" }], [own]), "wh", "deals"), null);
+  assert.deepEqual(rowFilter(as("a@x", [own]), "wh", "deals"), [{ rep_email: { any: ["a@x"], fold: true } }]);
+  assert.equal(rowFilter(as("a@x", [own]), "wh", "accounts"), undefined, "denied");
+});
+
+test("writes must fit a write grant's row rule: a rep adds deals only as themselves", () => {
+  const p = as("ana@acme.com", [{ connector: "crm", resources: ["deals"], access: "write", rows: { rep_email: "$me" } }]);
+  assert.equal(writeViolation(p, "crm", "deals", { rep_email: "ana@acme.com", amount: 1 }), null);
+  assert.match(writeViolation(p, "crm", "deals", { rep_email: "ben@acme.com" })!, /only add rows to crm\/deals where rep_email is you/);
+  assert.match(writeViolation(p, "crm", "deals", { amount: 1 })!, /rep_email is you/);
+  const free = as("ops@acme.com", [{ connector: "crm", resources: ["deals"], access: "write" }]);
+  assert.equal(writeViolation(free, "crm", "deals", { rep_email: "anyone@acme.com" }), null);
+});
+
+test("rules read as words in plans", () => {
+  assert.equal(describeRule({ rep_email: "$me", stage: ["lost", "won"] }), "rep_email is you, stage is lost or won");
+});
+
+test("policy.yaml rows: checked, normalized, and shown in plans", () => {
+  const ref = (n: string) => `projects/p/secrets/${n}`;
+  const base = { connectors: { wh: { name: "Warehouse", kind: "postgres", secret: "wh-ro" } } };
+  const s = parsePolicy({ ...base, access: [{ group: "sales@acme.com", connector: "wh", resources: ["deals"], access: "read", rows: { stage: ["won", "lost"], rep_email: "$me" } }] }, ref);
+  assert.deepEqual(s.grants[0]!.rows, { rep_email: "$me", stage: ["lost", "won"] });
+  assert.deepEqual(diffPolicy({ ...s, grants: [] }, s).map(describeChange), ["sales@acme.com: read on wh: deals (rows where rep_email is you, stage is lost or won)"]);
+  // A database's rule names columns.
+  assert.throws(() => parsePolicy({ ...base, access: [{ group: "everyone", connector: "wh", resources: ["deals"], access: "read", rows: { "rep email; drop": "$me" } }] }, ref), /isn't a field name/);
+  assert.throws(() => parsePolicy({ ...base, access: [{ group: "everyone", connector: "wh", resources: ["deals"], access: "read", rows: {} }] }, ref), /rows is empty/);
+  assert.throws(() => parsePolicy({ ...base, access: [{ group: "everyone", connector: "wh", resources: ["deals"], access: "read", rows: { stage: { not: "lost" } } }] }, ref), /give a value/);
+  assert.equal(checkRule({ owner: ["$me", "lead@acme.com"] }, "x").problems.length, 0);
+});
+
+test("a group can hold one grant per table at a level: different row rules for different tables", () => {
+  const ref = (n: string) => `projects/p/secrets/${n}`;
+  const base = { connectors: { wh: { name: "Warehouse", kind: "postgres", secret: "wh-ro" } } };
+  const g = (resources: string[], rows?: unknown) => ({ group: "sales@acme.com", connector: "wh", resources, access: "read", ...(rows ? { rows } : {}) });
+  const s = parsePolicy({ ...base, access: [g(["deals"], { rep_email: "$me" }), g(["accounts"])] }, ref);
+  assert.equal(s.grants.length, 2);
+  assert.throws(() => parsePolicy({ ...base, access: [g(["deals"], { rep_email: "$me" }), g(["deals", "accounts"])] }, ref), /deals. A table can be in one read grant per group/);
+  assert.throws(() => parsePolicy({ ...base, access: [g(["deals"]), g(["accounts"])] }, ref), /put the resources in one grant/);
+});
+
+test("a rule's field can be a dotted path into nested values; a field really named with a dot wins", () => {
+  const cond = { "user.login": { any: ["ana"], fold: true } };
+  assert.ok(rowMatches({ user: { login: "Ana" } }, cond));
+  assert.ok(!rowMatches({ user: { login: "bo" } }, cond));
+  assert.ok(!rowMatches({ user: null }, cond));
+  assert.ok(rowMatches({ "user.login": "ana", user: { login: "bo" } }, cond));
+});
+
+test("with several write grants, a row can be added if any one of them allows it", () => {
+  const rep: Grant = { connector: "crm", resources: ["deals"], access: "write", rows: { rep_email: "$me" } };
+  const emea: Grant = { connector: "crm", resources: ["deals"], access: "write", rows: { region: "emea" } };
+  const p = as("ana@acme.com", [rep], [emea]);
+  assert.equal(writeViolation(p, "crm", "deals", { rep_email: "ana@acme.com", region: "apac" }), null, "her own deal, anywhere");
+  assert.equal(writeViolation(p, "crm", "deals", { rep_email: "ben@acme.com", region: "emea" }), null, "anyone's deal in emea");
+  assert.equal(
+    writeViolation(p, "crm", "deals", { rep_email: "ben@acme.com", region: "apac" }),
+    "You can only add rows to crm/deals where rep_email is you, or where region is emea.",
+  );
+  // A write grant with no row rule allows any row, whatever the other grants say.
+  const free = as("ana@acme.com", [rep], [{ connector: "crm", resources: ["deals"], access: "write" }]);
+  assert.equal(writeViolation(free, "crm", "deals", { rep_email: "ben@acme.com" }), null);
+});
+
+test("rows are limited only when every grant that lets someone read has a row rule", () => {
+  const both = applyMasking(as("ana@acme.com", [own], [{ connector: "wh", resources: ["deals"], access: "read" }]), "wh", "deals", deals);
+  assert.ok(both.ok);
+  assert.deepEqual(both.rows.map((x) => x.id), [1, 2, 3]);
+  assert.equal(both.limited, false, "the grant without a rule covers every row");
+  const ruled = applyMasking(as("ana@acme.com", [own], [closedMasked]), "wh", "deals", deals);
+  assert.ok(ruled.ok);
+  assert.equal(ruled.limited, true);
+});
+
+test("$me in a list still ignores case, and the list's other values match too", () => {
+  const c = resolveRule({ rep_email: ["$me", "lead@acme.com"] }, "ana@acme.com");
+  assert.equal(rowMatches({ rep_email: "Ana@Acme.com" }, c), true);
+  assert.equal(rowMatches({ rep_email: "lead@acme.com" }, c), true);
+  assert.equal(rowMatches({ rep_email: "ben@acme.com" }, c), false);
+});
+
+test("an empty field never matches, not even a rule that spells out null", () => {
+  assert.equal(rowMatches({ owner: null }, resolveRule({ owner: "null" }, "x@y")), false);
+  assert.equal(rowMatches({ owner: undefined }, resolveRule({ owner: "undefined" }, "x@y")), false);
+  assert.equal(rowMatches({ tags: [null, "eu"] }, resolveRule({ tags: "null" }, "x@y")), false);
+});
+
+test("row rules take numbers and true/false as well as text: trimmed, deduplicated and in order", () => {
+  assert.deepEqual(checkRule({ region_id: 7, active: true, stage: [" won ", "lost", "won"], ids: [3, 1], owner: " $me " }, "x"), {
+    rule: { region_id: 7, active: true, stage: ["lost", "won"], ids: [1, 3], owner: "$me" },
+    problems: [],
+  });
+  // They match the row's value as text, so a source that gives 7 or "7" is treated the same.
+  assert.equal(rowMatches({ region_id: 7 }, resolveRule({ region_id: 7 }, "x@y")), true);
+  assert.equal(rowMatches({ region_id: "7" }, resolveRule({ region_id: 7 }, "x@y")), true);
+  assert.equal(rowMatches({ active: true }, resolveRule({ active: true }, "x@y")), true);
+  assert.equal(rowMatches({ active: false }, resolveRule({ active: true }, "x@y")), false);
+});
+
+test("a broken row rule is refused with a reason, never half-read", () => {
+  for (const raw of [null, ["rep_email"], "rep_email", 7])
+    assert.deepEqual(checkRule(raw, "access[0].rows"), { rule: null, problems: ["access[0].rows: rows should map a field to a value, e.g. rows: { rep_email: $me }."] }, String(raw));
+  const why = (raw: unknown) => {
+    const r = checkRule(raw, "x");
+    assert.equal(r.rule, null, JSON.stringify(raw));
+    return r.problems.join("\n");
+  };
+  assert.match(why({ "": "a" }), /"" isn't a field name/);
+  assert.match(why({ ["f".repeat(101)]: "a" }), /isn't a field name/);
+  assert.equal(checkRule({ ["f".repeat(100)]: "a" }, "x").problems.length, 0, "100 characters is still a field name");
+  assert.match(why({ stage: [] }), /x\.stage: give one value, or a list of values/);
+  assert.match(why({ stage: ["won", { not: "lost" }] }), /x\.stage: give one value, or a list of values/);
+  assert.match(why({ stage: null }), /x\.stage: give a value/);
+  // Every problem is reported, not just the first.
+  assert.equal(checkRule({ "": "a", stage: null }, "x").problems.length, 2);
+});

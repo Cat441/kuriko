@@ -1,0 +1,119 @@
+# Local dev and CI. Everything here is dev-only.
+#   npm run dev:up     Keycloak + Postgres (run the web app and gateway on the host)
+#   npm run stack:up   the same, plus the web app and gateway as containers (profile `app`):
+#                      the images a cloud install runs.
+#
+# URLs: browsers and Claude Code use localhost:* (the public addresses, which are also the token
+# issuers). Containers can't reach each other at localhost, so server-to-server calls use
+# internal addresses (keycloak:8080, web:3000) while every issuer check stays on the public URL.
+
+x-web-env: &web-env
+  DATABASE_URL: postgres://kuriko:kuriko@postgres:5432/kuriko
+  BETTER_AUTH_URL: http://localhost:3000
+  BETTER_AUTH_SECRET: local-dev-only-secret-change-me-0123456789
+  KURIKO_IDP_PROVIDER_ID: idp
+  KURIKO_IDP_DOMAIN: kuriko.test
+  KURIKO_IDP_ISSUER: http://localhost:8080/realms/kuriko
+  KURIKO_IDP_DISCOVERY_URL: http://keycloak:8080/realms/kuriko/.well-known/openid-configuration
+  KURIKO_IDP_CLIENT_ID: kuriko-local
+  KURIKO_IDP_CLIENT_SECRET: local-dev-only-secret
+  KURIKO_IDP_GROUPS_CLAIM: groups
+  KURIKO_GATEWAY_RESOURCE: http://localhost:3939/mcp
+  # Local stack only: the e2e suite signs in faster than production rate limits allow.
+  KURIKO_AUTH_RATE_LIMIT: "off"
+
+services:
+  keycloak:
+    # Stand-in identity provider (SAML + OIDC) with seeded users and groups.
+    image: quay.io/keycloak/keycloak:26.8.0
+    command: ["start-dev", "--import-realm"]
+    environment:
+      KC_BOOTSTRAP_ADMIN_USERNAME: admin
+      KC_BOOTSTRAP_ADMIN_PASSWORD: admin
+      # Issuer and browser-facing URLs are always localhost:8080; calls from other containers
+      # (http://keycloak:8080) get token/keys/userinfo endpoints on that internal address.
+      KC_HOSTNAME: http://localhost:8080
+      KC_HOSTNAME_BACKCHANNEL_DYNAMIC: "true"
+      KC_HEALTH_ENABLED: "true"
+    ports:
+      - "8080:8080"
+    volumes:
+      - ./dev/keycloak:/opt/keycloak/data/import:ro
+    # Ready once the realm is imported and it answers, so `docker compose up --wait` waits for it.
+    # The image has no curl: bash's /dev/tcp asks the management port's /health/ready.
+    healthcheck:
+      test: ["CMD-SHELL", "exec 3<>/dev/tcp/127.0.0.1/9000 && printf 'GET /health/ready HTTP/1.1\\r\\nHost: localhost\\r\\nConnection: close\\r\\n\\r\\n' >&3 && grep -q '\"status\": *\"UP\"' <&3"]
+      interval: 2s
+      timeout: 3s
+      retries: 90
+      start_period: 5s
+
+  postgres:
+    # Kuriko's own database (`kuriko`), plus `demo`: a stand-in for a customer database
+    # that tools read through the gateway. Postgres 17 is managed on GCP, AWS and Azure.
+    image: postgres:17.9-alpine
+    environment:
+      POSTGRES_USER: kuriko
+      POSTGRES_PASSWORD: kuriko
+      POSTGRES_DB: kuriko
+    ports:
+      - "54329:5432"
+    volumes:
+      - ./dev/postgres:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U kuriko -d demo"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  web-migrate:
+    # Kuriko + Better Auth schema, applied before the web app starts (a job in a cloud install).
+    profiles: [app]
+    build: { context: ., dockerfile: apps/web/Dockerfile, target: migrate }
+    image: kuriko-web-migrate:dev
+    environment: *web-env
+    depends_on:
+      postgres: { condition: service_healthy }
+
+  web:
+    profiles: [app]
+    build: { context: ., dockerfile: apps/web/Dockerfile }
+    image: kuriko-web:dev
+    environment: *web-env
+    ports:
+      - "3000:3000"
+    depends_on:
+      web-migrate: { condition: service_completed_successfully }
+      keycloak: { condition: service_healthy }
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://localhost:3000/api/auth/ok').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  gateway:
+    profiles: [app]
+    build: { context: ., dockerfile: apps/gateway/Dockerfile }
+    image: kuriko-gateway:dev
+    environment:
+      DATABASE_URL: postgres://kuriko:kuriko@postgres:5432/kuriko
+      PUBLIC_URL: http://localhost:3939
+      OIDC_ISSUER: http://localhost:3000/api/auth
+      OIDC_JWKS_URL: http://web:3000/api/auth/jwks
+      OIDC_AUDIENCE: http://localhost:3939/mcp
+      OIDC_GROUPS_CLAIM: groups
+      OIDC_REQUIRE_TYP: at+jwt
+      KURIKO_CLOUD: local
+      KURIKO_LOCAL_SECRETS_FILE: /run/kuriko/secrets.json
+    ports:
+      - "3939:3939"
+    volumes:
+      - ./dev/secrets.compose.json:/run/kuriko/secrets.json:ro
+    depends_on:
+      postgres: { condition: service_healthy }
+      web: { condition: service_healthy }
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://localhost:3939/healthz').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"]
+      interval: 2s
+      timeout: 3s
+      retries: 30

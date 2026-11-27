@@ -1,0 +1,19 @@
+{
+  "name": "@kuriko/cli",
+  "version": "0.15.0",
+  "private": true,
+  "type": "module",
+  "bin": {
+    "kuriko": "./src/main.ts"
+  },
+  "scripts": {
+    "kuriko": "node src/main.ts",
+    "build": "node scripts/build.ts"
+  },
+  "devDependencies": {
+    "@kuriko/access": "*",
+    "esbuild": "0.28.2",
+    "yaml": "2.8.3"
+  },
+  "description": "Kuriko's admin CLI: install, upgrade and destroy Kuriko in your own cloud."
+}

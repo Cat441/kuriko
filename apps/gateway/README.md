@@ -1,0 +1,54 @@
+# @kuriko/gateway
+
+MCP server and data gateway. The only Kuriko service allowed to read credentials.
+
+```bash
+npm run dev:up && npm run dev:seed     # from the repo root: Keycloak + Postgres, dev policy, .env files
+npm run dev:gateway                    # http://localhost:3939/mcp; tools it deploys run in Docker, on :4000
+```
+
+## Request path
+
+1. **Verify the token** (`auth.ts`). RS256 only, optionally a required `typ` (`at+jwt`), the signature checked against the issuer's published keys, then the exact issuer, the gateway's audience, expiry, and a verified email. Anything else gets a 401 that points the MCP client at the authorization server (RFC 9728 protected-resource metadata).
+2. **Resolve the principal.** IdP groups map to access groups and a role using policy loaded from Postgres on every request, so a policy change applies straight away. Teams that tools are shared with come from the directory where kuriko-web reads it (`withDirectoryTeams`), otherwise from sign-in. A tool is open to someone when its sharing includes them and their grants cover every source it reads (`toolRole` in `packages/access`).
+3. **Build an MCP server for this caller only** (`server.ts`). Tools they can't use aren't registered.
+4. **Authorize, then read, then mask.** Data is fetched only after a grant matches, using a credential fetched by reference from the secret manager (`connectors.ts`), and masked per the caller's grants.
+5. **Audit every decision**, denials included, to `audit_events`.
+
+## Tools
+
+MCP is for building and using tools. Admins get the builder's tools; access, people and the audit log are in Kuriko's admin pages.
+
+| Tool | Who | What |
+| --- | --- | --- |
+| `whoami`, `list_connectors` | everyone | Your role, groups and data scope |
+| `list_tools`, `open_tool` | everyone | Tools you can see, with data as you |
+| `query_data` | builders | Read real rows (masked) to learn data shapes |
+| `read_tool_records` | anyone who can open the tool | Its collections (with declared fields) and records |
+| `add_tool_records`, `remove_tool_records` | the tool's editors | Add up to 100 records a call (1,000 a day each), checked against declared fields; take a batch back |
+| `register_tool` | builders | Register a tool, its data needs and its collections' fields; refused if outside your grants; private by default |
+| `share_tool` | owner / admin | Share with people and teams (viewers or editors) and everyone; never past anyone's data grants |
+| `request_access` | builders | Files a request; grants nothing |
+
+## Connect Claude Code
+
+Tokens come from Kuriko's web app, which signs people in through the IdP. With `npm run dev:up`, `npm run dev:web` and `npm run dev:gateway` running:
+
+```bash
+claude mcp add --transport http kuriko-local http://localhost:3939/mcp
+```
+
+Then run `/mcp` in Claude Code and choose to authenticate `kuriko-local`. A browser opens: Kuriko → company SSO (locally Keycloak, e.g. `dan` / `password`) → consent → back to Claude Code. Claude Code identifies itself by its client metadata URL (CIMD), so there's no client registration, and only the clients the install's policy.yaml allows (`clients:`, by default Claude Code and Claude) can sign in. Codex, VS Code, Cursor or any other client that publishes a metadata document connect the same way once they're listed.
+
+The gateway accepts only RS256 `at+jwt` access tokens from `OIDC_ISSUER` whose audience is `OIDC_AUDIENCE` (its own MCP URL). The integration tests point the same verifier at Keycloak directly; `test/e2e/mcp-oauth.test.ts` runs the real Claude Code flow end to end.
+
+## Running as a container
+
+`apps/gateway/Dockerfile` (see the root README). Set `PUBLIC_URL` to the address MCP clients use. If the gateway reaches the issuer at an internal address, set `OIDC_JWKS_URL` to fetch signing keys there; tokens must still carry exactly `OIDC_ISSUER`. Mount or inject the secrets file for the `local` cloud adapter (`KURIKO_LOCAL_SECRETS_FILE`).
+
+## Not yet
+
+- Only `postgres` connectors in service mode. Delegated (per-user OAuth) connectors aren't supported yet.
+- Read only: `write` grants are enforced at registration but there is no write path yet.
+- `register_tool` records a tool in the registry; deploying a running revision comes with the runtime work.
+- Cloud adapters: `local` and `gcp` (`KURIKO_CLOUD`).

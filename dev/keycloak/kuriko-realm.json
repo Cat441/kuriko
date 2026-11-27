@@ -1,0 +1,124 @@
+{
+  "realm": "kuriko",
+  "displayName": "Kuriko (local IdP)",
+  "enabled": true,
+  "sslRequired": "none",
+  "groups": [
+    { "name": "kuriko-admins" },
+    { "name": "kuriko-builders" },
+    { "name": "sales-team" },
+    { "name": "marketing-team" },
+    { "name": "ops-team" },
+    { "name": "finance-team" },
+    { "name": "support-team" },
+    { "name": "people-ops" }
+  ],
+  "users": [
+    {
+      "id": "0b7e3c1a-5d2f-4a8e-9c61-1f2d3e4a5b01",
+      "username": "maya",
+      "email": "maya@kuriko.test",
+      "firstName": "Maya",
+      "lastName": "Builder",
+      "enabled": true,
+      "emailVerified": true,
+      "credentials": [{ "type": "password", "value": "password", "temporary": false }],
+      "groups": ["/kuriko-builders", "/sales-team", "/marketing-team", "/ops-team"]
+    },
+    {
+      "id": "71328eba-6b9a-4ab8-95b6-3a1baa433b4a",
+      "username": "dan",
+      "email": "dan@kuriko.test",
+      "firstName": "Dan",
+      "lastName": "Sales",
+      "enabled": true,
+      "emailVerified": true,
+      "credentials": [{ "type": "password", "value": "password", "temporary": false }],
+      "groups": ["/kuriko-builders", "/sales-team"]
+    },
+    {
+      "id": "46052181-0e14-4e44-bd5b-77bd36e7d57c",
+      "username": "priya",
+      "email": "priya@kuriko.test",
+      "firstName": "Priya",
+      "lastName": "Viewer",
+      "enabled": true,
+      "emailVerified": true,
+      "credentials": [{ "type": "password", "value": "password", "temporary": false }],
+      "groups": ["/support-team"]
+    },
+    {
+      "id": "0b7e3c1a-5d2f-4a8e-9c61-1f2d3e4a5b04",
+      "username": "tariq",
+      "email": "tariq@kuriko.test",
+      "firstName": "Tariq",
+      "lastName": "Admin",
+      "enabled": true,
+      "emailVerified": true,
+      "credentials": [{ "type": "password", "value": "password", "temporary": false }],
+      "groups": ["/kuriko-admins", "/sales-team", "/marketing-team", "/ops-team", "/finance-team", "/support-team", "/people-ops"]
+    }
+  ],
+  "clients": [
+    {
+      "clientId": "kuriko-local",
+      "name": "Kuriko (OIDC)",
+      "protocol": "openid-connect",
+      "enabled": true,
+      "publicClient": false,
+      "secret": "local-dev-only-secret",
+      "standardFlowEnabled": true,
+      "directAccessGrantsEnabled": true,
+      "redirectUris": ["http://localhost:3000/*"],
+      "webOrigins": ["http://localhost:3000"],
+      "protocolMappers": [
+        {
+          "name": "gateway audience",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-audience-mapper",
+          "config": { "included.custom.audience": "kuriko-gateway", "access.token.claim": "true", "id.token.claim": "false" }
+        },
+        {
+          "name": "groups",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-group-membership-mapper",
+          "config": {
+            "claim.name": "groups",
+            "full.path": "false",
+            "id.token.claim": "true",
+            "access.token.claim": "true",
+            "userinfo.token.claim": "true"
+          }
+        }
+      ]
+    },
+    {
+      "clientId": "kuriko-local-saml",
+      "name": "Kuriko (SAML)",
+      "protocol": "saml",
+      "enabled": true,
+      "redirectUris": ["http://localhost:3000/*"],
+      "attributes": {
+        "saml.assertion.signature": "true",
+        "saml.server.signature": "true",
+        "saml.client.signature": "false",
+        "saml_name_id_format": "email",
+        "saml_force_name_id_format": "true"
+      },
+      "protocolMappers": [
+        {
+          "name": "groups",
+          "protocol": "saml",
+          "protocolMapper": "saml-group-membership-mapper",
+          "config": { "attribute.name": "groups", "friendly.name": "groups", "single": "false", "full.path": "false" }
+        },
+        {
+          "name": "email",
+          "protocol": "saml",
+          "protocolMapper": "saml-user-property-mapper",
+          "config": { "user.attribute": "email", "attribute.name": "email", "friendly.name": "email" }
+        }
+      ]
+    }
+  ]
+}

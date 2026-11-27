@@ -1,0 +1,37 @@
+import "server-only";
+import { headers } from "next/headers";
+import { canSee, resolvePrincipal, type Principal } from "@kuriko/access";
+import { connect, listTools, loadPolicy, withDirectoryTeams, type Sql } from "@kuriko/db/client";
+import { getAuth } from "./auth.ts";
+import { env } from "./env.ts";
+import type { SessionUser } from "./pass.ts";
+
+let sql: Sql | undefined;
+const db = () => (sql ??= connect(env.databaseUrl, { max: 5 }));
+
+/**
+ * The signed-in person as Kuriko sees them, or null. Groups come from the IdP at their last sign-in;
+ * teams tools are shared with, as the directory last said where Kuriko reads it (lib/teams.ts).
+ */
+export async function currentPrincipal(): Promise<Principal | null> {
+  return (await currentUser())?.principal ?? null;
+}
+
+/** The signed-in person and their session user (for passes to the gateway), or null. */
+export async function currentUser(): Promise<{ principal: Principal; user: SessionUser } | null> {
+  // Request headers first: that marks the page per-request before any install config is read.
+  const h = await headers();
+  const session = await getAuth().api.getSession({ headers: h });
+  if (!session) return null;
+  const user = session.user as typeof session.user & { idpGroups?: string[] | string | null };
+  const groups = typeof user.idpGroups === "string" ? JSON.parse(user.idpGroups) : (user.idpGroups ?? []);
+  const policy = await loadPolicy(db());
+  return { principal: await withDirectoryTeams(db(), resolvePrincipal({ email: user.email, name: user.name, idpGroups: groups }, policy)), user };
+}
+
+export { db };
+
+/** The tools this person can open: org-wide ones their grants cover, plus their own private ones. */
+export async function visibleTools(p: Principal) {
+  return (await listTools(db())).filter((t) => canSee(p, t));
+}

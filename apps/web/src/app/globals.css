@@ -1,0 +1,216 @@
+@import "tailwindcss";
+
+/* Kuriko's look, shared with the marketing site (UseKuriko/kuriko-site): neutral surfaces, Geist,
+   the three brand shapes, and a hand-drawn accent (Rock Salt, scribbles) used sparingly.
+   Dark mode follows the system setting. */
+
+@theme inline {
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-accent: var(--accent);
+  --color-border: var(--border);
+  --color-ring: var(--ring);
+  --color-destructive: var(--destructive);
+  --color-chart-returning: var(--chart-returning);
+  --color-chart-first: var(--chart-first);
+  --color-brand-circle: #ff2e88;
+  --color-brand-triangle: #ff8a00;
+  --color-brand-square: #2f5bff;
+  --font-sans: var(--font-geist-sans);
+  --font-mono: var(--font-geist-mono);
+  --font-display: var(--font-playful);
+  --radius-sm: calc(var(--radius) * 0.6);
+  --radius-md: calc(var(--radius) * 0.8);
+  --radius-lg: var(--radius);
+  --radius-xl: calc(var(--radius) * 1.4);
+  --radius-2xl: calc(var(--radius) * 1.8);
+}
+
+:root {
+  --background: oklch(1 0 0);
+  --foreground: oklch(0.145 0 0);
+  --card: oklch(1 0 0);
+  --card-foreground: oklch(0.145 0 0);
+  --primary: oklch(0.205 0 0);
+  --primary-foreground: oklch(0.985 0 0);
+  --muted: oklch(0.97 0 0);
+  --muted-foreground: oklch(0.556 0 0);
+  --accent: oklch(0.97 0 0);
+  --border: oklch(0.922 0 0);
+  --ring: oklch(0.708 0 0);
+  --destructive: oklch(0.577 0.245 27.325);
+  --radius: 0.625rem;
+  /* Analytics: people coming back, and people there for the first time (validated for colour blindness, light and dark). */
+  --chart-returning: #5e6ad2;
+  --chart-first: #d9732a;
+  color-scheme: light;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --background: oklch(0.145 0 0);
+    --foreground: oklch(0.985 0 0);
+    --card: oklch(0.205 0 0);
+    --card-foreground: oklch(0.985 0 0);
+    --primary: oklch(0.922 0 0);
+    --primary-foreground: oklch(0.205 0 0);
+    --muted: oklch(0.269 0 0);
+    --muted-foreground: oklch(0.708 0 0);
+    --accent: oklch(0.269 0 0);
+    --border: oklch(1 0 0 / 10%);
+    --ring: oklch(0.556 0 0);
+    --destructive: oklch(0.704 0.191 22.216);
+    --chart-returning: #7c85f0;
+    --chart-first: #d9692a;
+    color-scheme: dark;
+  }
+}
+
+@layer base {
+  * {
+    @apply border-border outline-ring/50;
+  }
+  html {
+    @apply font-sans antialiased;
+  }
+  body {
+    @apply bg-background text-foreground;
+  }
+  /* The browser's own arrow sits against the edge on some systems: draw a thin chevron with room around it (two short diagonal lines).
+     Leave right padding to this (use pl-*, not px-*, on a select). */
+  select {
+    appearance: none;
+    background-image: linear-gradient(45deg, transparent calc(50% - 0.5px), var(--muted-foreground) calc(50% - 0.5px), var(--muted-foreground) calc(50% + 0.5px), transparent calc(50% + 0.5px)), linear-gradient(-45deg, transparent calc(50% - 0.5px), var(--muted-foreground) calc(50% - 0.5px), var(--muted-foreground) calc(50% + 0.5px), transparent calc(50% + 0.5px));
+    background-position: calc(100% - 16px) 50%, calc(100% - 11px) 50%;
+    background-size: 5px 5px;
+    background-repeat: no-repeat;
+    padding-right: 1.875rem;
+  }
+}
+
+/* A faint dot grid, masked per use so it fades out at the edges (as on the landing page). */
+.kuriko-dots {
+  background-image: radial-gradient(color-mix(in oklch, var(--foreground) 16%, transparent) 1px, transparent 1.2px);
+  background-size: 24px 24px;
+}
+
+/* Entrances are CSS, so they show before (or without) JavaScript; --d staggers them. */
+@keyframes kuriko-rise {
+  from {
+    opacity: 0;
+    transform: translateY(12px);
+  }
+}
+.kuriko-rise {
+  animation: kuriko-rise 0.6s cubic-bezier(0.22, 1, 0.36, 1) var(--d, 0s) both;
+}
+
+/* Headline words arrive one at a time: fade in, un-blur, settle (the site's WriteOn, in CSS). */
+@keyframes kuriko-word {
+  from {
+    opacity: 0;
+    transform: translateY(10px) rotate(-2deg);
+    filter: blur(6px);
+  }
+}
+.kuriko-word {
+  display: inline-block;
+  animation: kuriko-word 0.45s cubic-bezier(0.22, 1, 0.36, 1) calc(var(--d, 0s) + var(--i, 0) * 0.08s) both;
+}
+
+/* Hand-drawn strokes draw themselves in. Paths use pathLength="1". */
+@keyframes kuriko-draw {
+  from {
+    stroke-dashoffset: 1;
+  }
+}
+.kuriko-draw {
+  stroke-dasharray: 1;
+  animation: kuriko-draw 0.9s cubic-bezier(0.65, 0, 0.35, 1) var(--d, 0.5s) both;
+}
+
+/* The mark's pieces fall under "gravity", land, squash and settle (as on the landing page). */
+.kuriko-drop [data-piece] {
+  transform-box: fill-box;
+  transform-origin: 50% 100%;
+}
+.kuriko-drop [data-piece="square"] {
+  animation: kuriko-fall 0.55s cubic-bezier(0.5, 0, 0.75, 0) 0.1s both, kuriko-land 0.35s ease-out 0.65s;
+}
+.kuriko-drop [data-piece="circle"] {
+  animation: kuriko-fall 0.5s cubic-bezier(0.5, 0, 0.75, 0) 0.3s both, kuriko-land 0.35s ease-out 0.8s;
+}
+.kuriko-drop [data-piece="triangle"] {
+  transform-origin: 30% 80%;
+  animation: kuriko-tumble 0.9s linear 0.6s both;
+}
+@keyframes kuriko-fall {
+  from {
+    transform: translateY(-160%);
+    opacity: 0;
+  }
+  30% {
+    opacity: 1;
+  }
+}
+@keyframes kuriko-land {
+  40% {
+    transform: scale(1.08, 0.9);
+  }
+}
+@keyframes kuriko-tumble {
+  0% {
+    transform: translateY(-120%) rotate(28deg);
+    opacity: 0;
+    animation-timing-function: cubic-bezier(0.5, 0, 0.75, 0);
+  }
+  15% {
+    opacity: 1;
+  }
+  50% {
+    transform: translateY(0) rotate(14deg);
+    animation-timing-function: ease-out;
+  }
+  70% {
+    transform: rotate(-5deg);
+    animation-timing-function: ease-in-out;
+  }
+  85% {
+    transform: rotate(2deg);
+  }
+  100% {
+    transform: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .kuriko-rise,
+  .kuriko-word,
+  .kuriko-draw,
+  .kuriko-drop [data-piece] {
+    animation: none;
+  }
+}
+
+/* Something live: a soft ring that breathes out from a dot. */
+@keyframes kuriko-live {
+  0% { transform: scale(1); opacity: 0.55; }
+  80%, 100% { transform: scale(2.6); opacity: 0; }
+}
+.kuriko-live::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: 9999px;
+  background: currentColor;
+  animation: kuriko-live 2s cubic-bezier(0.22, 1, 0.36, 1) infinite;
+}
+@media (prefers-reduced-motion: reduce) {
+  .kuriko-live::after, .kuriko-rise { animation: none; }
+}
