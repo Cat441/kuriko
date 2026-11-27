@@ -233,7 +233,7 @@ describe("gateway", () => {
     const dan = await (await as("dan")).call("query_data", { connector: "demo-db", resource: "deals" });
     assert.equal(dan.error, false);
     assert.deepEqual(dan.body.masked, ["contact_email"]);
-    assert.equal(dan.body.rows.length, 3);
+    assert.equal(dan.body.rows.length, 40); // every deal in dev/postgres/01-demo-db.sql
     assert.ok(dan.body.rows.every((r: { contact_email: string }) => r.contact_email === MASK));
 
     // Tariq also holds finance, which grants deals unmasked, so the field is visible to him.
@@ -1392,7 +1392,7 @@ describe("gateway", () => {
     const deals = await get("dan", "demo-db/deals");
     assert.equal(deals.status, 200);
     assert.deepEqual(deals.body.masked, ["contact_email"]);
-    assert.equal(deals.body.rows.length, 3);
+    assert.equal(deals.body.rows.length, 40);
     // Tariq's groups leave the field visible: same tool, his own view of the data.
     assert.deepEqual((await get("tariq", "demo-db/deals")).body.masked, []);
 
