@@ -41,7 +41,7 @@ npm run dev:down
 
 `npm run try` is `dev:up`, `dev:seed`, `dev:web` and `dev:gateway` in one command.
 
-With `KURIKO_CLOUD=local` (the dev default) the gateway is its own small cloud: tools build with `docker build`, each revision runs in its own container (published on 127.0.0.1 only), and their addresses answer on `KURIKO_LOCAL_TOOLS_PORT` (4000) to the gateway alone. What's deployed is kept in `dev/.local-cloud`, so tools keep working when the gateway restarts. `npm test` runs the adapter contract against it, so it needs Docker; without Docker those tests are skipped and say why.
+With `KURIKO_CLOUD=local` (the dev default) the gateway is its own small cloud: tools build with `docker build`, each revision runs in its own container (published on 127.0.0.1 only), and their addresses answer on `KURIKO_LOCAL_TOOLS_PORT` (4000) to the gateway alone. What's deployed is kept in `~/.kuriko/local-cloud/<checkout>`, so tools keep working when the gateway restarts. It's outside the repository on purpose: kuriko-web's dev server watches the whole repository, and refreshes every open page when anything in it changes. `npm test` runs the adapter contract against it, so it needs Docker; without Docker those tests are skipped and say why.
 
 ## The whole stack as containers
 

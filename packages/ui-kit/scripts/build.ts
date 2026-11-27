@@ -32,6 +32,23 @@ const tokens = uiCss.slice(start, end).trim();
 const animate = readFileSync(join(packageDir("tw-animate-css"), "dist", "tw-animate.css"), "utf8");
 const theme = readFileSync(join(pkg, "src", "theme.css"), "utf8").replace("/* KURIKO_TOKENS */", tokens).replace("/* TW_ANIMATE */", animate);
 
+// Nothing to do if nothing the build reads has changed since the last one: a start (npm run try,
+// dev:gateway) then writes nothing into the repository, which kuriko-web's dev server watches.
+function inputsHash() {
+  const h = createHash("sha256");
+  const add = (file: string) => h.update(file).update("\0").update(readFileSync(file)).update("\0");
+  const walk = (dir: string): string[] => readdirSync(dir, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? walk(join(dir, e.name)) : [join(dir, e.name)])).sort();
+  for (const f of walk(join(pkg, "src"))) add(f);
+  for (const f of [join(here, "build.ts"), join(pkg, "package.json"), join(pkg, "..", "..", "package-lock.json"), join(pkg, "..", "..", "apps", "gateway", "src", "ui.css")]) add(f);
+  return h.update(KIT_VERSION).digest("hex");
+}
+const inputs = inputsHash();
+const builtFrom = join(pkg, "dist", `.built-from-${KIT_VERSION}`);
+if (!process.env.KURIKO_KIT_RESEAL && existsSync(join(out, "kit.js")) && existsSync(builtFrom) && readFileSync(builtFrom, "utf8").trim() === inputs) {
+  console.log(`ui-kit ${KIT_VERSION}: up to date`);
+  process.exit(0);
+}
+
 rmSync(out, { recursive: true, force: true });
 mkdirSync(out, { recursive: true });
 const result = await build({
@@ -102,6 +119,8 @@ if (!existsSync(recorded) || process.env.KURIKO_KIT_RESEAL) {
   mkdirSync(dirname(recorded), { recursive: true });
   writeFileSync(recorded, fingerprint + "\n");
 }
+
+writeFileSync(builtFrom, inputs + "\n");
 
 const sizes = Object.entries(result.metafile.outputs).map(([f, o]) => `${f.replace(`${pkg}/`, "").replace(/^dist\//, "")} ${(o.bytes / 1024).toFixed(0)} KB`);
 console.log(`ui-kit ${KIT_VERSION}: ${sizes.join(", ")}; ${packages.size} packages in LICENSES.txt`);

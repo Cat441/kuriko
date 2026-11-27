@@ -1,7 +1,7 @@
 import { readFile } from "node:fs/promises";
 import type { CloudAdapter } from "@kuriko/adapter-core";
 import { createAuthedFetch, createGcpAdapter } from "@kuriko/adapter-gcp";
-import { createLocalAdapter } from "@kuriko/adapter-local";
+import { createLocalAdapter, localDataDir } from "@kuriko/adapter-local";
 import { parseEmailDomains } from "@kuriko/access";
 import { connect, migrate } from "@kuriko/db";
 import { createVerifier } from "./auth.ts";
@@ -9,6 +9,7 @@ import { createConnectorReader } from "./connectors.ts";
 import { createConnections } from "./connections.ts";
 import { startGateway } from "./app.ts";
 import { createActivity } from "./activity.ts";
+import { fileURLToPath } from "node:url";
 
 const env = (name: string, fallback?: string) => {
   const v = process.env[name] ?? fallback;
@@ -24,7 +25,8 @@ async function cloudAdapter(cloud: string): Promise<CloudAdapter> {
       return createLocalAdapter({
         secrets: JSON.parse(await readFile(env("KURIKO_LOCAL_SECRETS_FILE"), "utf8")),
         serve: { port: Number(env("KURIKO_LOCAL_TOOLS_PORT", "4000")) },
-        dataDir: process.env.KURIKO_LOCAL_DATA_DIR,
+        // Outside the repository unless set: kuriko-web's dev server would refresh pages on every write.
+        dataDir: process.env.KURIKO_LOCAL_DATA_DIR || localDataDir(fileURLToPath(new URL("../../../", import.meta.url))),
       });
     case "gcp":
       // Credentials come from the gateway's own service account; the only one allowed to read secrets.
