@@ -137,13 +137,14 @@ Underneath, one rule does most of the work: **only Kuriko's gateway can read cre
 
 <br/>
 
-## Building tools: the SDK
+## Building tools: the SDK and the UI kit
 
-Every tool gets Kuriko's SDK and stylesheet at its own address, so a tool is just pages: no database, API keys or sign-in code to write. Your AI uses it when it builds a tool; you can too.
+Every tool gets Kuriko's SDK and UI kit at its own address, so a tool is just pages: no database, API keys, sign-in code or build step. Your AI uses them when it builds a tool; you can too.
 
 ```html
-<link rel="stylesheet" href="./_kuriko/ui.css">
+<div id="root"></div>
 <script type="module">
+  import { render, html, Card, CardContent, Button } from "./_kuriko/ui/1/kit.js";  // React and shadcn/ui
   import { kuriko } from "./_kuriko/sdk.js";
 
   const me = await kuriko.me();                    // who's here: email, name, role, canEdit
@@ -154,7 +155,8 @@ Every tool gets Kuriko's SDK and stylesheet at its own address, so a tool is jus
   // The tool's own records, saved in Kuriko, live for everyone looking
   const notes = kuriko.collection("notes");
   await notes.add({ deal: rows[0].id, text: "Called Ana" });
-  notes.watch({ order: "-createdAt" }, (records) => render(records));
+  notes.watch({ order: "-createdAt" }, (records) =>
+    render(html`<${Card}><${CardContent}>${records.length} notes <${Button}>Add<//><//><//>`));
 </script>
 ```
 
@@ -165,9 +167,10 @@ Every tool gets Kuriko's SDK and stylesheet at its own address, so a tool is jus
 | `kuriko.collection(name)` | The tool's own records: `add`, `list`, `update`, `remove`, and `watch` to stay live |
 | `kuriko.connect(error)` | Connect a person's own account, for sources each person signs in to |
 | `kuriko.html` | Builds HTML with every value escaped |
-| `./_kuriko/ui.css` | Kuriko's look, so every tool feels like one product, in light and dark |
+| `./_kuriko/ui/1/kit.js` | React, the [shadcn/ui](https://ui.shadcn.com) components and Tailwind, themed as Kuriko, in light and dark. `html` writes JSX-like markup with no build step |
+| `./_kuriko/ui/1/charts.js`, `icons.js` | shadcn's charts (Recharts) and every [Lucide](https://lucide.dev) icon |
 
-A tool can also have its own server (a Dockerfile that listens on `$PORT`); the SDK is for its pages.
+Tool pages can only load from their own address, so the kit is served there by Kuriko, not from a CDN. Version `1` never changes once released, so a Kuriko upgrade never changes a tool's look. A tool can also have its own server (a Dockerfile that listens on `$PORT`); the SDK and kit are for its pages.
 
 <br/>
 

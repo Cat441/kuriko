@@ -19,3 +19,6 @@ infra/terraform/*/*.plan
 
 # Your own notes for coding agents, not shared
 CLAUDE.local.md
+
+# The UI kit is built (npm run build -w @kuriko/ui-kit), not kept
+packages/ui-kit/dist/

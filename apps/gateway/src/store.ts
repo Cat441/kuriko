@@ -21,6 +21,7 @@ import { applyMasking, authorize, canEdit, canSee, resolvePrincipal, rowFilter, 
 import { addRecord, allWithDirectoryTeams, countRecords, deleteRecord, getConnector, getRecord, listRecords, loadPolicy, people, recordAudit, updateRecord, type Sql, type Tool, type ToolRecord } from "@kuriko/db";
 import { COLLECTION, FIELD, MAX_RECORD_BYTES, MAX_RECORDS_PER_TOOL, RESERVED, recordProblems } from "./collections.ts";
 import { ApiError, BigQueryError, ConnectorError, MAX_ROWS, NotConnectedError, SnowflakeError, type ConnectorReader } from "./connectors.ts";
+import { isKitPath, serveKit } from "./ui-kit.ts";
 
 const RECORD_ID = /^r_[0-9a-f]{12}$/;
 const MAX_LIST = 500;
@@ -110,6 +111,7 @@ export async function handleStore(
     if (ctx.path === "sdk.js") {
       return void res.writeHead(200, { "content-type": "text/javascript; charset=utf-8", "cache-control": "no-cache" }).end(SDK.replace("__KURIKO_WEB__", JSON.stringify(ctx.webUrl)).replace("__KURIKO_GATEWAY__", JSON.stringify(new URL(ctx.gatewayUrl).origin)));
     }
+    if (isKitPath(ctx.path)) return serveKit(res, ctx.path);
     if (ctx.path === "ui.css") {
       return void res.writeHead(200, { "content-type": "text/css; charset=utf-8", "cache-control": "no-cache" }).end(UI_CSS);
     }

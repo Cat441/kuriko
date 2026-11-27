@@ -1,5 +1,7 @@
 # Build context is the repo root; send only what images need.
 **/node_modules
+# Built inside the image, never copied from a checkout
+packages/ui-kit/dist
 **/.next
 **/.env*
 !**/.env.example

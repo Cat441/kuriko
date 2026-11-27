@@ -1,0 +1,6 @@
+{
+  // The build script and the render test run on Node, like the rest of the repo.
+  "extends": "../../tsconfig.json",
+  "include": ["scripts/*.ts", "*.test.ts"],
+  "exclude": ["node_modules"]
+}

@@ -16,6 +16,6 @@
     "types": ["node"]
   },
   "include": ["packages/**/*.ts", "apps/**/*.ts", "test/**/*.ts", "dev/**/*.ts"],
-  // apps/web is typechecked by Next with its own tsconfig.
-  "exclude": ["apps/web", "node_modules"]
+  // apps/web (by Next) and packages/ui-kit (browser code) have tsconfigs of their own.
+  "exclude": ["apps/web", "packages/ui-kit", "node_modules"]
 }

@@ -1,0 +1,19 @@
+{
+  // Browser code that esbuild bundles (scripts/build.ts): JSX, the DOM, and bundler-style imports,
+  // unlike the rest of the repo, which runs on Node's type stripping.
+  "compilerOptions": {
+    "target": "ES2022",
+    "lib": ["ES2022", "DOM", "DOM.Iterable"],
+    "module": "ESNext",
+    "moduleResolution": "bundler",
+    "jsx": "react-jsx",
+    "strict": true,
+    "noEmit": true,
+    "skipLibCheck": true,
+    "allowImportingTsExtensions": true,
+    "verbatimModuleSyntax": true,
+    "isolatedModules": true,
+    "types": []
+  },
+  "include": ["src"]
+}

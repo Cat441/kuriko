@@ -4,3 +4,8 @@ Copyright 2026 Kuriko
 This product is licensed under the Apache License, Version 2.0 (LICENSE).
 "Kuriko" and the Kuriko logo are trademarks of Kuriko, and the licence doesn't grant
 rights to use them: see TRADEMARK.md.
+
+This product includes Kuriko's UI kit (packages/ui-kit), which bundles third-party code, each
+under its own licence (MIT, ISC, 0BSD, BSD-3-Clause or Apache-2.0): React, Radix UI, shadcn/ui,
+Recharts, Lucide, Tailwind CSS, htm, sonner, cmdk and their dependencies. Each one's licence text is
+served with the kit, at ./_kuriko/ui/1/LICENSES.txt.
