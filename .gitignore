@@ -5,7 +5,7 @@ node_modules/
 *.tfstate.*
 .terraform/
 .kuriko/
-# What the local cloud has deployed (apps/gateway/.env: KURIKO_LOCAL_DATA_DIR)
+# Where the local cloud kept what it deployed, before it moved to ~/.kuriko/local-cloud
 dev/.local-cloud/
 .DS_Store
 .next/
