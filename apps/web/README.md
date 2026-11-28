@@ -43,4 +43,4 @@ The IdP to register at: OIDC redirect URI `{BETTER_AUTH_URL}/api/auth/sso/callba
 
 ## Not yet
 
-The main gaps: the IdP comes from env (Better Auth's `defaultSSO`), SAML isn't wired, and removing someone at the IdP doesn't cut off an MCP session until its refresh token expires.
+The main gaps: the IdP comes from env (Better Auth's `defaultSSO`), and SAML isn't wired. Someone removed at the IdP keeps access for up to 24 hours: browser sessions end a day after signing in there, and AI apps' tokens stop refreshing a day after (`src/lib/idp-recheck.ts`). `kuriko person remove` ends it at once.

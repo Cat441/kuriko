@@ -101,7 +101,7 @@ const MAY_REFER = [
 ];
 
 test("in a running install only the usage report refers to Kuriko, never the gateway, and nothing has the access key", () => {
-  // The gateway, kuriko-web, what they import, and what Kuriko builds tools from. The report is sent
+  // The gateway (which also builds tools), kuriko-web and what they import. The report is sent
   // with its own ID, and a refusal changes nothing (test/integration/usage-report.test.ts). Anything
   // new that calls Kuriko must show the same before it's added to this list.
   const repo = fileURLToPath(new URL("../..", import.meta.url));
@@ -116,6 +116,6 @@ test("in a running install only the usage report refers to Kuriko, never the gat
       }
     }
   };
-  for (const dir of ["apps/gateway", "apps/web/src", "apps/web/scripts", "packages", "templates"]) walk(dir);
+  for (const dir of ["apps/gateway", "apps/web/src", "apps/web/scripts", "packages"]) walk(dir);
   assert.deepEqual(found.sort(), MAY_REFER);
 });

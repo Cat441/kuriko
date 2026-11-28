@@ -29,7 +29,7 @@ A Managed install needs a key from Kuriko instead.
 the version is the commit, images are built from source, and the module is this checkout's. Same
 commands either way.
 
-**Installs live in a git repo you share with whoever runs Kuriko** (ours: `UseKuriko/kuriko-installs`),
+**Installs live in a git repo you share with whoever runs Kuriko**,
 one folder per install, named after its project: the answers (`kuriko.json`) and the Terraform config
 generated from them. No secrets; Terraform state stays in each install's own bucket. Whoever can clone
 the repo sees the installs (`kuriko list` shows their live status); changing one also needs permissions
@@ -106,7 +106,3 @@ alone can't ship a version to customers. A release install's first run asks for 
 service account) and re-checked on every upgrade. `KURIKO_REGISTRY_HOST` points a run at another registry
 (for testing a registry). Upgrades never go backwards; moving between a development build and a release is allowed but
 called out.
-
-## Not yet
-
-Released images: install and upgrade build from the checkout.

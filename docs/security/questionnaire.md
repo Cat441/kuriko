@@ -48,7 +48,7 @@ Short answers to the questions security reviews usually ask. The reasoning is in
 
 **Testing?** Unit, integration and end-to-end tests run on every pull request, including checks on access rules, and a contract every cloud adapter must pass.
 
-**Dependencies?** Production dependencies are checked with `npm audit` during reviews. There's no automated scanning of every change yet.
+**Dependencies?** Kuriko's own code: Dependabot and CodeQL check every change to this repository, and Dependabot opens fixes for known vulnerabilities. Tools your team builds: their dependencies and code aren't scanned yet.
 
 **Reporting a vulnerability?** [SECURITY.md](../../SECURITY.md).
 

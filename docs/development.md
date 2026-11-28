@@ -9,7 +9,6 @@ apps/
   cli/            kuriko install / upgrade / destroy
   web/            control-plane UI
   gateway/        MCP + data gateway
-  registry/       Kuriko's own: the registry installs pull from, and its access keys
 packages/
   access/         policy: grants, deny-by-default, masking (pure, no I/O)
   db/             Postgres schema + migrations
@@ -18,7 +17,6 @@ packages/
     local/        in-process adapter for dev and CI
     gcp/          first real cloud (then aws/, azure/)
 infra/terraform/  one module per cloud
-templates/tool/   the single fixed template every built tool starts from
 ```
 
 ## Running it

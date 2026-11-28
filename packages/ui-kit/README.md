@@ -24,8 +24,7 @@ an edited component.
 - **Before a version has shipped,** accept a new build with
   `KURIKO_KIT_RESEAL=1 npm run build -w @kuriko/ui-kit`, and commit the new fingerprint.
 - **After it has shipped,** make the next version instead (`KIT_VERSION` in `scripts/build.ts`), and
-  keep serving the old one. Old versions aren't kept yet: that has to be solved before version 2
-  (see the roadmap).
+  keep serving the old one. Old versions aren't kept yet: that has to be solved before version 2.
 
 ## The components
 
