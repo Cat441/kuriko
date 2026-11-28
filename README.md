@@ -6,7 +6,7 @@
 
 <h1 align="center">Kuriko</h1>
 
-<p align="center"><b>Internal tools your team builds with AI. Run it in your own cloud, or let us run it for you.</b></p>
+<p align="center"><b>Say yes to non-technical employees building useful internal tools with AI. Set it up once, and manage policies as code. They build from whatever builder they want.</b></p>
 
 <br/>
 
@@ -17,11 +17,6 @@
   <a href="https://github.com/UseKuriko/kuriko/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/UseKuriko/kuriko/actions/workflows/ci.yml/badge.svg"></a>
   <a href="CONTRIBUTING.md"><img alt="PRs welcome" src="https://img.shields.io/badge/PRs-welcome-ff8a00"></a>
   <a href="https://scorecard.dev/viewer/?uri=github.com/UseKuriko/kuriko"><img alt="OpenSSF Scorecard" src="https://api.scorecard.dev/projects/github.com/UseKuriko/kuriko/badge"></a>
-</p>
-<p align="center">
-  <a href="https://github.com/UseKuriko/kuriko/stargazers"><img alt="GitHub stars" src="https://img.shields.io/github/stars/UseKuriko/kuriko?style=flat&color=2f5bff"></a>
-  <a href="https://github.com/UseKuriko/kuriko/graphs/contributors"><img alt="Contributors" src="https://img.shields.io/github/contributors/UseKuriko/kuriko?color=2f5bff"></a>
-  <a href="https://github.com/UseKuriko/kuriko/commits/main"><img alt="Last commit" src="https://img.shields.io/github/last-commit/UseKuriko/kuriko?color=2f5bff"></a>
 </p>
 
 <p align="center">
