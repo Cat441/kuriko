@@ -109,7 +109,10 @@ test("a first tool: Claude builds and publishes it, and it opens in the browser"
   const accepted = await jar.fetch(action, { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded", origin: new URL(WEB).origin }, body: new URLSearchParams({ pass: field("pass")!, to: field("to")! }) });
   assert.equal(accepted.status, 303);
   const origin = new URL(action).origin;
-  const page = await jar.fetch(`${origin}${accepted.headers.get("location")}`);
+  // Through the check that the browser kept the pass's cookie, then on into the tool.
+  const checked = await jar.fetch(`${origin}${accepted.headers.get("location")}`);
+  assert.equal(checked.status, 303);
+  const page = await jar.fetch(`${origin}${checked.headers.get("location")}`);
   const body = await page.text();
   assert.equal(page.status, 200, body.slice(0, 500));
   assert.match(body, new RegExp(GREETING), "the tool's own page, served by the container it was built into");
