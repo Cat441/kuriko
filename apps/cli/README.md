@@ -98,8 +98,7 @@ Kept, by design: the KMS key, the security team's own secrets (IdP client secret
 `npm run build -w @kuriko/cli` bundles `apps/cli/dist` (one minified `kuriko.mjs`, the module, LICENSE),
 published as the `kuriko` package. Pushing tag `vX.Y.Z` (matching `apps/cli/package.json`) runs
 `.github/workflows/release.yml`: tests, the three images to Kuriko's Artifact Registry (served to installs by
-Kuriko's registry) and, during the move, `ghcr.io/usekuriko`; then the
-CLI *staged* on npm (trusted publishing, no token), then a GitHub release. The CLI goes live when a
+Kuriko's registry), then the CLI *staged* on npm (trusted publishing, no token), then a GitHub release. The CLI goes live when a
 maintainer on the npm org's team approves it with 2FA (npmjs.com, or `npm stage approve <id>`), so CI
 alone can't ship a version to customers. A release install's first run asks for an access key (above); it's checked against
 `registry.kuriko.dev`, stored in Secret Manager (`kuriko-release-token`, readable only by Artifact Registry's

@@ -1,6 +1,6 @@
 # One version for everything (README, "Rules that don't bend" #6): pushing tag vX.Y.Z publishes
-# Kuriko's images (private: Kuriko's Artifact Registry, which installs pull through kuriko-registry
-# with an access key; and ghcr.io/usekuriko while installs move off it), stages the CLI on npm ("kuriko", with the Terraform
+# Kuriko's images to Kuriko's Artifact Registry (which installs pull through kuriko-registry
+# with an access key), stages the CLI on npm ("kuriko", with the Terraform
 # module inside it) for a maintainer to approve, and writes the release. The tag must match
 # apps/cli/package.json.
 name: Release
@@ -44,7 +44,6 @@ jobs:
     environment: release
     permissions:
       contents: write # the GitHub release
-      packages: write # images on ghcr.io
       id-token: write # npm trusted publishing and Kuriko's registry: GitHub proves who's publishing, so there are no keys
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -65,11 +64,6 @@ jobs:
       - run: npm ci
 
       - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
-      - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
 
       # Kuriko's Artifact Registry, signed in with GitHub's OIDC token:
       # no stored key. The three repository variables are that module's outputs.
@@ -95,7 +89,7 @@ jobs:
           set -euo pipefail
           pushed() { docker buildx imagetools inspect "$1" >/dev/null 2>&1; }
           build() { # name dockerfile [target]
-            if pushed "ghcr.io/usekuriko/$1:$VERSION" && pushed "$REPO/$1:$VERSION"; then
+            if pushed "$REPO/$1:$VERSION"; then
               echo "$1:$VERSION is already pushed; skipping"
               return
             fi
@@ -103,13 +97,13 @@ jobs:
               --label org.opencontainers.image.source=https://github.com/UseKuriko/kuriko \
               --label org.opencontainers.image.version="$VERSION" \
               --label org.opencontainers.image.licenses=Apache-2.0 \
-              -t "ghcr.io/usekuriko/$1:$VERSION" -t "$REPO/$1:$VERSION" --push .
+              -t "$REPO/$1:$VERSION" --push .
           }
           digest() { echo "- \`$1:$VERSION\`: \`$(docker buildx imagetools inspect "$REPO/$1:$VERSION" --format '{{.Manifest.Digest}}')\`" >> digests.md; }
           build gateway apps/gateway/Dockerfile
           build web apps/web/Dockerfile
           build web-migrate apps/web/Dockerfile migrate
-          # What this version is, for anyone checking an install's images (ghcr.io tags can be moved).
+          # What this version is, for anyone checking an install's images.
           echo "Images (Kuriko's registry, immutable tags):" > digests.md
           for i in gateway web web-migrate; do digest "$i"; done
 
