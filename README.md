@@ -184,7 +184,7 @@ Tool pages can only load from their own address, so the kit is served there by K
 | `apps/web` | Container in the customer's cloud. Sign-in, directory, admin, approvals. Sends the daily [usage report](docs/telemetry.md). | **No data source credentials**, only its own database, sign-in and identity provider settings |
 | `apps/gateway` | Container in the customer's cloud. MCP server + data gateway. | **Yes, the only thing that does** |
 | Postgres | Managed Postgres in the customer's cloud. Registry, grants, audit log. | Encrypted user OAuth tokens only |
-| Built tools | One container each, from `templates/tool`. | **No.** Data only through the gateway. |
+| Built tools | One container each, built from the tool's own files. | **No.** Data only through the gateway. |
 | Kuriko's registry | **Kuriko's own service, not part of an install or this repository.** The address installs pull Kuriko's released images through, with an access key per install: free, made by signing in with GitHub or Google (`kuriko keys`). Receives the usage report. | Hashes of access keys only |
 | Kuriko's provisioner | **Kuriko's own service, not part of an install or this repository.** Sets up managed installs (one project per customer) for customers who choose Managed by Kuriko. | Only secrets in transit to an install, deleted once moved |
 
