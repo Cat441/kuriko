@@ -78,7 +78,11 @@ describe("opening a tool", () => {
 
     const accepted = await jar.fetch(f.action, { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded", origin: new URL(WEB).origin }, body: new URLSearchParams({ pass: f.pass, to: f.to }) });
     assert.equal(accepted.status, 303);
-    const tool = await jar.fetch(`${origin}${accepted.headers.get("location")}`);
+    // Through the check that the browser kept the pass's cookie, then on into the tool.
+    const checked = await jar.fetch(`${origin}${accepted.headers.get("location")}`);
+    assert.equal(checked.status, 303);
+    assert.equal(checked.headers.get("location"), `/t/${TOOL}/`);
+    const tool = await jar.fetch(`${origin}${checked.headers.get("location")}`);
     // Dan owns it and it isn't published, so he's told how to publish: proof the gateway knows it's him.
     assert.equal(tool.status, 404);
     assert.match(await tool.text(), /Nobody can open it until you publish/);

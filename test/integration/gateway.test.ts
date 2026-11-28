@@ -601,7 +601,8 @@ describe("gateway", () => {
       fetch(`${at}/t/_pass`, { method: "POST", redirect: "manual", headers: { origin: "http://web.test", ...headers }, body: new URLSearchParams({ pass, to }) });
     const ok = await post(pass, "/t/hello/x");
     assert.equal(ok.status, 303);
-    assert.equal(ok.headers.get("location"), "/t/hello/x");
+    assert.equal(ok.headers.get("location"), `/t/_pass/check?to=${encodeURIComponent("/t/hello/x")}`);
+    const goesTo = (r: Response) => decodeURIComponent(new URL(r.headers.get("location")!, hello).searchParams.get("to")!);
     // Partitioned even over plain http on localhost, as when running locally: browsers treat localhost
     // as secure, and refuse a Lax cookie inside Kuriko's page (the tool's address is another site),
     // which sent the tool's frame round sign-in in a loop.
@@ -611,8 +612,8 @@ describe("gateway", () => {
     assert.match(hostCookie, /^__Host-kuriko_pass=.+; Path=\/; Max-Age=\d+; HttpOnly; Secure; SameSite=None; Partitioned$/);
     assert.doesNotMatch(hostCookie, /Domain=/i);
     // Only ever back into this tool: not another site, nor another tool.
-    assert.equal((await post(pass, "https://evil.test/")).headers.get("location"), "/t/hello/");
-    assert.equal((await post(pass, "/t/pipeline/")).headers.get("location"), "/t/hello/");
+    assert.equal(goesTo(await post(pass, "https://evil.test/")), "/t/hello/");
+    assert.equal(goesTo(await post(pass, "/t/pipeline/")), "/t/hello/");
     assert.equal((await post("not-a-token", "/t/hello/")).status, 401);
     // A pass opens one tool, at that tool's address: not another tool's, nor the gateway's own.
     assert.equal((await post(pass, "/t/pipeline/", await originOf("pipeline"))).status, 401);
@@ -623,6 +624,34 @@ describe("gateway", () => {
       const r = await fetch(`${hello}/t/_pass`, { method: "POST", redirect: "manual", headers: origin ? { origin } : {}, body: new URLSearchParams({ pass, to: "/t/hello/" }) });
       assert.equal(r.status, 403, `origin ${origin}`);
     }
+  });
+
+  test("a browser that blocks the pass's cookie is told so, not sent round sign-in again", async () => {
+    const hello = await originOf("hello");
+    const check = (to: string, headers: Record<string, string> = {}) =>
+      fetch(`${hello}/t/_pass/check?to=${encodeURIComponent(to)}`, { redirect: "manual", headers: { accept: "text/html", "sec-fetch-mode": "navigate", ...headers } });
+    // The cookie came back: straight on into the tool, and only ever this tool.
+    const kept = await check("/t/hello/x?y=1", { cookie: `kuriko_pass=${await passFor("dan", "hello")}` });
+    assert.equal(kept.status, 303);
+    assert.equal(kept.headers.get("location"), "/t/hello/x?y=1");
+    assert.equal((await check("https://evil.test/", { cookie: "kuriko_pass=p" })).headers.get("location"), "/t/hello/");
+    assert.equal((await check("/t/pipeline/", { cookie: "kuriko_pass=p" })).headers.get("location"), "/t/hello/");
+    // Inside Kuriko's page with the cookie thrown away (Firefox blocking all cross-site cookies, say):
+    // a page offering the tool in a tab of its own, not a redirect to sign in.
+    const framed = await check("/t/hello/x", { "sec-fetch-dest": "iframe" });
+    assert.equal(framed.status, 403);
+    assert.equal(framed.headers.get("location"), null);
+    const html = await framed.text();
+    assert.match(html, /blocked signing in here/);
+    assert.ok(html.includes(`href="http://web.test/open/hello?to=${encodeURIComponent("/t/hello/x")}" target="_blank" rel="noopener"`));
+    // In a tab of its own: no new tab to offer, just what to allow.
+    const tab = await check("/t/hello/", { "sec-fetch-dest": "document" });
+    assert.equal(tab.status, 403);
+    const tabHtml = await tab.text();
+    assert.ok(tabHtml.includes(hello));
+    assert.doesNotMatch(tabHtml, /target="_blank"/);
+    // Only for looking, never for changing things.
+    assert.equal((await fetch(`${hello}/t/_pass/check`, { method: "POST", redirect: "manual", headers: { origin: hello } })).status, 405);
   });
 
   test("each tool is served only at its own address: never the gateway's, nor another tool's", async () => {
