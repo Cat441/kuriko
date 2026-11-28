@@ -17,7 +17,7 @@ import {
   type ToolAddresses,
   type ToolStatus,
 } from "@kuriko/adapter-core";
-import { Containers, Store, dockerBuild, serveTools, type RunnableRevision } from "./docker.ts";
+import { Containers, Store, docker, dockerBuild, serveTools, type RunnableRevision } from "./docker.ts";
 
 export { dockerAvailable } from "./docker.ts";
 export { localDataDir } from "./data-dir.ts";
@@ -285,12 +285,36 @@ class LocalBuilder implements Builder {
     return this.#body(sourceId);
   }
 
+  async images(toolId: string) {
+    return [...this.#builds.values()].flatMap((b) => (b.image && imageTool(b.image) === toolId ? [b.image] : []));
+  }
+
+  /** By the tool each upload and image was made for, never by an id's prefix (another tool's may start the same). */
+  async forget(toolId: string) {
+    for (const [sourceId, u] of this.#uploads) {
+      if (u.toolId !== toolId) continue;
+      this.#uploads.delete(sourceId);
+      this.#store.deleteSource(sourceId);
+    }
+    for (const [buildId, b] of this.#builds) {
+      if (!b.image || imageTool(b.image) !== toolId) continue;
+      // Docker's own copy, where there is one (removing an image that's gone already is fine).
+      if (this.#docker) await docker(["image", "rm", "--force", b.image.slice(b.image.indexOf("@") + 1)]).catch(() => {});
+      this.#builds.delete(buildId);
+      this.#logs.delete(buildId);
+    }
+    this.#save();
+  }
+
   async status(buildId: string) {
     const b = this.#builds.get(buildId);
     if (!b) throw new NotFoundError(`No build "${buildId}"`);
     return { ...b };
   }
 }
+
+/** The tool an image was built for: local/tools/<tool>@sha256:… */
+const imageTool = (image: string) => /^local\/tools\/([a-z0-9-]+)@/.exec(image)?.[1] ?? null;
 
 /** Whether a .tar.gz holds ./Dockerfile at its root (reads the tar headers only). */
 function hasDockerfile(archive: Buffer) {

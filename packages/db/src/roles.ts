@@ -22,8 +22,11 @@ export interface RoleSpec {
 export const GATEWAY_ROLE: RoleSpec = {
   tables: {
     schema_migrations: ["select"],
-    // Tools and their deploys.
+    // Tools and their deploys. Never deleting one: a deleted tool waits for `kuriko tools cleanup`,
+    // which removes it with the rights of whoever runs Kuriko (migrations/0026).
     tools: ["select", "insert", "update"],
+    // Removed tools: their ids and addresses stay retired.
+    deleted_tools: ["select"],
     tool_needs: ["select", "insert", "delete"],
     // Who each tool is shared with (migrations/0021), set by its owner through the gateway.
     tool_shares: ["select", "insert", "update", "delete"],
@@ -71,6 +74,8 @@ export const WEB_ROLE: RoleSpec = {
   tables: {
     schema_migrations: ["select"],
     tools: ["select"],
+    // Admin → Tools lists removed tools; archiving and deleting go through the gateway.
+    deleted_tools: ["select"],
     tool_needs: ["select"],
     tool_shares: ["select"],
     // It reads teams' members from the directory (it holds Groups Reader) for the gateway to use.

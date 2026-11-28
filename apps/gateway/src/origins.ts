@@ -4,7 +4,7 @@
 // pool made beforehand by whoever installs Kuriko; the gateway only hands them out, and works out
 // which tool a request is for from the host it came in on.
 import type { CloudAdapter } from "@kuriko/adapter-core";
-import { claimOriginTag, setToolOrigin, takenOriginTags, type Sql, type Tool } from "@kuriko/db";
+import { claimOriginTag, retiredOriginTags, setToolOrigin, takenOriginTags, type Sql, type Tool } from "@kuriko/db";
 
 /** The install has no tool addresses left; an operator adds more. */
 export class NoAddressLeft extends Error {
@@ -19,11 +19,16 @@ const UNIQUE_VIOLATION = "23505";
 /**
  * The tool's address, given out the first time it's needed. Two tools asking at once can't get the
  * same one: the database takes each tag once, and the loser asks again.
+ *
+ * A tag that was never used comes first. Only when none is left does a removed tool's tag go to
+ * another tool, once its cooldown has passed (takenOriginTags); browsers' storage there is cleared
+ * the first time each opens the new tool (tools-proxy.ts).
  */
 export async function toolOrigin(sql: Sql, cloud: CloudAdapter, gatewayUrl: string, tool: Tool): Promise<string> {
   let tag = tool.originTag;
   for (let attempt = 0; !tag; attempt++) {
-    const free = cloud.addresses.free(await takenOriginTags(sql));
+    const taken = await takenOriginTags(sql);
+    const free = cloud.addresses.free(new Set([...taken, ...(await retiredOriginTags(sql))])) ?? cloud.addresses.free(taken);
     if (!free) throw new NoAddressLeft();
     try {
       tag = await claimOriginTag(sql, tool.id, free);

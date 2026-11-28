@@ -82,6 +82,8 @@ export interface ToolAccess {
   needs: readonly Need[];
   everyoneRole?: ShareRole;
   shares?: readonly ToolShare[];
+  /** Archived or deleted: nobody, admins and its owner included, opens it or changes it (migrations/0026). */
+  status?: "active" | "archived" | "deleted";
 }
 
 /**
@@ -90,7 +92,7 @@ export interface ToolAccess {
  * own data grants must cover every source it reads: sharing never reaches past policy.yaml.
  */
 export function toolRole(p: Principal, t: ToolAccess): "owner" | ShareRole | null {
-  if (!canView(p, t.needs)) return null;
+  if ((t.status && t.status !== "active") || !canView(p, t.needs)) return null;
   if (t.ownerEmail === p.email || p.role === "Admin") return "owner";
   const email = p.email.toLowerCase();
   const roles = (t.shares ?? [])

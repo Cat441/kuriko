@@ -35,3 +35,8 @@ export { db };
 export async function visibleTools(p: Principal) {
   return (await listTools(db())).filter((t) => canSee(p, t));
 }
+
+/** Tools this person archived or owns that are archived: theirs to restore (admins restore any in Admin → Tools). */
+export async function archivedTools(p: Principal) {
+  return (await listTools(db())).filter((t) => t.status === "archived" && t.ownerEmail === p.email);
+}

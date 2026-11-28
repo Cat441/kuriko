@@ -1,4 +1,4 @@
-// Publish, roll back, or share (with everyone, people or teams): done by the gateway as the person clicking, like the same request
+// Publish, roll back, share (with everyone, people or teams), archive or restore: done by the gateway as the person clicking, like the same request
 // made from Claude, so the rules and the audit log are the same.
 import { env } from "@/lib/env.ts";
 import { gatewayApi } from "@/lib/pass.ts";
@@ -18,6 +18,8 @@ export async function POST(request: Request, ctx: RouteContext<"/tools/[id]/acti
     : body.action === "visibility" ? gatewayApi(me.user, `/tools/${id}/visibility`, { method: "POST", body: { visibility: body.visibility } })
     // The gateway checks the change; this only passes it on.
     : body.action === "sharing" ? gatewayApi(me.user, `/tools/${id}/sharing`, { method: "POST", body: { everyone: body.everyone, share: body.share } })
+    // Its owner or an admin (the gateway checks); deleting is Admin → Tools' alone.
+    : body.action === "archive" || body.action === "restore" ? gatewayApi(me.user, `/tools/${id}/${body.action}`, { method: "POST", body: {} })
     : null;
   if (!call) return Response.json({ error: "unknown action" }, { status: 400 });
   const r = await call;

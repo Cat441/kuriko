@@ -1,0 +1,85 @@
+// kuriko tools cleanup: deleted tools are removed with the operator's own Google sign-in (the gateway
+// can't delete anything), cloud first, database last, and only after they've been shown and agreed to.
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { renderMain, renderTfvars } from "../../apps/cli/src/config.ts";
+import { renderPolicyFile } from "../../apps/cli/src/policy.ts";
+import { answers, installsRepo, kuriko, show, type Run } from "./harness.ts";
+import type { Rule } from "./scenario.ts";
+
+const a = answers();
+const release = { upstream: "https://registry.kuriko.dev", owner: "usekuriko", username: "kuriko", tokenSecret: "kuriko-release-token", tokenVersion: "1" };
+const install = () =>
+  installsRepo(a, {
+    "main.tf": renderMain(a, "./.kuriko/module", `${a.project}-tfstate`, release, true),
+    "terraform.tfvars": renderTfvars(a, "0.98.0", release),
+    ".kuriko/module/main.tf": "# Kuriko's module, as 0.98.0 vendored it\n",
+    "policy.yaml": renderPolicyFile(a),
+  });
+const ran = (r: Run) => `exit ${r.code}\n${r.stdout}\n${r.stderr}\ncalls:\n${r.calls.map(show).join("\n")}`;
+const waiting = [{ id: "notes", name: "Notes", ownerEmail: "dan@acme.com", deletedBy: "tariq@acme.com", deletedAt: "2026-11-28T10:00:00Z", records: 3, deploys: 2 }];
+
+/** The migrate job running one admin task and logging its result. */
+const job = (name: string, task: string, result: unknown): Rule[] => [
+  { cmd: "gcloud", args: `^run jobs execute kuriko-migrate .*;;${task}(;;|$)`, stdout: JSON.stringify({ metadata: { name } }), times: 1 },
+  { cmd: "gcloud", args: `^run jobs executions describe ${name} `, stdout: JSON.stringify({ status: { completionTime: "2026-11-28T12:00:00Z", succeededCount: 1 } }) },
+  { cmd: "gcloud", args: `^logging read .*${name}`, stdout: JSON.stringify([{ textPayload: `KURIKO_RESULT ${JSON.stringify(result)}` }, { textPayload: "Container called exit(0)." }]) },
+];
+
+const base: Rule[] = [
+  { cmd: "git", args: "rev-parse --show-toplevel", exit: 128, stderr: "fatal: not a git repository" },
+  { cmd: "gcloud", args: "^auth print-access-token$", stdout: "ya29.operator\n" },
+  { cmd: "gcloud", args: "^config get account$", stdout: "ops@acme.com\n" },
+  { cmd: "terraform", args: "^state list$", stdout: "module.kuriko.google_cloud_run_v2_job.migrate\n" },
+];
+
+const STORAGE = "https://storage\\.googleapis\\.com/storage/v1/b/acme-kuriko-kuriko-sources/o";
+const REGISTRY = "https://artifactregistry\\.googleapis\\.com/v1/projects/acme-kuriko/locations/europe-west2/repositories/kuriko-tools";
+const cloud: Rule[] = [
+  { cmd: "fetch", args: "^DELETE https://run\\.googleapis\\.com/v2/projects/acme-kuriko/locations/europe-west2/services/tool-notes$", stdout: JSON.stringify({ name: "op-1", done: true }) },
+  { cmd: "fetch", args: `^GET ${STORAGE}\\?prefix=sources%2Fnotes%2F`, stdout: JSON.stringify({ items: [{ name: "sources/notes/0123456789abcdef.tgz" }] }) },
+  { cmd: "fetch", args: `^GET ${STORAGE}\\?prefix=kept%2Fnotes%2F`, stdout: JSON.stringify({ items: [{ name: "kept/notes/0123456789abcdef.tgz" }] }) },
+  { cmd: "fetch", args: `^DELETE ${STORAGE}/(sources|kept)%2Fnotes%2F0123456789abcdef\\.tgz$`, stdout: "" },
+  { cmd: "fetch", args: `^DELETE ${REGISTRY}/packages/notes$`, stdout: JSON.stringify({ name: "projects/acme-kuriko/locations/europe-west2/operations/op-2", done: true }) },
+];
+
+test("cleanup removes each deleted tool from the cloud with the operator's sign-in, then from the database, and says so", async () => {
+  const { root } = install();
+  const rules = [...base, ...job("kuriko-migrate-a1", "tools-to-remove", waiting), ...cloud, ...job("kuriko-migrate-a2", "tools-remove", { removed: ["notes"] })];
+  const r = await kuriko(["tools", "cleanup", "--dir", a.project, "--yes"], { cwd: root, rules });
+  assert.equal(r.code, 0, ran(r));
+  assert.deepEqual(r.unanswered, [], ran(r));
+  assert.match(r.stdout, /Notes.*\(notes, dan@acme\.com\): 3 records, 2 deploys; deleted by tariq@acme\.com/);
+  assert.match(r.stdout, /Removed 1 tool \(recorded in the audit log as ops@acme\.com\): notes/);
+  const calls = r.calls.map(show);
+  const at = (re: RegExp) => calls.findIndex((c) => re.test(c));
+  // Its service, both sources and its images, as the operator; the database only after all of them.
+  for (const re of [/^fetch DELETE .*services\/tool-notes$/, /^fetch DELETE .*sources%2Fnotes%2F/, /^fetch DELETE .*kept%2Fnotes%2F/, /^fetch DELETE .*packages\/notes$/])
+    assert.ok(at(re) >= 0 && at(re) < at(/;;tools-remove;;ops@acme\.com;;notes$/), `${re} before the database`);
+  assert.ok(r.calls.filter((c) => c.cmd === "fetch").every((c) => c.args.join(" ").startsWith("DELETE") || c.args.join(" ").startsWith("GET")));
+});
+
+test("cleanup never removes without asking: with no terminal to ask at (and no --yes), nothing is removed", async () => {
+  const { root } = install();
+  const r = await kuriko(["tools", "cleanup", "--dir", a.project], { cwd: root, rules: [...base, ...job("kuriko-migrate-b1", "tools-to-remove", waiting)] });
+  assert.equal(r.code, 1, ran(r));
+  assert.match(r.stdout, /1 deleted tool to remove for good/);
+  assert.match(r.stdout + r.stderr, /needs answers typed at a terminal/);
+  assert.deepEqual(r.calls.filter((c) => c.cmd === "fetch" || /tools-remove;;/.test(c.args.join(" "))).map(show), []);
+});
+
+test("a tool the cloud won't let go of stays deleted, for the next run; the database is left alone", async () => {
+  const { root } = install();
+  const refused: Rule = { cmd: "fetch", args: "^DELETE https://run\\.googleapis\\.com/", status: 403, stdout: JSON.stringify({ error: { message: "Permission 'run.services.delete' denied" } }) };
+  const r = await kuriko(["tools", "cleanup", "--dir", a.project, "--yes"], { cwd: root, rules: [...base, ...job("kuriko-migrate-c1", "tools-to-remove", waiting), refused] });
+  assert.equal(r.code, 0, ran(r));
+  assert.match(r.stdout, /Couldn't remove notes from the cloud, so it stays deleted \(run this again\): .*run\.services\.delete/);
+  assert.deepEqual(r.calls.filter((c) => /tools-remove;;/.test(c.args.join(" "))).map(show), []);
+});
+
+test("nothing deleted: nothing to do", async () => {
+  const { root } = install();
+  const r = await kuriko(["tools", "cleanup", "--dir", a.project], { cwd: root, rules: [...base, ...job("kuriko-migrate-d1", "tools-to-remove", [])] });
+  assert.equal(r.code, 0, ran(r));
+  assert.match(r.stdout, /No deleted tools to remove/);
+});

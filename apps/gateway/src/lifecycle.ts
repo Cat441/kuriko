@@ -8,11 +8,17 @@
 // the change, as them) or turns it down. Making a tool private, and anything on a private tool,
 // never waits: taking something away from people is always allowed at once. Sharing with people and
 // teams never waits either: only "everyone" is a change the whole company sees.
+//
+// Archiving a tool closes it to everyone until it's restored: its owner or an admin does either, from
+// Kuriko or Claude. Deleting it is an admin's, from Admin → Tools: closed the same way at once, and
+// undoable until whoever runs Kuriko runs `kuriko tools cleanup`, which removes it from the cloud
+// (with their own rights: the gateway has none that delete) and then from the database.
 import type { CloudAdapter } from "@kuriko/adapter-core";
-import { canAdminister, canManage, canSee, type Principal, type ShareRole, type ToolShare } from "@kuriko/access";
+import { canAdminister, canManage, canSee, canView, type Principal, type ShareRole, type ToolShare } from "@kuriko/access";
 import {
-  decideReview, getDeployment, getReview, getTool, reviewsRequired, latestReadyDeployment, listPublications, recordAudit, recordPublication, reopenReview, requestReview,
-  setToolShare, setToolVisibility, wasLiveForOrg, type Deployment, type PublishReview, type Sql, type Tool,
+  decideReview, exportRecords, getDeployment, getReview, getTool, reviewsRequired, latestReadyDeployment, listPublications,
+  recordAudit, recordPublication, reopenReview, requestReview, setToolShare, setToolStatus, setToolVisibility, wasLiveForOrg,
+  type Deployment, type PublishReview, type Sql, type Tool, type ToolRecord,
 } from "@kuriko/db";
 
 export class LifecycleError extends Error {
@@ -176,6 +182,7 @@ export async function decide(sql: Sql, cloud: CloudAdapter, p: Principal, toolId
     throw new NotYoursError(`No review ${reviewId} for "${toolId}" that you can decide.`);
   }
   if (review.status !== "pending") throw new LifecycleError(`Review ${reviewId} is already ${review.status}.`);
+  if (tool.status !== "active") throw new LifecycleError(`${tool.name} is ${tool.status}. Restore it first, then decide.`);
   if (!(await decideReview(sql, toolId, reviewId, { status: decision === "approve" ? "approved" : "rejected", by: p.email, note }))) throw new LifecycleError(`Review ${reviewId} was just decided by someone else.`);
   const why = `review ${reviewId} asked for by ${review.requestedBy}`;
   if (decision === "reject") {
@@ -196,4 +203,64 @@ export async function decide(sql: Sql, cloud: CloudAdapter, p: Principal, toolId
     throw e;
   }
   return { ...review, status: "approved", decidedBy: p.email, note: note ?? null };
+}
+
+/**
+ * The tool, whatever its state, if this person may make this move: its owner (whose grants still
+ * cover what it reads) or an admin, or an admin only. Missing and not-yours give the same answer.
+ */
+async function lifecycleTool(sql: Sql, p: Principal, id: string, action: string, who: "owner" | "admin"): Promise<Tool> {
+  const tool = await getTool(sql, id);
+  const may = tool && (canAdminister(p) || (who === "owner" && canManage(p, tool) && canView(p, tool.needs)));
+  if (tool && may) return tool;
+  await recordAudit(sql, { actor: p.email, action, target: id, result: "denied" });
+  throw new NotYoursError(`No tool "${id}" found that you can ${action.replace(/_.*/, "")}.`);
+}
+
+const IS = { active: "isn't archived", archived: "is archived", deleted: "is deleted" } as const;
+
+/** Its owner or an admin closes a tool to everyone until it's restored. Its deploys, records and address stay. */
+export async function archive(sql: Sql, p: Principal, id: string): Promise<Tool> {
+  const tool = await lifecycleTool(sql, p, id, "archive_tool", "owner");
+  if (!(await setToolStatus(sql, id, "archive", p.email))) throw new LifecycleError(`${tool.name} ${tool.status === "archived" ? "is already archived" : IS[tool.status]}.`);
+  await recordAudit(sql, { actor: p.email, action: "archive_tool", target: id, result: "allowed" });
+  return (await getTool(sql, id))!;
+}
+
+/** Opens an archived tool again, exactly as it was: same live version, sharing and records. */
+export async function restore(sql: Sql, p: Principal, id: string): Promise<Tool> {
+  const tool = await lifecycleTool(sql, p, id, "restore_tool", "owner");
+  if (tool.status === "deleted") throw new LifecycleError(`${tool.name} is deleted. A Kuriko admin can undo that in Admin → Tools, then restore it.`);
+  if (!(await setToolStatus(sql, id, "restore", p.email))) throw new LifecycleError(`${tool.name} isn't archived.`);
+  await recordAudit(sql, { actor: p.email, action: "restore_tool", target: id, result: "allowed" });
+  return (await getTool(sql, id))!;
+}
+
+/**
+ * An admin deletes a tool, active or archived: `confirm` must be its id. It's closed to everyone at
+ * once; its records, deploys, revisions, images and sources go when `kuriko tools cleanup` runs.
+ */
+export async function remove(sql: Sql, p: Principal, id: string, confirm: unknown): Promise<Tool> {
+  const tool = await lifecycleTool(sql, p, id, "delete_tool", "admin");
+  if (confirm !== id) throw new LifecycleError(`To delete it, confirm with its id, ${id}.`);
+  if (!(await setToolStatus(sql, id, "delete", p.email))) throw new LifecycleError(`${tool.name} is already deleted.`);
+  await recordAudit(sql, { actor: p.email, action: "delete_tool", target: id, result: "allowed" });
+  return (await getTool(sql, id))!;
+}
+
+/** An admin takes back a delete before cleanup: the tool goes back to archived, for restoring as a second step. */
+export async function undelete(sql: Sql, p: Principal, id: string): Promise<Tool> {
+  const tool = await lifecycleTool(sql, p, id, "undelete_tool", "admin");
+  if (!(await setToolStatus(sql, id, "undelete", p.email))) throw new LifecycleError(`${tool.name} isn't deleted.`);
+  await recordAudit(sql, { actor: p.email, action: "undelete_tool", target: id, result: "allowed" });
+  return (await getTool(sql, id))!;
+}
+
+/** Every record a tool keeps, in any state, for an admin to save before it's removed. */
+export async function exportTool(sql: Sql, p: Principal, id: string): Promise<{ tool: Pick<Tool, "id" | "name" | "ownerEmail" | "status">; exportedAt: Date; collections: Record<string, ToolRecord[]> }> {
+  const tool = await lifecycleTool(sql, p, id, "export_tool", "admin");
+  const collections = await exportRecords(sql, id);
+  const n = Object.values(collections).reduce((sum, c) => sum + c.length, 0);
+  await recordAudit(sql, { actor: p.email, action: "export_tool", target: id, result: "allowed", detail: `${n} records` });
+  return { tool: { id: tool.id, name: tool.name, ownerEmail: tool.ownerEmail, status: tool.status }, exportedAt: new Date(), collections };
 }

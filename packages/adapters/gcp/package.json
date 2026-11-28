@@ -3,7 +3,10 @@
   "version": "0.0.0",
   "private": true,
   "type": "module",
-  "exports": "./src/index.ts",
+  "exports": {
+    ".": "./src/index.ts",
+    "./cleanup": "./src/cleanup.ts"
+  },
   "dependencies": {
     "@kuriko/adapter-core": "*",
     "google-auth-library": "11.3.1"

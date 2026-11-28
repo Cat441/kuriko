@@ -3,7 +3,8 @@ import { redirect } from "next/navigation";
 import { SUPPORTED_CLIENTS, canBuild, canManage, dataAccess, toolRole, type Principal } from "@kuriko/access";
 import { listConnectors, myConnections, withDirectoryTeams } from "@kuriko/db/client";
 import type { Tool } from "@kuriko/db/client";
-import { currentPrincipal, db, visibleTools } from "@/lib/principal.ts";
+import { archivedTools, currentPrincipal, db, visibleTools } from "@/lib/principal.ts";
+import { RestoreTool } from "@/components/restore-tool.tsx";
 import { DataAccess } from "@/components/data-access.tsx";
 import { env } from "@/lib/env.ts";
 import { KURIKO_COLORS, KurikoLogo, KurikoMark, ScribbleUnderline } from "@/components/brand.tsx";
@@ -24,7 +25,7 @@ export default async function Home() {
   // Teams due a fresh read first, so a tool just shared with one of theirs is here (lib/teams.ts).
   await refreshTeams(db());
   const p = await withDirectoryTeams(db(), signedIn);
-  const [tools, connectors, connections] = await Promise.all([visibleTools(p), listConnectors(db()), myConnections(db(), p.email)]);
+  const [tools, archived, connectors, connections] = await Promise.all([visibleTools(p), archivedTools(p), listConnectors(db()), myConnections(db(), p.email)]);
   // Yours, shared with you (or everyone) by someone else, and (for admins only) others' tools they
   // see only as an admin: what sharing alone would give them, without the Admin role.
   const mine = tools.filter((t) => t.ownerEmail === p.email);
@@ -68,6 +69,23 @@ export default async function Home() {
           <section className="kuriko-rise relative mt-14" style={rise("220ms")}>
             <SectionTitle title="Your tools" detail={mine.length ? `${mine.length} you own` : undefined} />
             {mine.length ? <ToolGrid tools={mine} p={p} /> : <EmptyTools builder={builder} />}
+          </section>
+        )}
+
+        {archived.length > 0 && (
+          <section className="kuriko-rise relative mt-14" style={rise("240ms")}>
+            <SectionTitle title="Archived" detail="Nobody can open these until you restore them" />
+            <ul className="mt-4 divide-y rounded-xl border">
+              {archived.map((t) => (
+                <li key={t.id} className="flex items-center justify-between gap-4 px-4 py-3">
+                  <div className="min-w-0">
+                    <p className="truncate text-sm font-medium">{t.name}</p>
+                    <p className="truncate text-xs text-muted-foreground">{t.description}</p>
+                  </div>
+                  <RestoreTool tool={t.id} />
+                </li>
+              ))}
+            </ul>
           </section>
         )}
 

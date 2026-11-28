@@ -92,6 +92,17 @@ test("sharing: a tool's owner and admins, then the best of everyone, the person 
   assert.equal(canEdit(as("d@co", ["sales-team"]), everyoneViews), true);
 });
 
+test("an archived or deleted tool is closed to everyone, its owner and admins included, however it's shared", () => {
+  const as = (email: string, idpGroups: string[] = []) => resolvePrincipal({ email, name: email, idpGroups }, { groups, roleRules });
+  const t: ToolAccess = { ownerEmail: "owner@co", visibility: "org", needs: [], shares: [{ kind: "person", who: "a@co", role: "editor" }], status: "archived" };
+  for (const status of ["archived", "deleted"] as const)
+    for (const p of [as("owner@co"), as("x@co", ["kuriko-admins"]), as("a@co"), as("b@co")]) {
+      assert.equal(toolRole(p, { ...t, status }), null, `${status} ${p.email}`);
+      assert.equal(canEdit(p, { ...t, status }), false, `${status} ${p.email}`);
+    }
+  assert.equal(toolRole(as("owner@co"), { ...t, status: "active" }), "owner");
+});
+
 test("teams Kuriko checks against the directory follow its answer, not the last sign-in", () => {
   const t: ToolAccess = { ownerEmail: "owner@co", visibility: "private", needs: [], shares: [{ kind: "team", who: "design@co", role: "editor" }, { kind: "team", who: "sales-team", role: "viewer" }] };
   const p = resolvePrincipal({ email: "a@co", name: "A", idpGroups: ["sales-team"] }, { groups, roleRules });

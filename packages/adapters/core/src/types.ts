@@ -97,6 +97,16 @@ export interface Builder {
   keep(sourceId: string): Promise<void>;
   /** The archive exactly as it was uploaded, while it's kept (or still fresh); else null. */
   source(sourceId: string): Promise<Buffer | null>;
+  /** The images built for a tool that the registry still keeps, by digest. */
+  images(toolId: string): Promise<string[]>;
+  /**
+   * Removes everything the builder made for a tool, once the tool is deleted: every source uploaded
+   * for it (kept or not: `source` is null for each afterwards) and every image built for it (`images`
+   * is empty afterwards). Never another tool's, even one whose id starts the same. Forgetting a tool
+   * with nothing left (or forgetting twice) is fine. Called by `kuriko tools cleanup`, with the
+   * rights of whoever runs Kuriko: the gateway's own identity can't delete.
+   */
+  forget(toolId: string): Promise<void>;
 }
 
 /** Points at a secret in the customer's own secret manager. Kuriko stores this, never the value. */

@@ -11,11 +11,13 @@
 //   person-plan <email> <tools-to>          what removing someone would change (kuriko person remove)
 //   person-remove <email> <tools-to> <by>   remove them: sign them out everywhere, hand over their tools
 //   signing-keys                            after a new auth secret: delete keys made with an older one
+//   tools-to-remove                         deleted tools waiting for cleanup (kuriko tools cleanup)
+//   tools-remove <by> <tool>...             remove them from the database, once the CLI has removed them from the cloud
 //
 // <policy> is the checked policy file as base64 JSON. Results are printed as one line starting
 // with RESULT_PREFIX, for the CLI to read back from the job's logs.
 import { diffPolicy, fileConnector, parsePolicy, type PolicyState } from "@kuriko/access";
-import { applyPolicy, connect, lastPolicyApply, personHoldings, policyHash, readPolicyState, removePerson, takenOriginTags } from "@kuriko/db";
+import { applyPolicy, connect, lastPolicyApply, personHoldings, policyHash, readPolicyState, removeDeletedTool, removePerson, takenOriginTags, toolsToRemove } from "@kuriko/db";
 
 import { GoogleAuth, Impersonated } from "google-auth-library";
 import { googleWorkspaceGroups } from "../src/lib/google-groups.ts";
@@ -154,6 +156,23 @@ async function main(): Promise<number> {
         return { removed: stale.length, kept: keys.length - stale.length };
       });
       console.log(RESULT_PREFIX + JSON.stringify(removed));
+      return 0;
+    }
+    case "tools-to-remove": {
+      const waiting = await withDb((sql) => toolsToRemove(sql));
+      console.log(RESULT_PREFIX + JSON.stringify(waiting));
+      return 0;
+    }
+    case "tools-remove": {
+      // Only tools still deleted: one an admin undid meanwhile stays (removeDeletedTool checks).
+      const [by, ...ids] = args;
+      if (!by || !ids.length) throw new Error("usage: tools-remove <by> <tool>...");
+      const removed = await withDb(async (sql) => {
+        const out: string[] = [];
+        for (const id of ids) if (await removeDeletedTool(sql, id, by)) out.push(id);
+        return out;
+      });
+      console.log(RESULT_PREFIX + JSON.stringify({ removed }));
       return 0;
     }
     default:

@@ -9,6 +9,7 @@ import { init } from "./init.ts";
 import { policy, pullPolicy } from "./policy.ts";
 import { groups } from "./groups.ts";
 import { person } from "./person.ts";
+import { tools } from "./tools.ts";
 import { secret } from "./secret.ts";
 import { keys } from "./keys.ts";
 import { RELEASE } from "./release.ts";
@@ -122,6 +123,23 @@ const COMMANDS: Record<string, Command> = {
     run: (v, args) => {
       if (args[0] !== "remove" || !args[1]) throw new UsageError('Say "kuriko person remove <email> --to <email>".');
       return person(args[1], { dir: v.dir, to: v.to, yes: v.yes });
+    },
+  },
+  tools: {
+    usage: "tools cleanup [--dir <install>] [--yes]",
+    summary: "Remove the tools an admin deleted in Kuriko, for good",
+    details: [
+      "Deleting a tool in Admin → Tools closes it to everyone at once; an admin can undo that until this runs.",
+      "This removes each deleted tool with your own Google sign-in (the gateway can't delete anything): its",
+      "Cloud Run service and revisions, its images and sources, then its records and deploys (in the cloud,",
+      "like policy apply). Its id and address stay retired. kuriko upgrade runs this too. In the audit log.",
+      "",
+      "  --dir <install>   Which install, by project ID (default: asks, if there's more than one)",
+      "  --yes             Remove without asking",
+    ],
+    run: (v, args) => {
+      if (args[0] !== "cleanup") throw new UsageError('Say "kuriko tools cleanup".');
+      return tools({ dir: v.dir, yes: v.yes });
     },
   },
   secret: {

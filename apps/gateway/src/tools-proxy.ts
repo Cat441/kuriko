@@ -48,6 +48,8 @@ export interface ToolsProxyOptions {
  */
 const cookieNames = (secure: boolean) => ({
   pass: secure ? "__Host-kuriko_pass" : "kuriko_pass",
+  /** Which tool this browser's storage at the address belongs to, where the address was a removed tool's. */
+  site: secure ? "__Host-kuriko_site" : "kuriko_site",
   preview: (toolId: string) => (secure ? `__Host-kuriko_preview.${toolId}` : "kuriko_preview"),
   path: (toolPrefix: string) => (secure ? "/" : `${toolPrefix}/`),
   passPath: secure ? "/" : "/t/",
@@ -98,7 +100,9 @@ export function toolPagePolicy(webOrigin: string) {
  * Response headers a tool may not send: each can make the browser contact an address of the tool's
  * choosing, outside what its page's policy covers (reports, early connections, timed redirects).
  */
-const NOT_FROM_TOOLS = ["content-security-policy-report-only", "report-to", "reporting-endpoints", "nel", "link", "refresh", "x-dns-prefetch-control"];
+// Service-Worker-Allowed would let a tool's worker control the whole address, past its own /t/<id>/
+// (and a later tool's, were the address ever given to another). Clear-Site-Data is Kuriko's to send.
+const NOT_FROM_TOOLS = ["content-security-policy-report-only", "report-to", "reporting-endpoints", "nel", "link", "refresh", "x-dns-prefetch-control", "service-worker-allowed", "clear-site-data"];
 
 /** A tool's own Content-Security-Policy, without the directives that report to an address. It can only narrow Kuriko's. */
 export const withoutReporting = (policy: string) =>
@@ -169,9 +173,21 @@ export function createToolsProxy(o: ToolsProxyOptions) {
     // Relative links in a tool only work under a trailing slash.
     if (!m[3]) return redirect(res, 308, `${prefix}/${url.search}`);
 
-    // ---------------------------------------------------------------- who is this
     const cookies = parseCookies(req.headers.cookie);
     const names = cookieNames(secure(req));
+    // ---------------------------------------------------------------- an address another tool had
+    // Cookies are safe already (a tool's live under /t/<its id>/, ids are never reused, and a pass
+    // names its tool), but local storage, IndexedDB, caches and service workers belong to the whole
+    // address. The first time a browser opens this tool here, they're cleared before any of its
+    // pages run, and a cookie remembers that this browser's storage here is this tool's now.
+    if (tool.originReused && cookies.get(names.site) !== tool.id) {
+      if (!isNavigation(req)) return page(res, 409, "Reload the page", "This tool's address was another tool's before. Reload the page to open it.");
+      res.setHeader("clear-site-data", '"cache", "storage"');
+      res.setHeader("set-cookie", `${names.site}=${tool.id}; Path=/; Max-Age=${10 * 365 * 86400}${attrs(req)}`);
+      return redirect(res, 303, `${url.pathname}${url.search}`);
+    }
+
+    // ---------------------------------------------------------------- who is this
     const PREVIEW = names.preview(toolId);
     const previewPath = names.path(prefix);
     let p: Principal;

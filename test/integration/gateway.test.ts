@@ -11,7 +11,7 @@ import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/
 import { sourceArchive } from "@kuriko/adapter-core";
 import { createLocalAdapter } from "@kuriko/adapter-local";
 import { describeChange, diffPolicy, normalize, type PolicyState } from "@kuriko/access";
-import { applyGatewayRole, applyPolicy, checkPerson, connect, getTool, hereNow, migrate, personHoldings, removePerson, policyHash, readPolicyState, retirePreviews, type Sql } from "@kuriko/db";
+import { applyGatewayRole, applyPolicy, checkPerson, connect, getDeployment, getTool, hereNow, migrate, personHoldings, removeDeletedTool, removePerson, policyHash, readPolicyState, retirePreviews, takenOriginTags, toolsToRemove, type Sql } from "@kuriko/db";
 import { startGateway } from "@kuriko/gateway";
 import { GUIDE } from "../../apps/gateway/src/server.ts";
 import { createVerifier } from "../../apps/gateway/src/auth.ts";
@@ -129,6 +129,8 @@ before(async () => {
     let body = "";
     for await (const c of req) body += c;
     if (req.url?.endsWith(".html")) return void res.writeHead(200, { "content-type": "text/html" }).end(`<html><body><h1>${req.url}</h1></body></html>`);
+    // A worker asking for the whole address, and a page trying to clear what Kuriko keeps there.
+    if (req.url?.endsWith("/sw.js")) return void res.writeHead(200, { "content-type": "text/javascript", "service-worker-allowed": "/", "clear-site-data": '"cookies"' }).end("// sw");
     if (req.url?.endsWith("/huge")) {
       // A page streamed with no content-length, bigger than the gateway will hold for the preview bar.
       res.writeHead(200, { "content-type": "text/html" });
@@ -209,7 +211,7 @@ describe("gateway", () => {
 
   test("each role only sees the tools it may use", async () => {
     const viewer = ["add_tool_records", "disconnect", "list_connectors", "list_tools", "my_connections", "open_tool", "read_tool_records", "remove_tool_records", "update_tool_records", "whoami"];
-    const builder = [...viewer, "deploy_files", "deploy_status", "deploy_tool", "get_tool_source", "publish_tool", "query_data", "register_tool", "request_access", "rollback_tool", "share_tool"].sort();
+    const builder = [...viewer, "archive_tool", "deploy_files", "deploy_status", "deploy_tool", "get_tool_source", "publish_tool", "query_data", "register_tool", "request_access", "restore_tool", "rollback_tool", "share_tool"].sort();
     assert.deepEqual(await (await as("priya")).toolNames(), viewer);
     assert.deepEqual(await (await as("dan")).toolNames(), builder);
     // MCP is for building: admins get the builder's tools, and administer in Kuriko's admin pages.
@@ -1723,6 +1725,174 @@ describe("gateway", () => {
     assert.match(await r.text(), /older than the newest 3, so it can't be opened any more/);
     // Its revision is still there to publish.
     assert.equal((await (await api("tariq"))("/tools/hello/publish", { deploy: d.id })).status, 200); // an admin: at once
+  });
+
+  test("its owner archives a tool: closed to everyone, admins included, then restored as it was", async () => {
+    const dan = await as("dan");
+    const notes = { fields: { text: "string" }, required: ["text"] };
+    assert.equal((await dan.call("register_tool", { id: "notes", name: "Notes", description: "Team notes", needs: [], collections: { notes } })).body.registered, true);
+    const started = await dan.call("deploy_tool", { id: "notes" });
+    await upload(started.body.run, { Dockerfile: "FROM node:24-slim\n", "server.js": "// notes\n" });
+    const danApi = await api("dan");
+    assert.equal((await danApi(`/tools/notes/deploys/${started.body.deploy}`)).body.state, "ready");
+    assert.equal((await dan.call("publish_tool", { id: "notes" })).error, false);
+    await dan.call("share_tool", { id: "notes", share: [{ kind: "person", who: "maya@kuriko.test", role: "editor" }] });
+    // As its pages would add them (Claude's adds for Dan are used up for today by an earlier test).
+    for (const [i, text] of ["one", "two", "three"].entries())
+      await sql`insert into tool_records (tool_id, collection, id, data, created_by, updated_by) values ('notes', 'notes', ${`n${i}`}, ${sql.json({ text })}, 'dan@kuriko.test', 'dan@kuriko.test')`;
+    const maya = await as("maya");
+    const ids = async (c: Awaited<ReturnType<typeof as>>) => (await c.call("list_tools")).body.map((t: { id: string }) => t.id);
+
+    // Not someone it's shared with, even as an editor: the same answer as a missing tool.
+    assert.equal((await maya.call("archive_tool", { id: "notes" })).error, true);
+    assert.equal((await (await api("maya"))("/tools/notes/archive", {})).status, 404);
+
+    // Its owner archives it from Claude; closed everywhere it could be reached, to admins too.
+    assert.equal((await dan.call("archive_tool", { id: "notes" })).body.archived, "notes");
+    assert.match((await dan.call("archive_tool", { id: "notes" })).body, /already archived/);
+    for (const c of [dan, maya, await as("tariq")]) {
+      assert.ok(!(await ids(c)).includes("notes"));
+      assert.equal((await c.call("open_tool", { id: "notes" })).error, true);
+      assert.equal((await c.call("read_tool_records", { id: "notes", collection: "notes" })).error, true);
+      assert.equal((await c.call("add_tool_records", { id: "notes", collection: "notes", records: [{ text: "four" }] })).error, true);
+    }
+    for (const c of ["publish_tool", "rollback_tool", "deploy_tool", "share_tool", "get_tool_source"]) assert.equal((await dan.call(c, { id: "notes" })).error, true, c);
+    assert.match((await dan.call("register_tool", { id: "notes", name: "Notes", description: "x", needs: [] })).body, /archived. Restore it first/);
+    assert.equal((await danApi("/tools/notes/visibility", { visibility: "org" })).status, 404);
+    assert.equal((await (await browser("dan")).get("/t/notes/")).status, 404);
+    assert.equal((await (await browser("maya")).get("/t/notes/")).status, 404);
+    // Restoring is its owner's too (or an admin's); not someone it's shared with.
+    assert.equal((await maya.call("restore_tool", { id: "notes" })).error, true);
+    assert.deepEqual((await danApi("/tools/notes/restore", {})).body, { status: "active" });
+    assert.match((await dan.call("restore_tool", { id: "notes" })).body, /isn't archived/);
+    assert.ok((await ids(maya)).includes("notes"));
+    assert.equal((await maya.call("read_tool_records", { id: "notes", collection: "notes" })).body.records.length, 3);
+    assert.equal((await (await browser("maya")).get("/t/notes/")).status, 200);
+    // An admin can archive and restore anyone's.
+    const tariq = await api("tariq");
+    assert.deepEqual((await tariq("/tools/notes/archive", {})).body, { status: "archived" });
+    assert.deepEqual((await tariq("/tools/notes/restore", {})).body, { status: "active" });
+    const audit = await sql`select action, actor from audit_events where target = 'notes' and action in ('archive_tool', 'restore_tool') and result = 'allowed' order by id`;
+    assert.deepEqual(audit.map((r) => `${r.action} ${r.actor}`), ["archive_tool dan@kuriko.test", "restore_tool dan@kuriko.test", "archive_tool tariq@kuriko.test", "restore_tool tariq@kuriko.test"]);
+  });
+
+  test("an admin deletes a tool: closed at once, undoable, and removed for good by cleanup with the operator's rights", async () => {
+    const dan = await as("dan");
+    const danApi = await api("dan");
+    const tariq = await api("tariq");
+    const sourceId = (await sql<{ source_id: string }[]>`select source_id from deployments where tool_id = 'notes' and state = 'ready' limit 1`)[0]!.source_id;
+    assert.ok(await cloud.builder.source(sourceId), "its source is kept");
+    assert.ok((await cloud.builder.images("notes")).length, "its image is kept");
+
+    // Only admins delete, and only with the tool's id; its owner can't, nor undo one.
+    assert.equal((await danApi("/tools/notes/delete", { confirm: "notes" })).status, 404);
+    assert.equal((await tariq("/tools/notes/delete", { confirm: "Notes" })).status, 409);
+    assert.equal((await getTool(sql, "notes"))!.status, "active", "nothing happens without the id");
+    assert.deepEqual((await tariq("/tools/notes/delete", { confirm: "notes" })).body, { status: "deleted" });
+    assert.equal((await tariq("/tools/notes/delete", { confirm: "notes" })).status, 409, "already deleted");
+    // Closed at once, like archived, and its owner can't restore it.
+    assert.equal((await (await as("maya")).call("open_tool", { id: "notes" })).error, true);
+    assert.equal((await (await browser("maya")).get("/t/notes/")).status, 404);
+    assert.match((await dan.call("restore_tool", { id: "notes" })).body, /is deleted. A Kuriko admin can undo that/);
+    assert.match((await dan.call("register_tool", { id: "notes", name: "Notes", description: "x", needs: [] })).body, /deleted, waiting to be removed/);
+    assert.equal((await danApi("/tools/notes/undelete", {})).status, 404);
+    // The gateway removed nothing in the cloud: it can't.
+    assert.ok(await cloud.runtime.status("notes"));
+    assert.ok(await cloud.builder.source(sourceId));
+    // An admin can still save its records, and undo the delete: back to archived, for restoring as a second step.
+    const saved = await tariq("/tools/notes/export");
+    assert.deepEqual(saved.body.tool, { id: "notes", name: "Notes", ownerEmail: "dan@kuriko.test", status: "deleted" });
+    assert.deepEqual(saved.body.collections.notes.map((r: { data: { text: string } }) => r.data.text).sort(), ["one", "three", "two"]);
+    assert.deepEqual((await tariq("/tools/notes/undelete", {})).body, { status: "archived" });
+    assert.deepEqual((await tariq("/tools/notes/delete", { confirm: "notes" })).body, { status: "deleted" });
+
+    // A build finishing after the delete makes nothing in the cloud.
+    // Built, and left mid-way long enough ago that the next look takes it over (as after a restart).
+    const late = await sql`insert into deployments (id, tool_id, created_by, state, source_id, upload_until, image, created_at, updated_at)
+      values ('d-00000000aa', 'notes', 'dan@kuriko.test', 'deploying', ${sourceId}, now(), 'local/tools/notes@sha256:late', now() - interval '1 day', now() - interval '1 day') returning id`;
+    assert.equal(late.length, 1);
+    const revisions = (await cloud.runtime.status("notes"))!.revisions.length;
+    assert.equal((await danApi("/tools/notes/deploys/d-00000000aa")).status, 404, "nor can its owner follow it any more");
+    const { advance } = await import("../../apps/gateway/src/deploys.ts");
+    const v = await advance(gatewaySql, cloud, (await getDeployment(sql, "notes", "d-00000000aa"))!, async () => {});
+    assert.equal(v.state, "failed");
+    assert.match(v.error ?? "", /deleted while this deploy was building/);
+    assert.equal((await cloud.runtime.status("notes"))!.revisions.length, revisions);
+
+    // What kuriko tools cleanup does: lists what waits, removes it from the cloud with the operator's
+    // rights (the same adapter calls), then from the database as its owner (the migrate job).
+    const waiting = await toolsToRemove(sql);
+    assert.deepEqual(waiting.map((t) => [t.id, t.records, t.deploys]), [["notes", 3, 2]]);
+    const origin = await originOf("notes");
+    const tag = (await getTool(sql, "notes"))!.originTag!;
+    await cloud.runtime.destroy("notes");
+    await cloud.builder.forget("notes");
+    // The gateway's own role can't do the last step.
+    await assert.rejects(removeDeletedTool(gatewaySql, "notes", "tariq@kuriko.test"), /permission denied/);
+    const gone = await removeDeletedTool(sql, "notes", "ops@kuriko.test");
+    assert.deepEqual([gone?.records, gone?.deploys, gone?.deletedBy, gone?.removedBy], [3, 2, "tariq@kuriko.test", "ops@kuriko.test"]);
+    assert.equal(await getTool(sql, "notes"), null);
+    for (const table of ["tool_records", "deployments", "publications", "tool_shares", "tool_needs", "publish_reviews", "tool_activity", "tool_record_changes", "tool_issues"])
+      assert.equal((await sql`select count(*)::int as n from ${sql(table)} where tool_id = 'notes'`)[0]!.n, 0, table);
+    assert.equal(await cloud.runtime.status("notes"), null, "its revisions are gone");
+    assert.equal(await cloud.builder.source(sourceId), null, "its kept source is gone");
+    assert.deepEqual(await cloud.builder.images("notes"), [], "its images are gone");
+    assert.ok((await sql`select 1 from audit_events where action = 'remove_tool' and target = 'notes' and actor = 'ops@kuriko.test' and detail = '3 records, 2 deploys'`).length);
+    assert.equal(await removeDeletedTool(sql, "notes", "ops@kuriko.test"), null, "removing twice does nothing");
+
+    // Gone everywhere; its id is never handed to another tool, nor its address within the cooldown.
+    assert.equal((await (await browser("maya")).get("/t/_pass/", { on: origin })).status, 404);
+    assert.match((await dan.call("register_tool", { id: "notes", name: "Notes", description: "x", needs: [] })).body, /belonged to a tool that was removed/);
+    assert.ok((await takenOriginTags(sql)).has(tag), "a browser may still hold the old tool's storage there");
+    assert.equal((await tariq("/tools/notes/undelete", {})).status, 404);
+  });
+
+  test("a removed tool's address goes to a new tool only when no unused one is left and the cooldown is over, with browsers' storage cleared first", async () => {
+    const old = "t-0000c0de";
+    await sql`insert into deleted_tools (id, name, owner_email, origin_tag, origin, records, deploys, deleted_by, deleted_at, removed_by, removed_at)
+      values ('long-gone', 'Long gone', 'dan@kuriko.test', ${old}, ${cloud.addresses.origin(gw.url, old)}, 0, 0, 'tariq@kuriko.test', now(), 'ops@kuriko.test', now() - interval '10 days')`;
+    const dan = await as("dan");
+    assert.equal((await dan.call("register_tool", { id: "reused", name: "Reused", description: "x", needs: [] })).body.registered, true);
+    await sql`update tools set origin_tag = null, origin = null where id = 'reused'`;
+    const pool = (tags: string[]) => ({ ...cloud, addresses: { origin: cloud.addresses.origin, free: (taken: ReadonlySet<string>) => tags.find((t) => !taken.has(t)) ?? null } });
+    // An unused tag first, even past the cooldown.
+    await sql`update deleted_tools set removed_at = now() - interval '100 days' where id = 'long-gone'`;
+    assert.equal(await toolOrigin(sql, pool([old, "t-0000f00d"]), gw.url, (await getTool(sql, "reused"))!), cloud.addresses.origin(gw.url, "t-0000f00d"));
+    await sql`update tools set origin_tag = null, origin = null where id = 'reused'`;
+    // Within the cooldown: none left, rather than the removed tool's.
+    await sql`update deleted_tools set removed_at = now() - interval '10 days' where id = 'long-gone'`;
+    await assert.rejects(toolOrigin(sql, pool([old]), gw.url, (await getTool(sql, "reused"))!), /no tool addresses left/);
+    // Past it, with none unused: the removed tool's.
+    await sql`update deleted_tools set removed_at = now() - interval '100 days' where id = 'long-gone'`;
+    const origin = await toolOrigin(sql, pool([old]), gw.url, (await getTool(sql, "reused"))!);
+    assert.equal(origin, cloud.addresses.origin(gw.url, old));
+    assert.equal((await getTool(sql, "reused"))!.originReused, true);
+    assert.equal((await dan.call("publish_tool", { id: "reused" })).error, true); // nothing to publish; it's the address that matters
+
+    // The first time a browser opens it there, its storage is cleared before any page runs.
+    const b = await browser("dan");
+    const first = await b.get("/t/reused/");
+    assert.equal(first.status, 303);
+    assert.equal(first.headers.get("clear-site-data"), '"cache", "storage"');
+    assert.equal(first.headers.get("location"), "/t/reused/");
+    assert.match(first.headers.getSetCookie().join("\n"), /kuriko_site=reused; Path=\/; Max-Age=\d+; HttpOnly/);
+    const next = await b.get("/t/reused/");
+    assert.notEqual(next.status, 303);
+    assert.equal(next.headers.get("clear-site-data"), null, "once per browser");
+    // A page's own request before that (an old tool's page left open) is refused, not served.
+    assert.equal((await (await browser("dan")).get("/t/reused/_kuriko/me", { headers: { accept: "application/json", "sec-fetch-mode": "cors" } })).status, 409);
+    // A never-reused address never clears anything.
+    const hello = await (await browser("dan")).get("/t/hello/");
+    assert.equal(hello.headers.get("clear-site-data"), null);
+    await sql`delete from tools where id = 'reused'`;
+    await sql`delete from deleted_tools where id = 'long-gone'`;
+  });
+
+  test("a tool can't hand its service worker the whole address, nor clear Kuriko's cookies", async () => {
+    const r = await (await browser("dan")).get("/t/hello/sw.js", { headers: { accept: "*/*", "sec-fetch-mode": "no-cors" } });
+    assert.equal(r.status, 200);
+    assert.equal(r.headers.get("service-worker-allowed"), null);
+    assert.equal(r.headers.get("clear-site-data"), null);
   });
 });
 

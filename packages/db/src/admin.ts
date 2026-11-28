@@ -95,9 +95,9 @@ export async function adminCounts(sql: Sql): Promise<AdminCounts> {
     select
       (select count(*) from "user")::int as people,
       (select count(*) from "user" where "updatedAt" > now() - interval '30 days')::int as "signedIn30d",
-      (select count(*) from tools)::int as tools,
-      (select count(*) from tools where live_url is not null)::int as live,
-      (select count(*) from tools where visibility = 'org')::int as shared,
+      (select count(*) from tools where status = 'active')::int as tools,
+      (select count(*) from tools where status = 'active' and live_url is not null)::int as live,
+      (select count(*) from tools where status = 'active' and visibility = 'org')::int as shared,
       (select count(*) from deployments where created_at > now() - interval '30 days')::int as "deploys30d"`;
   return r!;
 }
