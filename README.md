@@ -18,6 +18,11 @@
   <a href="CONTRIBUTING.md"><img alt="PRs welcome" src="https://img.shields.io/badge/PRs-welcome-ff8a00"></a>
   <a href="https://scorecard.dev/viewer/?uri=github.com/UseKuriko/kuriko"><img alt="OpenSSF Scorecard" src="https://api.scorecard.dev/projects/github.com/UseKuriko/kuriko/badge"></a>
 </p>
+<p align="center">
+  <a href="https://github.com/UseKuriko/kuriko/stargazers"><img alt="GitHub stars" src="https://img.shields.io/github/stars/UseKuriko/kuriko?style=flat&color=2f5bff"></a>
+  <a href="https://github.com/UseKuriko/kuriko/graphs/contributors"><img alt="Contributors" src="https://img.shields.io/github/contributors/UseKuriko/kuriko?color=2f5bff"></a>
+  <a href="https://github.com/UseKuriko/kuriko/commits/main"><img alt="Last commit" src="https://img.shields.io/github/last-commit/UseKuriko/kuriko?color=2f5bff"></a>
+</p>
 
 <p align="center">
   <img alt="Google Cloud" src="https://img.shields.io/badge/Google%20Cloud-4285F4?logo=googlecloud&logoColor=white">
