@@ -16,5 +16,4 @@ infra
 # The install module, for images that apply it.
 !infra/terraform/gcp
 test
-templates
 **/*.test.ts
