@@ -68,7 +68,8 @@ before(async () => {
   if (process.platform === "linux") args.unshift("--no-sandbox"); // CI runners don't allow Chrome's sandbox
   chrome = spawn(CHROME, args, { stdio: "ignore", detached: true });
   let port = "";
-  for (let i = 0; i < 100 && !port; i++) {
+  // Up to 30 seconds: a busy CI runner can take more than 10 to start Chrome.
+  for (let i = 0; i < 300 && !port; i++) {
     await sleep(100);
     try { port = readFileSync(join(profile, "DevToolsActivePort"), "utf8").split("\n")[0]!; } catch {}
   }
