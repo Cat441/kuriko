@@ -2,6 +2,8 @@
 //
 //   <tool's own address>/t/<tool>/...   the tool (its published version, or the owner's chosen preview)
 //   POST <tool's own address>/t/_pass   kuriko-web hands over a short-lived pass for that one tool
+//   <tool's own address>/t/_pass/check  then: on into the tool if the browser kept the pass's cookie,
+//                                       else a page saying the browser blocked it
 //   <gateway>/t/<tool>/...              old links: navigations go to kuriko-web's /open, which
 //                                       sends them on to the tool's own address; nothing else is served
 //
@@ -55,6 +57,8 @@ const isLocalhost = (host: string | undefined) => !!host && /^([a-z0-9-]+\.)*loc
 /** Kuriko's cookies in either form: never forwarded to a tool, and never accepted from one. */
 const isKurikoCookie = (name: string) => /^(__host-)?kuriko_/i.test(name);
 const PREVIEW_PARAM = "kuriko-preview";
+/** Where a newly accepted pass checks its cookie was kept. Under /t/, so the pass cookie's path covers it. */
+const PASS_CHECK = "/t/_pass/check";
 const TOOL_PATH = /^\/t\/([a-z]([a-z0-9-]{0,38}[a-z0-9])?)(\/.*)?$/;
 const HOP_BY_HOP = new Set(["connection", "keep-alive", "proxy-authenticate", "proxy-authorization", "te", "trailer", "transfer-encoding", "upgrade", "host"]);
 const UPSTREAM_TIMEOUT_MS = 120_000;
@@ -147,6 +151,7 @@ export function createToolsProxy(o: ToolsProxyOptions) {
       if (origin !== webOrigin) return page(res, 403, "Not allowed", "Sign-ins only come from Kuriko.");
       return acceptPass(req, res, tool);
     }
+    if (url.pathname === PASS_CHECK) return passCheck(req, res, url, tool);
     // The pass cookie goes along with cross-site requests (it has to, inside Kuriko's frame), so
     // changes are only accepted from the tool's own pages: no cross-site request forgery.
     if (unsafe && origin && origin !== tool.origin) return page(res, 403, "Not allowed", "Requests that change things must come from the tool itself.");
@@ -280,10 +285,43 @@ export function createToolsProxy(o: ToolsProxyOptions) {
     const maxAge = Math.max(0, Math.floor(exp - Date.now() / 1000));
     const names = cookieNames(secure(req));
     res.setHeader("set-cookie", `${names.pass}=${pass}; Path=${names.passPath}; Max-Age=${maxAge}${attrs(req)}`);
-    // Only ever back into this tool.
-    return redirect(res, 303, to.startsWith(`/t/${tool.id}/`) && TOOL_PATH.test(to.split("?")[0]!) ? to : `/t/${tool.id}/`);
+    // Through the check first, so a browser that threw the cookie away is told so (see passCheck).
+    return redirect(res, 303, `${PASS_CHECK}?to=${encodeURIComponent(intoTool(to, tool))}`);
+  }
+
+  /**
+   * Right after a pass is accepted: did the browser keep its cookie? Browsers set to block every
+   * cookie from another site (Firefox's "All cross-site cookies", say) throw it away inside Kuriko's
+   * page. Sent on to the tool, the person would go back to kuriko-web to sign in, whose own session
+   * cookie isn't sent on a frame redirect from another site either: sign-in, again and again. So this
+   * says what happened and offers the tool in a tab of its own, where its cookie isn't cross-site.
+   */
+  function passCheck(req: IncomingMessage, res: ServerResponse, url: URL, tool: Tool) {
+    if (req.method !== "GET" && req.method !== "HEAD") return void res.writeHead(405, { allow: "GET, HEAD" }).end();
+    const to = intoTool(url.searchParams.get("to") ?? "", tool);
+    if (parseCookies(req.headers.cookie).has(cookieNames(secure(req)).pass)) return redirect(res, 303, to);
+    const name = escape(tool.name);
+    if (req.headers["sec-fetch-dest"] === "iframe") {
+      return page(
+        res,
+        403,
+        "Your browser blocked signing in here",
+        `${name} can't open inside Kuriko's page because your browser is set to block cookies from other sites (in Firefox, Enhanced Tracking Protection set to block all cross-site cookies). It works in a tab of its own.`,
+        [[`${o.webUrl}/open/${tool.id}?to=${encodeURIComponent(to)}`, `Open ${tool.name} in a new tab`, true]],
+      );
+    }
+    return page(
+      res,
+      403,
+      "Your browser blocked signing in",
+      `Your browser didn't keep the cookie that signs you in to ${name}. Allow cookies for this address (${escape(tool.origin ?? `/t/${tool.id}/`)}), then open it again.`,
+      [[`${o.webUrl}/open/${tool.id}?to=${encodeURIComponent(to)}`, "Try again"]],
+    );
   }
 }
+
+/** Where a pass goes on to: only ever into this tool, never another site nor another tool. */
+const intoTool = (to: string, tool: Tool) => (to.startsWith(`/t/${tool.id}/`) && TOOL_PATH.test(to.split("?")[0]!) ? to : `/t/${tool.id}/`);
 
 /** Whether this is someone opening a page (rather than a page's code fetching something). */
 const isNavigation = (req: IncomingMessage) =>
@@ -448,7 +486,7 @@ const redirect = (res: ServerResponse, status: number, location: string) => void
 const escape = (s: string) => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 
 /** A plain Kuriko page for when there's no tool to show. */
-function page(res: ServerResponse, status: number, title: string, body: string, links: [href: string, label: string][] = []) {
+function page(res: ServerResponse, status: number, title: string, body: string, links: [href: string, label: string, newTab?: boolean][] = []) {
   const html = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>${escape(title)} · Kuriko</title><style>
 :root{color-scheme:light dark;--fg:#18181b;--muted:#71717a;--bg:#fafafa;--card:#fff;--line:#e4e4e7}
@@ -457,6 +495,6 @@ body{margin:0;min-height:100vh;display:grid;place-items:center;background:var(--
 main{max-width:28rem;background:var(--card);border:1px solid var(--line);border-radius:12px;padding:28px}
 h1{font-size:20px;margin:0 0 8px}p{margin:0;color:var(--muted)}a{display:inline-block;margin-top:18px;color:inherit;font-weight:500}
 .k{font-weight:700;letter-spacing:-.02em;margin-bottom:18px;display:block}</style></head>
-<body><main><span class="k">kuriko</span><h1>${escape(title)}</h1><p>${body}</p>${links.map(([h, l]) => `<a href="${escape(h)}">${escape(l)} →</a>`).join(" ")}</main></body></html>`;
+<body><main><span class="k">kuriko</span><h1>${escape(title)}</h1><p>${body}</p>${links.map(([h, l, newTab]) => `<a href="${escape(h)}"${newTab ? ` target="_blank" rel="noopener"` : ""}>${escape(l)} →</a>`).join(" ")}</main></body></html>`;
   res.writeHead(status, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" }).end(html);
 }
