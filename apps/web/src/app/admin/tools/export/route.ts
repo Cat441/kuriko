@@ -1,4 +1,4 @@
-// An admin saving every record a tool keeps, as JSON, before deleting it. The gateway reads them and
+// An admin saving every record a tool keeps, as JSON, before it's removed. The gateway reads them and
 // checks they're an admin; this also checks they loaded Admin → Tools through a fresh IdP check.
 import { checkedRecently } from "@kuriko/db/client";
 import { gatewayApi } from "@/lib/pass.ts";

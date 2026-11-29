@@ -14,7 +14,7 @@ import {
   getConnector,
   listConnectors,
   deploymentForRevision,
-  getDeletedTool,
+  getRemovedTool,
   getDeployment,
   getTool,
   latestDeployment,
@@ -592,16 +592,11 @@ export function createServer(p: Principal, { sql, connectors, cloud, publicUrl, 
         const existing = await getTool(sql, id);
         if (existing && existing.status !== "active" && canManage(p, existing)) {
           await audit("register_tool", id, "denied", existing.status);
-          return text(
-            existing.status === "archived"
-              ? `"${id}" is archived. Restore it first (restore_tool), then register it again.`
-              : `"${id}" is deleted, waiting to be removed. A Kuriko admin can undo that in Admin → Tools.`,
-            true,
-          );
+          return text(`"${id}" is archived. Restore it first (restore_tool), then register it again.`, true);
         }
-        if (!existing && (await getDeletedTool(sql, id))) {
-          await audit("register_tool", id, "denied", "deleted");
-          // A deleted tool's id (and address) is never handed to another tool, so history stays clear.
+        if (!existing && (await getRemovedTool(sql, id))) {
+          await audit("register_tool", id, "denied", "removed");
+          // A removed tool's id (and address) is never handed to another tool, so history stays clear.
           return text(`The id "${id}" belonged to a tool that was removed; choose another.`, true);
         }
         if (existing && !canManage(p, existing)) {
@@ -917,7 +912,7 @@ export function createServer(p: Principal, { sql, connectors, cloud, publicUrl, 
       {
         description:
           "Archive a tool you own (admins: any tool): nobody can open it, read or change its records, deploy, publish or share it until it's restored. " +
-          "Its versions, records, sharing and address stay as they are, so restore_tool puts it back exactly as it was. Only when the person asks.",
+          "Its versions, records, sharing and address stay as they are, so restore_tool puts it back exactly as it was, unless whoever runs Kuriko removes it for good meanwhile. Only when the person asks.",
         inputSchema: { id: z.string() },
       },
       async ({ id }) => {

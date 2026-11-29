@@ -13,7 +13,7 @@ import { canSee, resolvePrincipal, type Principal } from "@kuriko/access";
 import { deploymentByBuild, deploymentBySource, getDeployment, getTool, loadPolicy, recordAudit, withDirectoryTeams, type Deployment, type PublishReview, type Sql } from "@kuriko/db";
 import type { VerifyAccessToken } from "./auth.ts";
 import { advance } from "./deploys.ts";
-import { LifecycleError, NotYoursError, WAITING, archive, decide, exportTool, manageableTool, publish, readSharingChange, remove, restore, rollback, setVisibility, share, undelete } from "./lifecycle.ts";
+import { LifecycleError, NotYoursError, WAITING, archive, decide, exportTool, manageableTool, publish, readSharingChange, restore, rollback, setVisibility, share } from "./lifecycle.ts";
 import { toolOrigin } from "./origins.ts";
 
 export interface ApiOptions {
@@ -30,7 +30,7 @@ export interface ApiOptions {
   log: (msg: string) => void;
 }
 
-const ROUTE = /^\/api\/tools\/([a-z][a-z0-9-]{0,39})\/(origin|publish|rollback|visibility|sharing|archive|restore|delete|undelete|export|deploys\/(d-[0-9a-f]{10})(\/log)?|reviews\/r-[0-9a-f]{10})$/;
+const ROUTE = /^\/api\/tools\/([a-z][a-z0-9-]{0,39})\/(origin|publish|rollback|visibility|sharing|archive|restore|export|deploys\/(d-[0-9a-f]{10})(\/log)?|reviews\/r-[0-9a-f]{10})$/;
 const MAX_BODY = 16 * 1024;
 
 const json = (res: ServerResponse, status: number, body: unknown) =>
@@ -87,14 +87,10 @@ export function createApi(o: ApiOptions) {
         if (req.method !== "GET") return json(res, 405, { error: "GET only" });
         return json(res, 200, await exportTool(o.sql, p, id));
       }
-      if (action === "archive" || action === "restore" || action === "delete" || action === "undelete") {
-        // lifecycle.ts checks who: archive and restore for its owner or an admin, the rest for admins.
+      if (action === "archive" || action === "restore") {
+        // lifecycle.ts checks who: its owner or an admin.
         if (req.method !== "POST") return json(res, 405, { error: "POST only" });
-        const t =
-          action === "archive" ? await archive(o.sql, p, id)
-          : action === "restore" ? await restore(o.sql, p, id)
-          : action === "undelete" ? await undelete(o.sql, p, id)
-          : await remove(o.sql, p, id, (await readJson(req)).confirm);
+        const t = action === "archive" ? await archive(o.sql, p, id) : await restore(o.sql, p, id);
         return json(res, 200, { status: t.status });
       }
       const tool = await manageableTool(o.sql, p, id, `api:${action.split("/")[0]}`);

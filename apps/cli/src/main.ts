@@ -126,20 +126,21 @@ const COMMANDS: Record<string, Command> = {
     },
   },
   tools: {
-    usage: "tools cleanup [--dir <install>] [--yes]",
-    summary: "Remove the tools an admin deleted in Kuriko, for good",
+    usage: "tools remove [<id>...] [--dir <install>] [--yes]",
+    summary: "Remove archived tools for good",
     details: [
-      "Deleting a tool in Admin → Tools closes it to everyone at once; an admin can undo that until this runs.",
-      "This removes each deleted tool with your own Google sign-in (the gateway can't delete anything): its",
-      "Cloud Run service and revisions, its images and sources, then its records and deploys (in the cloud,",
-      "like policy apply). Its id and address stay retired. kuriko upgrade runs this too. In the audit log.",
+      "Archiving a tool in Kuriko (its owner or an admin can) closes it to everyone and keeps everything, so",
+      "it can be restored. This removes the archived tools you pick, with your own Google sign-in (the gateway",
+      "can't delete anything): each one's Cloud Run service and revisions, its images and sources, then its",
+      "records and deploys (in the cloud, like policy apply). Its id and address stay retired. In the audit log.",
       "",
+      "  <id>...           The archived tools to remove (default: pick from a list of every archived tool)",
       "  --dir <install>   Which install, by project ID (default: asks, if there's more than one)",
-      "  --yes             Remove without asking",
+      "  --yes             Remove the tools named without asking",
     ],
     run: (v, args) => {
-      if (args[0] !== "cleanup") throw new UsageError('Say "kuriko tools cleanup".');
-      return tools({ dir: v.dir, yes: v.yes });
+      if (args[0] !== "remove") throw new UsageError('Say "kuriko tools remove".');
+      return tools(args.slice(1), { dir: v.dir, yes: v.yes });
     },
   },
   secret: {

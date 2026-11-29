@@ -1,5 +1,5 @@
-// kuriko tools cleanup: deleted tools are removed with the operator's own Google sign-in (the gateway
-// can't delete anything), cloud first, database last, and only after they've been shown and agreed to.
+// kuriko tools remove: archived tools the operator picks are removed with their own Google sign-in (the
+// gateway can't delete anything), cloud first, database last, and only after they've been shown and agreed to.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { renderMain, renderTfvars } from "../../apps/cli/src/config.ts";
@@ -17,7 +17,10 @@ const install = () =>
     "policy.yaml": renderPolicyFile(a),
   });
 const ran = (r: Run) => `exit ${r.code}\n${r.stdout}\n${r.stderr}\ncalls:\n${r.calls.map(show).join("\n")}`;
-const waiting = [{ id: "notes", name: "Notes", ownerEmail: "dan@acme.com", deletedBy: "tariq@acme.com", deletedAt: "2026-11-28T10:00:00Z", records: 3, deploys: 2 }];
+const archived = [
+  { id: "notes", name: "Notes", ownerEmail: "dan@acme.com", archivedBy: "tariq@acme.com", archivedAt: "2026-11-28T10:00:00Z", records: 3, deploys: 2 },
+  { id: "old-crm", name: "Old CRM", ownerEmail: "maya@acme.com", archivedBy: "maya@acme.com", archivedAt: "2026-10-01T10:00:00Z", records: 40, deploys: 9 },
+];
 
 /** The migrate job running one admin task and logging its result. */
 const job = (name: string, task: string, result: unknown): Rule[] => [
@@ -43,43 +46,61 @@ const cloud: Rule[] = [
   { cmd: "fetch", args: `^DELETE ${REGISTRY}/packages/notes$`, stdout: JSON.stringify({ name: "projects/acme-kuriko/locations/europe-west2/operations/op-2", done: true }) },
 ];
 
-test("cleanup removes each deleted tool from the cloud with the operator's sign-in, then from the database, and says so", async () => {
+test("removes the archived tools named, from the cloud with the operator's sign-in, then from the database, and says so", async () => {
   const { root } = install();
-  const rules = [...base, ...job("kuriko-migrate-a1", "tools-to-remove", waiting), ...cloud, ...job("kuriko-migrate-a2", "tools-remove", { removed: ["notes"] })];
-  const r = await kuriko(["tools", "cleanup", "--dir", a.project, "--yes"], { cwd: root, rules });
+  const rules = [...base, ...job("kuriko-migrate-a1", "tools-to-remove", archived), ...cloud, ...job("kuriko-migrate-a2", "tools-remove", { removed: ["notes"] })];
+  const r = await kuriko(["tools", "remove", "notes", "--dir", a.project, "--yes"], { cwd: root, rules });
   assert.equal(r.code, 0, ran(r));
   assert.deepEqual(r.unanswered, [], ran(r));
-  assert.match(r.stdout, /Notes.*\(notes, dan@acme\.com\): 3 records, 2 deploys; deleted by tariq@acme\.com/);
+  assert.match(r.stdout, /Notes.*\(notes, dan@acme\.com\): 3 records, 2 deploys; archived by tariq@acme\.com/);
+  assert.doesNotMatch(r.stdout, /Old CRM/, "only the one named");
   assert.match(r.stdout, /Removed 1 tool \(recorded in the audit log as ops@acme\.com\): notes/);
   const calls = r.calls.map(show);
   const at = (re: RegExp) => calls.findIndex((c) => re.test(c));
   // Its service, both sources and its images, as the operator; the database only after all of them.
   for (const re of [/^fetch DELETE .*services\/tool-notes$/, /^fetch DELETE .*sources%2Fnotes%2F/, /^fetch DELETE .*kept%2Fnotes%2F/, /^fetch DELETE .*packages\/notes$/])
     assert.ok(at(re) >= 0 && at(re) < at(/;;tools-remove;;ops@acme\.com;;notes$/), `${re} before the database`);
-  assert.ok(r.calls.filter((c) => c.cmd === "fetch").every((c) => c.args.join(" ").startsWith("DELETE") || c.args.join(" ").startsWith("GET")));
+  assert.ok(r.calls.filter((c) => c.cmd === "fetch").every((c) => /^(DELETE|GET) .*notes/.test(c.args.join(" "))), "nothing of old-crm's");
 });
 
-test("cleanup never removes without asking: with no terminal to ask at (and no --yes), nothing is removed", async () => {
+test("--yes never picks the tools: without ids it refuses before looking at anything", async () => {
   const { root } = install();
-  const r = await kuriko(["tools", "cleanup", "--dir", a.project], { cwd: root, rules: [...base, ...job("kuriko-migrate-b1", "tools-to-remove", waiting)] });
+  const r = await kuriko(["tools", "remove", "--dir", a.project, "--yes"], { cwd: root, rules: base });
   assert.equal(r.code, 1, ran(r));
-  assert.match(r.stdout, /1 deleted tool to remove for good/);
-  assert.match(r.stdout + r.stderr, /needs answers typed at a terminal/);
+  assert.match(r.stdout + r.stderr, /Name the tools to remove/);
+  assert.deepEqual(r.calls.filter((c) => c.cmd === "fetch" || c.cmd === "gcloud").map(show), []);
+});
+
+test("a tool that isn't archived is never removed, and nothing else is either", async () => {
+  const { root } = install();
+  const r = await kuriko(["tools", "remove", "notes", "deals", "--dir", a.project, "--yes"], { cwd: root, rules: [...base, ...job("kuriko-migrate-e1", "tools-to-remove", archived)] });
+  assert.equal(r.code, 1, ran(r));
+  assert.match(r.stdout + r.stderr, /Not archived, so not removed: deals/);
   assert.deepEqual(r.calls.filter((c) => c.cmd === "fetch" || /tools-remove;;/.test(c.args.join(" "))).map(show), []);
 });
 
-test("a tool the cloud won't let go of stays deleted, for the next run; the database is left alone", async () => {
+test("never removes without asking: with no terminal to pick or confirm at, nothing is removed", async () => {
+  const { root } = install();
+  for (const args of [[], ["notes"]]) {
+    const r = await kuriko(["tools", "remove", ...args, "--dir", a.project], { cwd: root, rules: [...base, ...job("kuriko-migrate-b1", "tools-to-remove", archived)] });
+    assert.equal(r.code, 1, ran(r));
+    assert.match(r.stdout + r.stderr, /needs answers typed at a terminal/);
+    assert.deepEqual(r.calls.filter((c) => c.cmd === "fetch" || /tools-remove;;/.test(c.args.join(" "))).map(show), []);
+  }
+});
+
+test("a tool the cloud won't let go of stays archived, for the next run; the database is left alone", async () => {
   const { root } = install();
   const refused: Rule = { cmd: "fetch", args: "^DELETE https://run\\.googleapis\\.com/", status: 403, stdout: JSON.stringify({ error: { message: "Permission 'run.services.delete' denied" } }) };
-  const r = await kuriko(["tools", "cleanup", "--dir", a.project, "--yes"], { cwd: root, rules: [...base, ...job("kuriko-migrate-c1", "tools-to-remove", waiting), refused] });
+  const r = await kuriko(["tools", "remove", "notes", "--dir", a.project, "--yes"], { cwd: root, rules: [...base, ...job("kuriko-migrate-c1", "tools-to-remove", archived), refused] });
   assert.equal(r.code, 0, ran(r));
-  assert.match(r.stdout, /Couldn't remove notes from the cloud, so it stays deleted \(run this again\): .*run\.services\.delete/);
+  assert.match(r.stdout, /Couldn't remove notes from the cloud, so it stays archived \(run this again\): .*run\.services\.delete/);
   assert.deepEqual(r.calls.filter((c) => /tools-remove;;/.test(c.args.join(" "))).map(show), []);
 });
 
-test("nothing deleted: nothing to do", async () => {
+test("nothing archived: nothing to do", async () => {
   const { root } = install();
-  const r = await kuriko(["tools", "cleanup", "--dir", a.project], { cwd: root, rules: [...base, ...job("kuriko-migrate-d1", "tools-to-remove", [])] });
+  const r = await kuriko(["tools", "remove", "--dir", a.project], { cwd: root, rules: [...base, ...job("kuriko-migrate-d1", "tools-to-remove", [])] });
   assert.equal(r.code, 0, ran(r));
-  assert.match(r.stdout, /No deleted tools to remove/);
+  assert.match(r.stdout, /No archived tools/);
 });

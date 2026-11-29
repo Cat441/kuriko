@@ -121,11 +121,11 @@ export async function advance(sql: Sql, cloud: CloudAdapter, d: Deployment, onDo
   // gateway must have restarted mid-way; then it is taken over.
   if (d.state === "deploying" && d.image && !claimed) claimed = await advanceDeployment(sql, d.id, "deploying", { state: "deploying" }, STALE_DEPLOY);
   if (claimed && d.image) {
-    // A build that finishes after its tool was deleted makes nothing in the cloud: cleanup may already
-    // have removed the tool's service, and a revision made now would be left behind.
+    // A build that finishes after its tool was archived makes nothing in the cloud: `kuriko tools
+    // remove` may already have removed the tool's service, and a revision made now would be left behind.
     const tool = await getTool(sql, d.toolId);
-    if (!tool || tool.status === "deleted") {
-      await fail("deploying", "The tool was deleted while this deploy was building.");
+    if (!tool || tool.status !== "active") {
+      await fail("deploying", "The tool was archived or removed while this deploy was building.");
       return view(d);
     }
     try {

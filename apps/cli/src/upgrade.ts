@@ -12,7 +12,6 @@ import { ensureUpToDate, offerCommit, sameFilesAncestor, versionOrder } from "./
 import { RELEASE, compareReleases, isRelease } from "./release.ts";
 import { chooseInstall } from "./status.ts";
 import { refuseKurikoRun } from "./kuriko-run.ts";
-import { cleanupTools } from "./tools.ts";
 import {
   applyPlan, buildImages, commitsBetween, configuredVersion, ensureEventsAgent, ensureRoleDatabaseUrls, requireTerraform, ensureReleaseAccess, finishOwnerSecrets, prepareOwnerSecrets, rotates, storeBeforeSwitch, storeOwnerSecrets, type OwnerSecrets, inState, job, keptRelease, loadAnswers, makePlan, save, snapshotConfig,
   topUpToolAddresses, useReleaseImages, versionTag, writeMain, writeVars,
@@ -149,9 +148,6 @@ export async function upgrade(opts: { dir?: string; allowDirty?: boolean; dryRun
   }
   await applyUpgrade(dir, a, owner, changes);
   done(`${a.project} is on ${bold(to)}`);
-  // Tools admins deleted since: removed now, with this person's rights (kuriko tools cleanup).
-  step("Deleted tools");
-  await cleanupTools(a, { quiet: true }).catch((e) => warn(`Couldn't remove deleted tools (run kuriko tools cleanup): ${e instanceof Error ? e.message : String(e)}`));
   say(`\n  ${u.web}`);
   await offerCommit([dir], `Upgrade ${a.project} to Kuriko ${to}${from !== "unknown" && from !== to ? ` (from ${from})` : ""}`);
 }

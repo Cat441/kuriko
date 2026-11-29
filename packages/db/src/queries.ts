@@ -1,5 +1,5 @@
 import { withTeams, type Access, type AccessGroup, type Need, type PolicyConfig, type Principal, type Role, type ShareRole, type ToolShare } from "@kuriko/access";
-import type { Sql } from "postgres";
+import type { Sql, TransactionSql } from "postgres";
 
 /** Everything resolvePrincipal needs, in two queries. */
 export async function loadPolicy(sql: Sql): Promise<PolicyConfig> {
@@ -61,23 +61,18 @@ export interface Tool {
   /** The tool's own address (e.g. https://t-1a2b3c4d---kuriko-gateway-….run.app); null until made. */
   origin: string | null;
   originTag: string | null;
-  /**
-   * Archived: nobody can open or change it until its owner or an admin restores it. Deleted: the
-   * same, until `kuriko tools cleanup` removes it (an admin can undo it before then). migrations/0026.
-   */
-  status: "active" | "archived" | "deleted";
+  /** Archived: nobody can open or change it until its owner or an admin restores it, or `kuriko tools remove` removes it. migrations/0026. */
+  status: "active" | "archived";
   archivedAt: Date | null;
   archivedBy: string | null;
-  deletedAt: Date | null;
-  deletedBy: string | null;
   /** Its address belonged to a tool that was removed: browsers' storage there is cleared first (tools-proxy.ts). */
   originReused: boolean;
 }
 
 const toolSelect = (sql: Sql) => sql`
   select t.id, t.kind, t.name, t.description, t.owner_email as "ownerEmail", t.visibility,
-    t.status, t.archived_at as "archivedAt", t.archived_by as "archivedBy", t.deleted_at as "deletedAt", t.deleted_by as "deletedBy",
-    exists (select 1 from deleted_tools d where d.origin_tag = t.origin_tag) as "originReused",
+    t.status, t.archived_at as "archivedAt", t.archived_by as "archivedBy",
+    exists (select 1 from removed_tools d where d.origin_tag = t.origin_tag) as "originReused",
     t.live_revision as "liveRevision", t.live_url as "liveUrl", t.origin, t.origin_tag as "originTag", t.collections, t.everyone_role as "everyoneRole",
     coalesce((
       select json_agg(json_build_object('kind', s.kind, 'who', s.who, 'role', s.role, 'addedBy', s.added_by, 'addedAt', s.added_at)
@@ -139,7 +134,7 @@ export interface PersonHoldings {
 
 export async function personHoldings(sql: Sql, email: string): Promise<PersonHoldings> {
   const e = email.toLowerCase();
-  const tools = await sql<{ id: string }[]>`select id from tools where lower(owner_email) = ${e} and status <> 'deleted' order by id`;
+  const tools = await sql<{ id: string }[]>`select id from tools where lower(owner_email) = ${e} order by id`;
   const conns = await sql<{ connector_id: string }[]>`select connector_id from user_connections where lower(email) = ${e} order by connector_id`;
   const [req] = await sql<{ n: number }[]>`select count(*)::int as n from access_requests where lower(requester) = ${e} and status = 'pending'`;
   return { tools: tools.map((t) => t.id), connections: conns.map((c) => c.connector_id), pendingRequests: req?.n ?? 0 };
@@ -189,7 +184,7 @@ export async function claimOriginTag(sql: Sql, toolId: string, tag: string): Pro
 export const ADDRESS_COOLDOWN_DAYS = 90;
 
 /**
- * Tags nobody may be given now: every tool's (archived and deleted ones too), and those of tools
+ * Tags nobody may be given now: every tool's (archived ones too), and those of tools
  * removed within the cooldown. A removed tool's tag past the cooldown is free again; `retiredOriginTags`
  * lists them, so a never-used tag is handed out first.
  */
@@ -197,14 +192,14 @@ export async function takenOriginTags(sql: Sql): Promise<Set<string>> {
   return new Set(
     (await sql<{ tag: string }[]>`
       select origin_tag as tag from tools where origin_tag is not null
-      union select origin_tag from deleted_tools
+      union select origin_tag from removed_tools
       where origin_tag is not null and removed_at > now() - make_interval(days => ${ADDRESS_COOLDOWN_DAYS})`).map((r) => r.tag),
   );
 }
 
 /** Every tag a removed tool had: handed out again only when no tag that was never used is left. */
 export async function retiredOriginTags(sql: Sql): Promise<Set<string>> {
-  return new Set((await sql<{ tag: string }[]>`select distinct origin_tag as tag from deleted_tools where origin_tag is not null`).map((r) => r.tag));
+  return new Set((await sql<{ tag: string }[]>`select distinct origin_tag as tag from removed_tools where origin_tag is not null`).map((r) => r.tag));
 }
 
 /** Records the address the gateway now answers at for a tool. */
@@ -221,7 +216,7 @@ export async function toolByOrigin(sql: Sql, origin: string): Promise<Tool | nul
 /** Creates or replaces a tool and its declared needs atomically. Ownership checks are the caller's job. Collections left out stay as they were. */
 export async function upsertTool(
   sql: Sql,
-  t: Omit<Tool, "visibility" | "liveRevision" | "liveUrl" | "origin" | "originTag" | "collections" | "everyoneRole" | "shares" | "status" | "archivedAt" | "archivedBy" | "deletedAt" | "deletedBy" | "originReused"> & { visibility?: Tool["visibility"]; collections?: CollectionSchemas },
+  t: Omit<Tool, "visibility" | "liveRevision" | "liveUrl" | "origin" | "originTag" | "collections" | "everyoneRole" | "shares" | "status" | "archivedAt" | "archivedBy" | "originReused"> & { visibility?: Tool["visibility"]; collections?: CollectionSchemas },
 ) {
   const collections = t.collections ? sql.json(t.collections as never) : null;
   await sql.begin(async (tx) => {
@@ -670,7 +665,7 @@ export async function listCollections(sql: Sql, toolId: string): Promise<{ colle
     select collection, count(*)::int as records from tool_records where tool_id = ${toolId} group by collection order by collection`)];
 }
 
-// ---------------------------------------------------------------- archiving and deleting (migrations/0026)
+// ---------------------------------------------------------------- archiving and removing (migrations/0026)
 
 /** What would go with each tool if it were removed, for the admin deciding (kuriko-web: the gateway can't read issues). */
 export interface ToolFootprint {
@@ -689,23 +684,16 @@ export async function toolFootprints(sql: Sql): Promise<Map<string, ToolFootprin
   return new Map(rows.map(({ id, ...f }) => [id, f]));
 }
 
-/**
- * Moves a tool between states: archive (from active), restore (archived to active), delete (from
- * active or archived), undelete (deleted back to archived). False if it isn't there or isn't in the
- * state that move starts from. Who may is the caller's check.
- */
-export async function setToolStatus(sql: Sql, toolId: string, move: "archive" | "restore" | "delete" | "undelete", by: string): Promise<boolean> {
+/** Archives (from active) or restores (archived to active) a tool. False if it isn't there or isn't in the state the move starts from. Who may is the caller's check. */
+export async function setToolStatus(sql: Sql, toolId: string, move: "archive" | "restore", by: string): Promise<boolean> {
   const rows =
-    move === "archive" ? await sql`update tools set status = 'archived', archived_at = now(), archived_by = ${by}, updated_at = now() where id = ${toolId} and status = 'active' returning 1`
-    : move === "restore" ? await sql`update tools set status = 'active', archived_at = null, archived_by = null, updated_at = now() where id = ${toolId} and status = 'archived' returning 1`
-    : move === "delete"
-      ? await sql`update tools set status = 'deleted', deleted_at = now(), deleted_by = ${by}, updated_at = now() where id = ${toolId} and status in ('active', 'archived') returning 1`
-      // Back to archived, never straight to everyone: restoring it is a second, deliberate step.
-      : await sql`update tools set status = 'archived', archived_at = coalesce(archived_at, now()), archived_by = coalesce(archived_by, ${by}), deleted_at = null, deleted_by = null, updated_at = now() where id = ${toolId} and status = 'deleted' returning 1`;
+    move === "archive"
+      ? await sql`update tools set status = 'archived', archived_at = now(), archived_by = ${by}, updated_at = now() where id = ${toolId} and status = 'active' returning 1`
+      : await sql`update tools set status = 'active', archived_at = null, archived_by = null, updated_at = now() where id = ${toolId} and status = 'archived' returning 1`;
   return rows.length === 1;
 }
 
-export interface DeletedTool {
+export interface RemovedTool {
   id: string;
   name: string;
   ownerEmail: string;
@@ -713,77 +701,75 @@ export interface DeletedTool {
   origin: string | null;
   records: number;
   deploys: number;
-  deletedBy: string;
-  deletedAt: Date;
+  archivedBy: string;
+  archivedAt: Date;
   removedBy: string;
   removedAt: Date;
 }
 
-/** A tool cleanup has removed, if this id was one. */
-export async function getDeletedTool(sql: Sql, id: string): Promise<DeletedTool | null> {
-  const [t] = await sql<DeletedTool[]>`
-    select id, name, owner_email as "ownerEmail", origin_tag as "originTag", origin, records, deploys,
-      deleted_by as "deletedBy", deleted_at as "deletedAt", removed_by as "removedBy", removed_at as "removedAt"
-    from deleted_tools where id = ${id}`;
+const removedSelect = (sql: Sql | TransactionSql) => sql`
+  id, name, owner_email as "ownerEmail", origin_tag as "originTag", origin, records, deploys,
+  archived_by as "archivedBy", archived_at as "archivedAt", removed_by as "removedBy", removed_at as "removedAt"`;
+
+/** A tool `kuriko tools remove` has removed, if this id was one. */
+export async function getRemovedTool(sql: Sql, id: string): Promise<RemovedTool | null> {
+  const [t] = await sql<RemovedTool[]>`select ${removedSelect(sql)} from removed_tools where id = ${id}`;
   return t ?? null;
 }
 
-export async function listDeletedTools(sql: Sql): Promise<DeletedTool[]> {
-  return [...(await sql<DeletedTool[]>`
-    select id, name, owner_email as "ownerEmail", origin_tag as "originTag", origin, records, deploys,
-      deleted_by as "deletedBy", deleted_at as "deletedAt", removed_by as "removedBy", removed_at as "removedAt"
-    from deleted_tools order by removed_at desc`)];
+export async function listRemovedTools(sql: Sql): Promise<RemovedTool[]> {
+  return [...(await sql<RemovedTool[]>`select ${removedSelect(sql)} from removed_tools order by removed_at desc`)];
 }
 
-/** A tool waiting for cleanup, with what goes with it. */
+/** An archived tool whoever runs Kuriko could remove, with what would go with it. */
 export interface ToolToRemove {
   id: string;
   name: string;
   ownerEmail: string;
-  deletedBy: string;
-  deletedAt: Date;
+  archivedBy: string;
+  archivedAt: Date;
   records: number;
   deploys: number;
 }
 
-/** Deleted tools waiting for `kuriko tools cleanup`, oldest first. */
-export async function toolsToRemove(sql: Sql): Promise<ToolToRemove[]> {
+/** Archived tools, the ones `kuriko tools remove` offers, longest archived first. */
+export async function archivedToolsToRemove(sql: Sql): Promise<ToolToRemove[]> {
   return [...(await sql<ToolToRemove[]>`
-    select t.id, t.name, t.owner_email as "ownerEmail", t.deleted_by as "deletedBy", t.deleted_at as "deletedAt",
+    select t.id, t.name, t.owner_email as "ownerEmail", t.archived_by as "archivedBy", t.archived_at as "archivedAt",
       (select count(*) from tool_records r where r.tool_id = t.id)::int as records,
       (select count(*) from deployments d where d.tool_id = t.id)::int as deploys
-    from tools t where t.status = 'deleted' order by t.deleted_at, t.id`)];
+    from tools t where t.status = 'archived' order by t.archived_at, t.id`)];
 }
 
 /**
- * The last step of cleanup, once the tool's revisions, images and sources are gone from the cloud:
- * its row goes, the database cascades to everything that references it, and deleted_tools keeps its
- * id and address retired, in one transaction. Only a tool that is still deleted (an admin may have
- * undone it meanwhile): null otherwise. Runs as the database's owner (the migrate job), never the gateway.
+ * The last step of `kuriko tools remove`, once the tool's revisions, images and sources are gone
+ * from the cloud: its row goes, the database cascades to everything that references it, and
+ * removed_tools keeps its id and address retired, in one transaction. Only a tool that is still
+ * archived (someone may have restored it meanwhile): null otherwise. Runs as the database's owner
+ * (the migrate job), never the gateway.
  */
-export async function removeDeletedTool(sql: Sql, toolId: string, by: string): Promise<DeletedTool | null> {
+export async function removeArchivedTool(sql: Sql, toolId: string, by: string): Promise<RemovedTool | null> {
   return sql.begin(async (tx) => {
-    const [t] = await tx<{ id: string }[]>`select id from tools where id = ${toolId} and status = 'deleted' for update`;
+    const [t] = await tx<{ id: string }[]>`select id from tools where id = ${toolId} and status = 'archived' for update`;
     if (!t) return null;
-    const [d] = await tx<DeletedTool[]>`
-      insert into deleted_tools (id, name, owner_email, origin_tag, origin, records, deploys, deleted_by, deleted_at, removed_by)
+    const [d] = await tx<RemovedTool[]>`
+      insert into removed_tools (id, name, owner_email, origin_tag, origin, records, deploys, archived_by, archived_at, removed_by)
       select t.id, t.name, t.owner_email, t.origin_tag, t.origin,
         (select count(*) from tool_records r where r.tool_id = t.id)::int,
-        (select count(*) from deployments d where d.tool_id = t.id)::int, t.deleted_by, t.deleted_at, ${by}
+        (select count(*) from deployments d where d.tool_id = t.id)::int, t.archived_by, t.archived_at, ${by}
       from tools t where t.id = ${toolId}
       on conflict (id) do update set
         name = excluded.name, owner_email = excluded.owner_email, origin_tag = excluded.origin_tag, origin = excluded.origin,
-        records = excluded.records, deploys = excluded.deploys, deleted_by = excluded.deleted_by, deleted_at = excluded.deleted_at,
+        records = excluded.records, deploys = excluded.deploys, archived_by = excluded.archived_by, archived_at = excluded.archived_at,
         removed_by = excluded.removed_by, removed_at = now()
-      returning id, name, owner_email as "ownerEmail", origin_tag as "originTag", origin, records, deploys,
-        deleted_by as "deletedBy", deleted_at as "deletedAt", removed_by as "removedBy", removed_at as "removedAt"`;
+      returning ${removedSelect(tx)}`;
     await tx`delete from tools where id = ${toolId}`;
     await tx`insert into audit_events (actor, action, target, result, detail) values (${by}, 'remove_tool', ${toolId}, 'allowed', ${`${d!.records} records, ${d!.deploys} deploys`})`;
     return d!;
   });
 }
 
-/** Every record a tool keeps, by collection, oldest first: the export offered before it's deleted. */
+/** Every record a tool keeps, by collection, oldest first: the export offered before it's removed. */
 export async function exportRecords(sql: Sql, toolId: string): Promise<Record<string, ToolRecord[]>> {
   const rows = await sql<(ToolRecord & { collection: string })[]>`
     select collection, id, data, created_by as "createdBy", created_at as "createdAt", updated_by as "updatedBy", updated_at as "updatedAt"

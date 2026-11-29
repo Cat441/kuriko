@@ -82,8 +82,8 @@ export interface ToolAccess {
   needs: readonly Need[];
   everyoneRole?: ShareRole;
   shares?: readonly ToolShare[];
-  /** Archived or deleted: nobody, admins and its owner included, opens it or changes it (migrations/0026). */
-  status?: "active" | "archived" | "deleted";
+  /** Archived: nobody, admins and its owner included, opens it or changes it (migrations/0026). */
+  status?: "active" | "archived";
 }
 
 /**

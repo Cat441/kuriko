@@ -10,9 +10,9 @@
 // teams never waits either: only "everyone" is a change the whole company sees.
 //
 // Archiving a tool closes it to everyone until it's restored: its owner or an admin does either, from
-// Kuriko or Claude. Deleting it is an admin's, from Admin → Tools: closed the same way at once, and
-// undoable until whoever runs Kuriko runs `kuriko tools cleanup`, which removes it from the cloud
-// (with their own rights: the gateway has none that delete) and then from the database.
+// Kuriko or Claude. Nothing here deletes a tool: whoever runs Kuriko picks archived tools to remove
+// with `kuriko tools remove`, which removes each from the cloud (with their own rights: the gateway
+// has none that delete) and then from the database.
 import type { CloudAdapter } from "@kuriko/adapter-core";
 import { canAdminister, canManage, canSee, canView, type Principal, type ShareRole, type ToolShare } from "@kuriko/access";
 import {
@@ -217,12 +217,10 @@ async function lifecycleTool(sql: Sql, p: Principal, id: string, action: string,
   throw new NotYoursError(`No tool "${id}" found that you can ${action.replace(/_.*/, "")}.`);
 }
 
-const IS = { active: "isn't archived", archived: "is archived", deleted: "is deleted" } as const;
-
 /** Its owner or an admin closes a tool to everyone until it's restored. Its deploys, records and address stay. */
 export async function archive(sql: Sql, p: Principal, id: string): Promise<Tool> {
   const tool = await lifecycleTool(sql, p, id, "archive_tool", "owner");
-  if (!(await setToolStatus(sql, id, "archive", p.email))) throw new LifecycleError(`${tool.name} ${tool.status === "archived" ? "is already archived" : IS[tool.status]}.`);
+  if (!(await setToolStatus(sql, id, "archive", p.email))) throw new LifecycleError(`${tool.name} is already archived.`);
   await recordAudit(sql, { actor: p.email, action: "archive_tool", target: id, result: "allowed" });
   return (await getTool(sql, id))!;
 }
@@ -230,29 +228,8 @@ export async function archive(sql: Sql, p: Principal, id: string): Promise<Tool>
 /** Opens an archived tool again, exactly as it was: same live version, sharing and records. */
 export async function restore(sql: Sql, p: Principal, id: string): Promise<Tool> {
   const tool = await lifecycleTool(sql, p, id, "restore_tool", "owner");
-  if (tool.status === "deleted") throw new LifecycleError(`${tool.name} is deleted. A Kuriko admin can undo that in Admin → Tools, then restore it.`);
   if (!(await setToolStatus(sql, id, "restore", p.email))) throw new LifecycleError(`${tool.name} isn't archived.`);
   await recordAudit(sql, { actor: p.email, action: "restore_tool", target: id, result: "allowed" });
-  return (await getTool(sql, id))!;
-}
-
-/**
- * An admin deletes a tool, active or archived: `confirm` must be its id. It's closed to everyone at
- * once; its records, deploys, revisions, images and sources go when `kuriko tools cleanup` runs.
- */
-export async function remove(sql: Sql, p: Principal, id: string, confirm: unknown): Promise<Tool> {
-  const tool = await lifecycleTool(sql, p, id, "delete_tool", "admin");
-  if (confirm !== id) throw new LifecycleError(`To delete it, confirm with its id, ${id}.`);
-  if (!(await setToolStatus(sql, id, "delete", p.email))) throw new LifecycleError(`${tool.name} is already deleted.`);
-  await recordAudit(sql, { actor: p.email, action: "delete_tool", target: id, result: "allowed" });
-  return (await getTool(sql, id))!;
-}
-
-/** An admin takes back a delete before cleanup: the tool goes back to archived, for restoring as a second step. */
-export async function undelete(sql: Sql, p: Principal, id: string): Promise<Tool> {
-  const tool = await lifecycleTool(sql, p, id, "undelete_tool", "admin");
-  if (!(await setToolStatus(sql, id, "undelete", p.email))) throw new LifecycleError(`${tool.name} isn't deleted.`);
-  await recordAudit(sql, { actor: p.email, action: "undelete_tool", target: id, result: "allowed" });
   return (await getTool(sql, id))!;
 }
 
