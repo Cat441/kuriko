@@ -61,6 +61,9 @@ writeFileSync(
       files: ["kuriko.mjs", "module", "LICENSE", "NOTICE", "README.md"],
       engines: { node: ">=22.18" },
       license: "Apache-2.0",
+      // npm checks provenance against this: it must name the repo the release workflow runs in.
+      repository: { type: "git", url: "git+https://github.com/UseKuriko/kuriko.git" },
+      homepage: "https://github.com/UseKuriko/kuriko",
     },
     null,
     2,
