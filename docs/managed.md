@@ -120,6 +120,9 @@ After that, the usual commands work on a managed install:
 - `kuriko policy plan|apply --dir <project>`
 - `kuriko person remove …`
 - `kuriko list`
+
+`kuriko tools remove` refuses managed installs for now. Customers archive tools as usual; removing
+archived ones for good is done by Kuriko on request.
 - `kuriko destroy`
 
 `kuriko groups` says it can't list the customer's groups on an operator's install, because their

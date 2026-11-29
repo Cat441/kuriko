@@ -26,6 +26,10 @@ Sign-in only checks the groups policy.yaml names, so teams that tools are shared
 
 The tool page's **Share** panel (`src/app/tools/[id]/share-panel.tsx`) shares a tool with people, teams and everyone, as viewers or editors. Changes go to the gateway (`/api/tools/<id>/sharing`), which checks them, applies them and records them in the audit log, as `share_tool` does from Claude. The picker suggests people who have signed in and the groups their sign-ins reported. Any other team can be typed in, as the IdP names it.
 
+## Archiving a tool
+
+Its owner archives a tool from the tool's page, and restores it from the home page's **Archived** list. Admins do both for any tool in **Admin → Tools** (`src/app/admin/tools/`), and can export a tool's records as JSON. Changes go to the gateway (`/api/tools/<id>/archive`, `/restore`, `/export`), which checks who is asking and records it in the audit log, as `archive_tool` and `restore_tool` do from Claude. Admin → Tools also lists tools removed for good, which only `kuriko tools remove` does (apps/cli/README.md).
+
 ## MCP sign-in (Claude Code and other MCP clients)
 
 The web app is also the OAuth 2.1 authorization server for the gateway (Better Auth `mcp` + `cimd` + `jwt` plugins):
