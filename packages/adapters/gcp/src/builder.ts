@@ -150,6 +150,69 @@ export class GcpBuilder implements Builder {
     return null;
   }
 
+  /** The tools repository as Artifact Registry's API names it, from <region>-docker.pkg.dev/<project>/<repo>. */
+  get #registry() {
+    const m = /^([a-z0-9-]+)-docker\.pkg\.dev\/([^/]+)\/([^/]+)$/.exec(this.#cfg.toolsRepository);
+    if (!m) throw new Error(`Not an Artifact Registry Docker repository: ${this.#cfg.toolsRepository}`);
+    return `https://artifactregistry.googleapis.com/v1/projects/${m[2]}/locations/${m[1]}/repositories/${m[3]}`;
+  }
+
+  /** Each tool's images are one package, named after the tool (start: <repository>/<tool>:<source>). */
+  async images(toolId: string) {
+    serviceId(toolId); // validates the id
+    const out: string[] = [];
+    let pageToken: string | undefined;
+    do {
+      let page: { versions?: { name: string }[]; nextPageToken?: string };
+      try {
+        page = await this.#call("GET", `${this.#registry}/packages/${enc(toolId)}/versions?pageSize=1000${pageToken ? `&pageToken=${enc(pageToken)}` : ""}`);
+      } catch (e) {
+        if (e instanceof NotFoundError) return out; // nothing was ever built
+        throw e;
+      }
+      for (const v of page.versions ?? []) out.push(`${this.#cfg.toolsRepository}/${toolId}@${v.name.slice(v.name.lastIndexOf("/") + 1)}`);
+      pageToken = page.nextPageToken;
+    } while (pageToken);
+    return out;
+  }
+
+  /**
+   * Deletes every object under sources/<id>/ and kept/<id>/ (the trailing slash keeps it to this
+   * tool: another whose id starts the same lives under its own folder), then the tool's image package.
+   */
+  async forget(toolId: string) {
+    serviceId(toolId); // validates the id
+    const bucket = `https://storage.googleapis.com/storage/v1/b/${this.#cfg.sourcesBucket}/o`;
+    for (const prefix of [`sources/${toolId}/`, `kept/${toolId}/`]) {
+      let pageToken: string | undefined;
+      do {
+        const page = await this.#call<{ items?: { name: string }[]; nextPageToken?: string }>(
+          "GET", `${bucket}?prefix=${enc(prefix)}&fields=items(name),nextPageToken${pageToken ? `&pageToken=${enc(pageToken)}` : ""}`);
+        for (const { name } of page.items ?? []) {
+          try {
+            await this.#call("DELETE", `${bucket}/${enc(name)}`);
+          } catch (e) {
+            if (!(e instanceof NotFoundError)) throw e; // gone already (the cleanup rule, or another try)
+          }
+        }
+        pageToken = page.nextPageToken;
+      } while (pageToken);
+    }
+    let op: { name?: string; done?: boolean; error?: { message?: string } };
+    try {
+      op = await this.#call("DELETE", `${this.#registry}/packages/${enc(toolId)}`);
+    } catch (e) {
+      if (e instanceof NotFoundError) return; // no images, or gone already
+      throw e;
+    }
+    for (let i = 0; !op.done && op.name; i++) {
+      if (i > 120) throw new Error(`Deleting ${toolId}'s images is taking too long (${op.name}); run cleanup again later.`);
+      await new Promise((r) => setTimeout(r, 1000));
+      op = await this.#call("GET", `https://artifactregistry.googleapis.com/v1/${op.name}`);
+    }
+    if (op.error) throw new Error(`Couldn't delete ${toolId}'s images: ${op.error.message ?? "unknown error"}`);
+  }
+
   /** Cloud Build writes the log to the logs bucket as the build runs. */
   async log(buildId: string) {
     if (!BUILD_ID.test(buildId)) throw new NotFoundError(`Not a build: ${buildId}`);

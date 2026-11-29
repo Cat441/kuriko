@@ -9,6 +9,7 @@ import { init } from "./init.ts";
 import { policy, pullPolicy } from "./policy.ts";
 import { groups } from "./groups.ts";
 import { person } from "./person.ts";
+import { tools } from "./tools.ts";
 import { secret } from "./secret.ts";
 import { keys } from "./keys.ts";
 import { RELEASE } from "./release.ts";
@@ -122,6 +123,24 @@ const COMMANDS: Record<string, Command> = {
     run: (v, args) => {
       if (args[0] !== "remove" || !args[1]) throw new UsageError('Say "kuriko person remove <email> --to <email>".');
       return person(args[1], { dir: v.dir, to: v.to, yes: v.yes });
+    },
+  },
+  tools: {
+    usage: "tools remove [<id>...] [--dir <install>] [--yes]",
+    summary: "Remove archived tools for good",
+    details: [
+      "Archiving a tool in Kuriko (its owner or an admin can) closes it to everyone and keeps everything, so",
+      "it can be restored. This removes the archived tools you pick, with your own Google sign-in (the gateway",
+      "can't delete anything): each one's Cloud Run service and revisions, its images and sources, then its",
+      "records and deploys (in the cloud, like policy apply). Its id and address stay retired. In the audit log.",
+      "",
+      "  <id>...           The archived tools to remove (default: pick from a list of every archived tool)",
+      "  --dir <install>   Which install, by project ID (default: asks, if there's more than one)",
+      "  --yes             Remove the tools named without asking",
+    ],
+    run: (v, args) => {
+      if (args[0] !== "remove") throw new UsageError('Say "kuriko tools remove".');
+      return tools(args.slice(1), { dir: v.dir, yes: v.yes });
     },
   },
   secret: {

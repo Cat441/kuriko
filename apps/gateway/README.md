@@ -32,6 +32,7 @@ MCP is for building and using tools. Admins get the builder's tools; access, peo
 | `get_tool_source` | builders | Read back the files a tool was built from |
 | `publish_tool`, `rollback_tool` | builders | Move the tool's traffic to a preview, or back to the version live before |
 | `share_tool` | owner / admin | Share with people and teams (viewers or editors) and everyone; never past anyone's data grants |
+| `archive_tool`, `restore_tool` | owner / admin | Close a tool to everyone (records, versions and sharing kept), or open it again as it was. Removing one for good is `kuriko tools remove`, by whoever runs the install |
 | `request_access` | builders | Files a request; grants nothing |
 
 ## Connect Claude Code

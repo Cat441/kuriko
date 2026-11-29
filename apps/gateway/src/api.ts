@@ -1,8 +1,9 @@
 // Two small HTTP surfaces next to MCP:
 //
 //   /api/tools/<id>/...  what a tool's page in kuriko-web does for the person looking at it
-//                        (publish, roll back, share, follow a deploy and its build log), and the
-//                        tool's own address for opening it. kuriko-web sends a pass for that person
+//                        (publish, roll back, share, follow a deploy and its build log), the
+//                        tool's own address for opening it, archiving and restoring it (its owner or
+//                        an admin), and what Admin → Tools does (export, delete, undo a delete). kuriko-web sends a pass for that person
 //                        with each call, so the same rules as MCP apply.
 //   /hooks/<event>       Google telling the gateway an upload landed or a build finished (Pub/Sub
 //                        push, signed by Google as kuriko-events), so deploys finish on their own.
@@ -12,7 +13,7 @@ import { canSee, resolvePrincipal, type Principal } from "@kuriko/access";
 import { deploymentByBuild, deploymentBySource, getDeployment, getTool, loadPolicy, recordAudit, withDirectoryTeams, type Deployment, type PublishReview, type Sql } from "@kuriko/db";
 import type { VerifyAccessToken } from "./auth.ts";
 import { advance } from "./deploys.ts";
-import { LifecycleError, NotYoursError, WAITING, decide, manageableTool, publish, readSharingChange, rollback, setVisibility, share } from "./lifecycle.ts";
+import { LifecycleError, NotYoursError, WAITING, archive, decide, exportTool, manageableTool, publish, readSharingChange, restore, rollback, setVisibility, share } from "./lifecycle.ts";
 import { toolOrigin } from "./origins.ts";
 
 export interface ApiOptions {
@@ -29,7 +30,7 @@ export interface ApiOptions {
   log: (msg: string) => void;
 }
 
-const ROUTE = /^\/api\/tools\/([a-z][a-z0-9-]{0,39})\/(origin|publish|rollback|visibility|sharing|deploys\/(d-[0-9a-f]{10})(\/log)?|reviews\/r-[0-9a-f]{10})$/;
+const ROUTE = /^\/api\/tools\/([a-z][a-z0-9-]{0,39})\/(origin|publish|rollback|visibility|sharing|archive|restore|export|deploys\/(d-[0-9a-f]{10})(\/log)?|reviews\/r-[0-9a-f]{10})$/;
 const MAX_BODY = 16 * 1024;
 
 const json = (res: ServerResponse, status: number, body: unknown) =>
@@ -81,6 +82,16 @@ export function createApi(o: ApiOptions) {
         const note = typeof body.note === "string" ? body.note.slice(0, 2000) : undefined;
         const r = await decide(o.sql, o.cloud, p, id, action.slice("reviews/".length), body.decision, note);
         return json(res, 200, { review: r.id, status: r.status });
+      }
+      if (action === "export") {
+        if (req.method !== "GET") return json(res, 405, { error: "GET only" });
+        return json(res, 200, await exportTool(o.sql, p, id));
+      }
+      if (action === "archive" || action === "restore") {
+        // lifecycle.ts checks who: its owner or an admin.
+        if (req.method !== "POST") return json(res, 405, { error: "POST only" });
+        const t = action === "archive" ? await archive(o.sql, p, id) : await restore(o.sql, p, id);
+        return json(res, 200, { status: t.status });
       }
       const tool = await manageableTool(o.sql, p, id, `api:${action.split("/")[0]}`);
       if (deploy) {

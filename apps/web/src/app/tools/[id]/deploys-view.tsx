@@ -189,6 +189,31 @@ export function DeploysView({ initial, onChange, onPreview }: { initial: ToolVie
           </ul>
         )}
       </section>
+
+      {/* ---------------------------------------------------------------- archive */}
+      <section className="mt-10 flex flex-col gap-3 rounded-xl border px-5 py-4 sm:flex-row sm:items-center sm:justify-between">
+        <div>
+          <h2 className="text-sm font-medium">Archive {view.name}</h2>
+          <p className="mt-1 max-w-xl text-sm text-muted-foreground">
+            Nobody can open it or change its records until you restore it, from Kuriko&apos;s home page or by asking Claude. Its versions, records and sharing stay as they are.
+          </p>
+        </div>
+        <Confirm
+          label="Archive"
+          confirm={`Archive ${view.name}?`}
+          disabled={!!busy}
+          busy={busy === "archive"}
+          onConfirm={async () => {
+            setBusy("archive");
+            setError(null);
+            const r = await fetch(`/tools/${view.id}/action`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ action: "archive" }) });
+            if (r.ok) return window.location.assign("/");
+            setError(((await r.json().catch(() => ({}))) as { error?: string }).error ?? "That didn't work. Try again.");
+            setBusy(null);
+          }}
+          small
+        />
+      </section>
     </div>
   );
 }

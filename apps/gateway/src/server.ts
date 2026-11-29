@@ -14,6 +14,7 @@ import {
   getConnector,
   listConnectors,
   deploymentForRevision,
+  getRemovedTool,
   getDeployment,
   getTool,
   latestDeployment,
@@ -43,7 +44,7 @@ import { toolOrigin } from "./origins.ts";
 
 /** How much file content get_tool_source hands back in one call; the rest is asked for by path. */
 const MAX_SOURCE_CHARS = 1_000_000;
-import { LifecycleError, WAITING, manageableTool, publish, rollback, share, sharingOf } from "./lifecycle.ts";
+import { LifecycleError, WAITING, archive, manageableTool, publish, restore, rollback, share, sharingOf } from "./lifecycle.ts";
 
 export interface Deps {
   sql: Sql;
@@ -589,6 +590,15 @@ export function createServer(p: Principal, { sql, connectors, cloud, publicUrl, 
           return text({ registered: false, outOfScope: violations }, true);
         }
         const existing = await getTool(sql, id);
+        if (existing && existing.status !== "active" && canManage(p, existing)) {
+          await audit("register_tool", id, "denied", existing.status);
+          return text(`"${id}" is archived. Restore it first (restore_tool), then register it again.`, true);
+        }
+        if (!existing && (await getRemovedTool(sql, id))) {
+          await audit("register_tool", id, "denied", "removed");
+          // A removed tool's id (and address) is never handed to another tool, so history stays clear.
+          return text(`The id "${id}" belonged to a tool that was removed; choose another.`, true);
+        }
         if (existing && !canManage(p, existing)) {
           await audit("register_tool", id, "denied", "not owner");
           // Don't reveal who owns it if they can't see it.
@@ -890,6 +900,42 @@ export function createServer(p: Principal, { sql, connectors, cloud, publicUrl, 
           if (everyone === undefined && !changes?.length) return text(sharingOf(tool));
           const r = await share(sql, p, tool, { everyone, share: changes });
           return text({ ...r.sharing, ...(r.review && { waitingForReview: r.review.id, why: WAITING, manage: manageUrl(id) }) });
+        } catch (e) {
+          if (e instanceof LifecycleError) return text(e.message, true);
+          throw e;
+        }
+      },
+    );
+
+    server.registerTool(
+      "archive_tool",
+      {
+        description:
+          "Archive a tool you own (admins: any tool): nobody can open it, read or change its records, deploy, publish or share it until it's restored. " +
+          "Its versions, records, sharing and address stay as they are, so restore_tool puts it back exactly as it was, unless whoever runs Kuriko removes it for good meanwhile. Only when the person asks.",
+        inputSchema: { id: z.string() },
+      },
+      async ({ id }) => {
+        try {
+          const t = await archive(sql, p, id);
+          return text({ archived: t.id, restore: "restore_tool puts it back exactly as it was.", manage: `${webUrl}/` });
+        } catch (e) {
+          if (e instanceof LifecycleError) return text(e.message, true);
+          throw e;
+        }
+      },
+    );
+
+    server.registerTool(
+      "restore_tool",
+      {
+        description: "Restore a tool you archived (admins: any archived tool): everyone it's shared with can open it again, at the version that was live.",
+        inputSchema: { id: z.string() },
+      },
+      async ({ id }) => {
+        try {
+          const t = await restore(sql, p, id);
+          return text({ restored: t.id, ...(t.liveUrl ? { open: openUrl(id) } : { published: false }) });
         } catch (e) {
           if (e instanceof LifecycleError) return text(e.message, true);
           throw e;

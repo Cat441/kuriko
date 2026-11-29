@@ -7,6 +7,7 @@ export const ADMIN_PAGES = [
   { path: "/admin/data", title: "Data sources" },
   { path: "/admin/requests", title: "Requests" },
   { path: "/admin/reviews", title: "Reviews" },
+  { path: "/admin/tools", title: "Tools" },
   { path: "/admin/install", title: "Install" },
   { path: "/admin/usage-report", title: "Usage report" },
 ] as const;

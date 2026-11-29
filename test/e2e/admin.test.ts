@@ -8,7 +8,7 @@ import { Jar, KC, WEB, kcAdmin, ssoSignIn } from "./helpers.ts";
 const sql = postgres(process.env.DATABASE_URL ?? "postgres://kuriko:kuriko@localhost:54329/kuriko", { onnotice: () => {} });
 after(() => sql.end());
 
-const PAGES = ["/admin", "/admin/people", "/admin/access", "/admin/data", "/admin/requests", "/admin/install"];
+const PAGES = ["/admin", "/admin/people", "/admin/access", "/admin/data", "/admin/requests", "/admin/install", "/admin/tools"];
 
 async function signedIn(username: string) {
   const jar = new Jar();

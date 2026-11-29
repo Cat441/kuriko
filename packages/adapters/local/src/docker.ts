@@ -40,6 +40,10 @@ export class Store {
   writeSource(sourceId: string, body: Buffer) {
     if (this.#dir) writeFileSync(join(this.#dir, "sources", `${sourceId}.tgz`), body);
   }
+
+  deleteSource(sourceId: string) {
+    if (this.#dir) rmSync(join(this.#dir, "sources", `${sourceId}.tgz`), { force: true });
+  }
 }
 
 export const NO_DOCKER =

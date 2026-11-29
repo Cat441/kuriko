@@ -118,6 +118,7 @@ export function runAdapterContract(label: string, setup: () => Promise<ContractF
         await fn(f, toolId);
       } finally {
         await f.adapter.runtime.destroy(toolId).catch(() => {});
+        await f.adapter.builder.forget(toolId).catch(() => {});
         await f.cleanup?.();
       }
     };
@@ -265,6 +266,36 @@ export function runAdapterContract(label: string, setup: () => Promise<ContractF
       await adapter.builder.keep(up.sourceId);
       await adapter.builder.keep(up.sourceId); // twice is fine
       assert.deepEqual(await adapter.builder.source(up.sourceId), archive);
+    }));
+
+    test("forgetting a tool removes its sources, kept or not, and its images, and nobody else's", withFixture(async ({ adapter, images }, toolId) => {
+      const put = async (id: string, files: Record<string, string>) => {
+        const up = await adapter.builder.createUpload(id);
+        const archive = sourceArchive(files);
+        const res = await fetch(up.url, { method: "PUT", headers: { "content-type": "application/gzip" }, body: new Uint8Array(archive) });
+        assert.ok(res.ok, `upload failed: ${res.status}`);
+        return { sourceId: up.sourceId, archive };
+      };
+      // A neighbour whose id starts with this tool's: forgetting one mustn't reach the other.
+      const neighbour = `${toolId}-x`;
+      const built = await buildFrom(adapter.builder, toolId, sourceArchive({ Dockerfile: `FROM ${images[0]}\n` }));
+      assert.equal(built.state, "succeeded", built.log);
+      assert.ok((await adapter.builder.images(toolId)).includes(built.image!), "the registry keeps what was built");
+      const kept = await put(toolId, { Dockerfile: "FROM scratch\n", "a.html": "kept\n" });
+      await adapter.builder.keep(kept.sourceId);
+      const fresh = await put(toolId, { Dockerfile: "FROM scratch\n", "b.html": "fresh\n" });
+      const theirs = await put(neighbour, { Dockerfile: "FROM scratch\n", "c.html": "theirs\n" });
+      await adapter.builder.keep(theirs.sourceId);
+      try {
+        await adapter.builder.forget(toolId);
+        assert.equal(await adapter.builder.source(kept.sourceId), null, "a kept source is gone");
+        assert.equal(await adapter.builder.source(fresh.sourceId), null, "an upload never kept is gone");
+        assert.deepEqual(await adapter.builder.images(toolId), [], "its images are gone");
+        assert.deepEqual(await adapter.builder.source(theirs.sourceId), theirs.archive, "another tool's source stays");
+        await adapter.builder.forget(toolId); // twice is fine
+      } finally {
+        await adapter.builder.forget(neighbour).catch(() => {});
+      }
     }));
 
     test("secrets resolve by reference and unknown refs fail", withFixture(async ({ adapter, secret }) => {

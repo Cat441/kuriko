@@ -118,6 +118,11 @@ describe("kuriko-web's database role", () => {
     // Approving goes through the gateway, which checks the admin and makes the change: never directly.
     await assert.rejects(web`update publish_reviews set status = 'approved'`, denied);
     await assert.rejects(web`insert into publish_reviews (id, tool_id, kind, requested_by) values ('r-9999999999', 'deals', 'share', 'x')`, denied);
+    // Archiving goes through the gateway too; Admin → Tools only lists what was removed.
+    await assert.rejects(web`update tools set status = 'archived', archived_at = now(), archived_by = 'me'`, denied);
+    await assert.rejects(web`delete from tools`, denied);
+    await assert.rejects(web`insert into removed_tools (id, name, owner_email, records, deploys, archived_by) values ('x', 'x', 'x', 0, 0, 'x')`, denied);
+    await web`select id from removed_tools`;
     await assert.rejects(web`create table mine (x int)`, denied);
   });
 

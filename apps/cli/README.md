@@ -1,6 +1,6 @@
 # @kuriko/cli
 
-`kuriko install | upgrade | destroy`, run by the admin on their own machine with their own cloud credentials. It never holds secrets: those go straight from the admin's terminal into the cloud's secret manager.
+`kuriko install | upgrade | tools remove | destroy`, and the rest, run by the admin on their own machine with their own cloud credentials. It never holds secrets: those go straight from the admin's terminal into the cloud's secret manager.
 
 **Customers** install the released CLI: `npm i -g kuriko`. It carries its version and ships the Terraform
 module inside it (each install gets a copy, in the installs repo). Installs pull Kuriko's private images
@@ -42,6 +42,7 @@ kuriko help                   # commands; `help <command>` or `<command> --help`
 kuriko install                # from the repo root, in your own terminal (it asks questions)
 kuriko list                   # every install in the repo: status and URLs, from their state
 kuriko upgrade --dry-run      # what moving to this checkout's version would change (never backwards)
+kuriko tools remove           # pick archived tools to remove for good, with how much each was used
 kuriko destroy --dry-run      # what removing an install would delete (asks which, if several)
 ```
 
@@ -81,6 +82,50 @@ and gateway, so new code never meets an old schema. Migrations must therefore ke
 version that is still serving while they run. It refuses to move an install to an older version than it's
 on, or to one this checkout doesn't have (pull first). The install's Terraform config is rewritten from
 `kuriko.json`, so changes to its template ship with the version. Never deletes anything.
+
+## tools remove
+
+Removes archived tools for good. Nothing in Kuriko deletes a tool: its owner or an admin **archives**
+it (on the tool's page, in Admin → Tools, or with `archive_tool` from Claude), which closes it to
+everyone, owner and admins included, but keeps everything, so it can be restored exactly as it was.
+Removing one is a decision for whoever runs the install, because the gateway's own identity has no
+cloud permission that deletes anything, by design. This command uses yours.
+
+```bash
+kuriko tools remove                    # a checklist of every archived tool, least used first
+kuriko tools remove old-crm scratch    # just these (each must be archived)
+kuriko tools remove old-crm --yes      # without asking; --yes only works with ids
+```
+
+The checklist puts tools nobody ever used first, then the longest unused. Each line shows the day the
+tool was last used, how many people used it in the last 30 days, the most people who used it in any 30
+days, and how many records it keeps. "Used" means someone opened it, did something in it, or had it
+open, from the activity Kuriko keeps for each tool. An archived tool can't be opened, so the last 30
+days is usually 0; the last-used day and the peak tell you whether it's really dead. Tick the ones to
+remove (Space, then Enter). It shows each one in full and asks once.
+
+For each tool, in this order:
+
+1. **Its Cloud Run service** (`tool-<id>`) and every revision.
+2. **Its images**: the `<id>` package in the `kuriko-tools` Artifact Registry repository.
+3. **Its sources**: `sources/<id>/` and `kept/<id>/` in the `<project>-kuriko-sources` bucket.
+4. **Its rows in Kuriko's database**, in the cloud through the migrate job (as `policy apply` runs):
+   its records, deploys, versions, sharing, activity, requests and bug reports, all at once. A row in
+   `removed_tools` keeps its name, owner, who archived and removed it, and how much went with it.
+
+Steps 1–3 use your own gcloud sign-in, so your account needs to delete Cloud Run services, Artifact
+Registry packages and Storage objects in the project (Owner or Editor has all three). They show in the
+project's Cloud Audit Logs as you. If any of them fails, the tool stays archived and nothing is removed
+from the database; run it again. If someone restores a tool while this runs, its records stay but its
+cloud resources are gone; deploying it again brings it back.
+
+Afterwards the tool is listed under **Removed** in Admin → Tools, and the audit log has a
+`remove_tool` entry by you. Its id is never given to another tool, so the audit log stays clear. Its
+address waits 90 days before another tool can have it, and only once no unused address is left; the
+first time each browser opens the new tool there, Kuriko clears what the old tool stored in it.
+
+Export an archived tool's records first (Admin → Tools → Export records) if anyone may need them:
+there's no undo. `kuriko upgrade` never removes tools. Not yet on Managed installs: ask Kuriko.
 
 ## destroy
 

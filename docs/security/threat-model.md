@@ -27,7 +27,7 @@ To report a vulnerability, see [SECURITY.md](../../SECURITY.md).
 | **Gateway** | The only service that can read data source credentials or decrypt people's connections. Enforces access, masking and row rules. | The attacker reaches every connected source. This is the part to review most closely. |
 | **kuriko-web** | Signs people in and issues the tokens the gateway accepts. Sends the usage report. It reads its own database sign-in, its signing secret and the identity provider's client secret. It cannot read data source credentials. | The attacker could issue tokens as anyone, and so reach data through the gateway. It is as sensitive as the gateway. |
 | **Postgres** | Policy, sharing, tool records, sessions, encrypted tokens, the audit log. The two apps sign in as separate roles; the gateway can't read sessions or sign-in keys and can only add to the audit log; kuriko-web can't read connection tokens or change the log or policy. | Changing policy or sharing changes who gets what. |
-| **Migrate job** | Owns the database. Runs schema changes and admin commands (`kuriko policy apply`, `person remove`). | Full control of the database. |
+| **Migrate job** | Owns the database. Runs schema changes and admin commands (`kuriko policy apply`, `person remove`, `tools remove`). | Full control of the database. |
 | **A tool** | Nothing. It runs as an identity with no permissions. | See "A tool written to misuse data". |
 | **The company's identity provider** | Who people are and which groups they're in. | Kuriko believes it. |
 | **Whoever operates the cloud project** | Everything: they can change IAM, read secrets and read the database. | Kuriko cannot protect an install from its own cloud administrators. |
@@ -111,6 +111,7 @@ Revoking an access key stops new installs and upgrades. By design a running inst
 | Tool records keep the saver's masking | See "Records a tool saves" |
 | Changes in group membership lag | Roles and data grants update at the person's next sign-in (admin pages recheck each time) |
 | Per-person connections outlive departures | The encrypted token stays until `kuriko person remove` |
+| Archived tools keep their data | Archiving closes a tool to everyone but keeps its records, images and sources until whoever runs the install removes it with `kuriko tools remove`. The gateway can't delete anything in the cloud, so nothing is removed automatically. |
 | Outbound addresses are checked by name | API and OAuth addresses in `policy.yaml` aren't checked against what they resolve to. Only admins set them. |
 | No PKCE in the per-person connect flow; no signing-key rotation for kuriko-web's tokens | Hardening still to do |
 | Cloud SQL has a public address | No networks are authorized; connections go through the IAM-checked connector and must be encrypted |

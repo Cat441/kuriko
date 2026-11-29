@@ -12,6 +12,7 @@
   },
   "devDependencies": {
     "@kuriko/access": "*",
+    "@kuriko/adapter-gcp": "*",
     "esbuild": "0.28.2",
     "yaml": "2.8.3"
   },
