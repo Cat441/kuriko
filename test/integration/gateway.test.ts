@@ -1842,6 +1842,26 @@ describe("gateway", () => {
     assert.equal((await tariq("/tools/notes/restore", {})).status, 404);
   });
 
+  test("archived tools are offered least used first, with when they were last used and their busiest 30 days", async () => {
+    const dan = await as("dan");
+    const danApi = await api("dan");
+    for (const id of ["busy-once", "never-used"]) {
+      assert.equal((await dan.call("register_tool", { id, name: id, description: "x", needs: [] })).body.registered, true);
+      assert.deepEqual((await danApi(`/tools/${id}/archive`, {})).body, { status: "archived" });
+    }
+    const ago = (days: number) => new Date(Date.now() - days * 86_400_000).toISOString().slice(0, 10);
+    // Three people within 30 days of each other long ago, one before that, one lately, and a day
+    // someone was only refused (not use).
+    for (const [email, days, opens, denied] of [["a@k", 100, 1, 0], ["b@k", 90, 2, 0], ["c@k", 80, 1, 0], ["d@k", 200, 1, 0], ["e@k", 10, 1, 0], ["f@k", 5, 0, 3]] as const)
+      await sql`insert into tool_activity (tool_id, email, day, opens, denied, first_at, last_at) values ('busy-once', ${email}, ${ago(days)}, ${opens}, ${denied}, now(), now())`;
+    const offered = (await archivedToolsToRemove(sql)).filter((t) => ["busy-once", "never-used"].includes(t.id));
+    assert.deepEqual(
+      offered.map((t) => [t.id, t.lastUsed, t.people30, t.peakPeople30, t.peakEnded]),
+      [["never-used", null, 0, 0, null], ["busy-once", ago(10), 1, 3, ago(80)]],
+    );
+    for (const id of ["busy-once", "never-used"]) assert.deepEqual((await danApi(`/tools/${id}/restore`, {})).body, { status: "active" });
+  });
+
   test("a removed tool's address goes to a new tool only when no unused one is left and the cooldown is over, with browsers' storage cleared first", async () => {
     const old = "t-0000c0de";
     await sql`insert into removed_tools (id, name, owner_email, origin_tag, origin, records, deploys, archived_by, archived_at, removed_by, removed_at)

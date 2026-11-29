@@ -18,8 +18,8 @@ const install = () =>
   });
 const ran = (r: Run) => `exit ${r.code}\n${r.stdout}\n${r.stderr}\ncalls:\n${r.calls.map(show).join("\n")}`;
 const archived = [
-  { id: "notes", name: "Notes", ownerEmail: "dan@acme.com", archivedBy: "tariq@acme.com", archivedAt: "2026-11-28T10:00:00Z", records: 3, deploys: 2 },
-  { id: "old-crm", name: "Old CRM", ownerEmail: "maya@acme.com", archivedBy: "maya@acme.com", archivedAt: "2026-10-01T10:00:00Z", records: 40, deploys: 9 },
+  { id: "notes", name: "Notes", ownerEmail: "dan@acme.com", archivedBy: "tariq@acme.com", archivedAt: "2026-11-28T10:00:00Z", records: 3, deploys: 2, lastUsed: "2026-08-14", people30: 0, peakPeople30: 12, peakEnded: "2026-03-02" },
+  { id: "old-crm", name: "Old CRM", ownerEmail: "maya@acme.com", archivedBy: "maya@acme.com", archivedAt: "2026-10-01T10:00:00Z", records: 40, deploys: 9, lastUsed: null, people30: 0, peakPeople30: 0, peakEnded: null },
 ];
 
 /** The migrate job running one admin task and logging its result. */
@@ -52,7 +52,7 @@ test("removes the archived tools named, from the cloud with the operator's sign-
   const r = await kuriko(["tools", "remove", "notes", "--dir", a.project, "--yes"], { cwd: root, rules });
   assert.equal(r.code, 0, ran(r));
   assert.deepEqual(r.unanswered, [], ran(r));
-  assert.match(r.stdout, /Notes.*\(notes, dan@acme\.com\): 3 records, 2 deploys; archived by tariq@acme\.com/);
+  assert.match(r.stdout, /Notes.*\(notes, dan@acme\.com\): 3 records, 2 deploys; last used 14 Aug 2026; 0 people in the last 30 days, at most 12 people \(in the 30 days to 2 Mar 2026\); archived by tariq@acme\.com on 28 Nov 2026/);
   assert.doesNotMatch(r.stdout, /Old CRM/, "only the one named");
   assert.match(r.stdout, /Removed 1 tool \(recorded in the audit log as ops@acme\.com\): notes/);
   const calls = r.calls.map(show);

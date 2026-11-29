@@ -721,7 +721,7 @@ export async function listRemovedTools(sql: Sql): Promise<RemovedTool[]> {
   return [...(await sql<RemovedTool[]>`select ${removedSelect(sql)} from removed_tools order by removed_at desc`)];
 }
 
-/** An archived tool whoever runs Kuriko could remove, with what would go with it. */
+/** An archived tool whoever runs Kuriko could remove, with what would go with it and how much it was used. */
 export interface ToolToRemove {
   id: string;
   name: string;
@@ -730,15 +730,39 @@ export interface ToolToRemove {
   archivedAt: Date;
   records: number;
   deploys: number;
+  /** The last day anyone opened or used it (YYYY-MM-DD), or null if nobody ever has. */
+  lastUsed: string | null;
+  /** People who used it in the last 30 days. */
+  people30: number;
+  /** Most people who used it in any 30 days, and the last day of those 30 (null if nobody ever has). */
+  peakPeople30: number;
+  peakEnded: string | null;
 }
 
-/** Archived tools, the ones `kuriko tools remove` offers, longest archived first. */
+/**
+ * Archived tools, the ones `kuriko tools remove` offers: the least used first (never used, then
+ * longest unused). "Used" is any day someone opened it, did something in it, or had it open
+ * (tool_activity, which is kept for as long as the tool is). The busiest 30 days always end on a day
+ * it was used, so only those windows are counted.
+ */
 export async function archivedToolsToRemove(sql: Sql): Promise<ToolToRemove[]> {
   return [...(await sql<ToolToRemove[]>`
+    with used as (select tool_id, email, day from tool_activity where opens + actions + minutes > 0)
     select t.id, t.name, t.owner_email as "ownerEmail", t.archived_by as "archivedBy", t.archived_at as "archivedAt",
       (select count(*) from tool_records r where r.tool_id = t.id)::int as records,
-      (select count(*) from deployments d where d.tool_id = t.id)::int as deploys
-    from tools t where t.status = 'archived' order by t.archived_at, t.id`)];
+      (select count(*) from deployments d where d.tool_id = t.id)::int as deploys,
+      (select to_char(max(u.day), 'YYYY-MM-DD') from used u where u.tool_id = t.id) as "lastUsed",
+      (select count(distinct u.email) from used u where u.tool_id = t.id and u.day > (now() at time zone 'utc')::date - 30)::int as "people30",
+      coalesce(peak.n, 0)::int as "peakPeople30", to_char(peak.day, 'YYYY-MM-DD') as "peakEnded"
+    from tools t
+    left join lateral (
+      select e.day, count(distinct u.email) as n
+      from (select distinct day from used where tool_id = t.id) e
+      join used u on u.tool_id = t.id and u.day between e.day - 29 and e.day
+      group by e.day order by n desc, e.day desc limit 1
+    ) peak on true
+    where t.status = 'archived'
+    order by (select max(u.day) from used u where u.tool_id = t.id) asc nulls first, t.archived_at, t.id`)];
 }
 
 /**

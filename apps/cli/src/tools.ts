@@ -16,7 +16,7 @@ import { chooseInstall } from "./status.ts";
 import { inState, loadAnswers } from "./steps.ts";
 import { bold, confirm, dim, done, say, selectMany, spinning, step, warn } from "./ui.ts";
 
-/** A deleted tool waiting to be removed (packages/db archivedToolsToRemove). */
+/** An archived tool that could be removed (packages/db archivedToolsToRemove), least used first. */
 export interface ToolToRemove {
   id: string;
   name: string;
@@ -25,13 +25,34 @@ export interface ToolToRemove {
   archivedAt: string;
   records: number;
   deploys: number;
+  lastUsed: string | null;
+  people30: number;
+  peakPeople30: number;
+  peakEnded: string | null;
 }
 
-const n = (k: number, one: string) => `${k} ${one}${k === 1 ? "" : "s"}`;
+const n = (k: number, one: string, many = `${one}s`) => `${k} ${k === 1 ? one : many}`;
+const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+/** 2026-09-12 → "12 Sep 2026". */
+const day = (d: string) => `${Number(d.slice(8, 10))} ${MONTHS[Number(d.slice(5, 7)) - 1]} ${d.slice(0, 4)}`;
+
+/** How used it was: whether anyone still is, and its busiest 30 days. */
+export const usage = (t: ToolToRemove) =>
+  t.lastUsed === null
+    ? "never used"
+    : `last used ${day(t.lastUsed)}; ${n(t.people30, "person", "people")} in the last 30 days, at most ${n(t.peakPeople30, "person", "people")} (in the 30 days to ${day(t.peakEnded!)})`;
 
 /** What removing a tool does, in one line. */
 export const describeTool = (t: ToolToRemove) =>
-  `${bold(t.name)} ${dim(`(${t.id}, ${t.ownerEmail})`)}: ${n(t.records, "record")}, ${n(t.deploys, "deploy")}; archived by ${t.archivedBy} on ${t.archivedAt.slice(0, 10)}`;
+  `${bold(t.name)} ${dim(`(${t.id}, ${t.ownerEmail})`)}: ${n(t.records, "record")}, ${n(t.deploys, "deploy")}; ${usage(t)}; archived by ${t.archivedBy} on ${day(t.archivedAt.slice(0, 10))}`;
+
+/** Its checklist line, short, and cut to the terminal's width so the list redraws in place. */
+const hint = (t: ToolToRemove) => {
+  const used = t.lastUsed === null ? "never used" : `last used ${day(t.lastUsed)} · ${t.people30} in the last 30 days · peak ${t.peakPeople30}`;
+  const text = `${t.name} · ${used} · ${n(t.records, "record")}`;
+  const room = Math.max((process.stdout.columns || 100) - t.id.length - 9, 20);
+  return text.length > room ? `${text.slice(0, room - 1)}…` : text;
+};
 
 /** Names Terraform gives the install's sources bucket and tools repository (infra/terraform/gcp). */
 export const cleanupConfig = (a: Pick<Answers, "project" | "region">) => ({
@@ -78,7 +99,7 @@ export async function removeTools(a: Answers, ids: string[], opts: { yes?: boole
   if (unknown.length) throw new Error(`Not archived, so not removed: ${unknown.join(", ")}. Only an archived tool can be removed: archive it in Kuriko first.`);
   const picked = ids.length
     ? archived.filter((t) => ids.includes(t.id))
-    : await selectMany("Which archived tools should be removed for good?", archived.map((t) => ({ label: t.id, value: t, hint: describeTool(t) })), () => false);
+    : await selectMany(`${n(archived.length, "archived tool")}, least used first. Which should be removed for good?`, archived.map((t) => ({ label: t.id, value: t, hint: hint(t) })), () => false);
   if (!picked.length) {
     say("Nothing picked, so nothing changed.");
     return 0;
