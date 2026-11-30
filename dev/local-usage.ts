@@ -30,8 +30,13 @@ export type FailedAt = "dependencies" | "docker" | "ports" | "setup" | "start";
 export interface SessionCounts {
   /** Someone signed in to kuriko-web. */
   signedIn: boolean;
-  /** An MCP client (Claude Code, say) signed in to the gateway. */
-  claudeConnected: boolean;
+  /** An MCP client (Claude Code, Codex, Cursor, …) signed in to the gateway. */
+  mcpConnected: boolean;
+  /**
+   * Which ones, by the short name Kuriko knows them by (packages/access's KNOWN_CLIENTS: claude-code,
+   * claude, codex, cursor, …), or "other". Sorted, each once. Never the client's own ID or URL.
+   */
+  mcpClients: string[];
   /** Deploys started (a new tool or a change), failed ones included. */
   deploys: number;
   /** Deploys that finished. */
@@ -80,22 +85,33 @@ export function settingFrom(env: NodeJS.ProcessEnv): Setting {
   return "on";
 }
 
-const NO_COUNTS: SessionCounts = { signedIn: false, claudeConnected: false, deploys: 0, deploysReady: 0, minutesToFirstDeploy: null, published: 0, toolsOpened: 0 };
+const NO_COUNTS: SessionCounts = { signedIn: false, mcpConnected: false, mcpClients: [], deploys: 0, deploysReady: 0, minutesToFirstDeploy: null, published: 0, toolsOpened: 0 };
 
-/** The session's counts, from Kuriko's own tables. Numbers and yes/no only: nothing about who or what. */
+/**
+ * The known client a client ID (its metadata document URL) belongs to, or "other": a client Kuriko
+ * doesn't know by name is never named, since its URL could say whose it is.
+ */
+export async function mcpClientName(clientId: string): Promise<string> {
+  // Imported here, not at the top: `npm run try` loads this file before checking dependencies are installed.
+  const { KNOWN_CLIENTS, allowedClient } = await import("@kuriko/access");
+  return allowedClient(clientId, KNOWN_CLIENTS.map((c) => c.id)) ?? "other";
+}
+
+/** The session's counts, from Kuriko's own tables. Numbers, yes/no and known client names only. */
 export async function sessionCounts(sql: Sql, since: Date): Promise<SessionCounts> {
   const at = since.toISOString();
-  const [r] = await sql<(Omit<SessionCounts, "minutesToFirstDeploy"> & { firstDeployAt: Date | null })[]>`
+  const [r] = await sql<(Omit<SessionCounts, "minutesToFirstDeploy" | "mcpConnected" | "mcpClients"> & { firstDeployAt: Date | null; clientIds: string[] })[]>`
     select
       exists(select 1 from session where "createdAt" >= ${at}::timestamptz) as "signedIn",
-      exists(select 1 from "oauthAccessToken" where "createdAt" >= ${at}::timestamptz) as "claudeConnected",
+      array(select distinct "clientId" from "oauthAccessToken" where "createdAt" >= ${at}::timestamptz) as "clientIds",
       (select count(*)::int from deployments where created_at >= ${at}::timestamptz) as deploys,
       (select count(*)::int from deployments where created_at >= ${at}::timestamptz and state = 'ready') as "deploysReady",
       (select min(created_at) from deployments where created_at >= ${at}::timestamptz) as "firstDeployAt",
       (select count(*)::int from publications where kind = 'publish' and at >= ${at}::timestamptz) as published,
       (select count(distinct tool_id)::int from tool_activity where opens > 0 and last_at >= ${at}::timestamptz) as "toolsOpened"`;
-  const { firstDeployAt, ...rest } = r!;
-  return { ...rest, minutesToFirstDeploy: firstDeployAt ? Math.floor((firstDeployAt.getTime() - since.getTime()) / 60_000) : null };
+  const { firstDeployAt, clientIds, ...rest } = r!;
+  const mcpClients = [...new Set(await Promise.all(clientIds.map(mcpClientName)))].sort();
+  return { ...rest, mcpConnected: mcpClients.length > 0, mcpClients, minutesToFirstDeploy: firstDeployAt ? Math.floor((firstDeployAt.getTime() - since.getTime()) / 60_000) : null };
 }
 
 interface StoredSession {
@@ -135,8 +151,8 @@ function writeState(file: string, s: StateFile) {
  */
 export function reportBody(r: LocalReport): string {
   const { format, installId, sessionId, version, os, node, day, stage, failedAt, minutes, stopped } = r;
-  const { signedIn, claudeConnected, deploys, deploysReady, minutesToFirstDeploy, published, toolsOpened } = r;
-  return JSON.stringify({ format, installId, sessionId, version, os, node, day, stage, failedAt, minutes, stopped, signedIn, claudeConnected, deploys, deploysReady, minutesToFirstDeploy, published, toolsOpened });
+  const { signedIn, mcpConnected, mcpClients, deploys, deploysReady, minutesToFirstDeploy, published, toolsOpened } = r;
+  return JSON.stringify({ format, installId, sessionId, version, os, node, day, stage, failedAt, minutes, stopped, signedIn, mcpConnected, mcpClients, deploys, deploysReady, minutesToFirstDeploy, published, toolsOpened });
 }
 
 /** Whether `next` holds anything `sent` doesn't, besides the minutes ticking on. */
@@ -259,7 +275,7 @@ export function startLocalUsage(o: Options): LocalUsage {
   log(
     firstRun
       ? "\nWhile it runs, `npm run try` sends Kuriko an anonymous report of how far this session got: whether\n" +
-          "someone signed in and connected Claude, how many tools were deployed, published and opened, and\n" +
+          "someone signed in and connected an AI app (and which), how many tools were deployed, published and opened, and\n" +
           "for how long. No names, tool contents or data. Field by field: docs/telemetry.md. To turn it off,\n" +
           "run it as `KURIKO_TELEMETRY=off npm run try` (DO_NOT_TRACK=1 works too)."
       : "\n`npm run try` sends Kuriko an anonymous report of how far this session got (docs/telemetry.md). KURIKO_TELEMETRY=off turns it off.",

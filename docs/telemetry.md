@@ -17,7 +17,7 @@ An install running Kuriko's released images sends Kuriko, the company, one small
 | `publishedTools` | How many tools have a published version now. |
 | `openers30d` | How many people opened a published tool in the last 30 days (UTC days, today included). |
 
-There are no names, email addresses, tool names, tool contents, data source names or company data. Nothing else is in the request body, and Kuriko's service refuses a report holding any other field.
+Apart from the known MCP clients' short names, there are no names, email addresses, tool names, tool contents, data source names or company data. Nothing else is in the request body, and Kuriko's service refuses a report holding any other field.
 
 ## Who it comes from
 
@@ -70,7 +70,7 @@ then `kuriko policy apply`. It takes effect at kuriko-web's next check: from the
 `npm run try` sends Kuriko an anonymous report of how far that session of trying Kuriko got, so Kuriko can see whether trying it works and where people stop. It says so when it starts.
 
 ```json
-{"format":1,"installId":"8f0e…","sessionId":"2b41…","version":"0.16.0","os":"darwin","node":24,"day":"2026-11-30","stage":"running","failedAt":null,"minutes":23,"stopped":true,"signedIn":true,"claudeConnected":true,"deploys":2,"deploysReady":1,"minutesToFirstDeploy":14,"published":1,"toolsOpened":1}
+{"format":1,"installId":"8f0e…","sessionId":"2b41…","version":"0.16.0","os":"darwin","node":24,"day":"2026-11-30","stage":"running","failedAt":null,"minutes":23,"stopped":true,"signedIn":true,"mcpConnected":true,"mcpClients":["claude-code"],"deploys":2,"deploysReady":1,"minutesToFirstDeploy":14,"published":1,"toolsOpened":1}
 ```
 
 | Field | What it is |
@@ -86,13 +86,14 @@ then `kuriko policy apply`. It takes effect at kuriko-web's next check: from the
 | `minutes` | How long the session has run, in whole minutes. |
 | `stopped` | Whether it was stopped (Ctrl-C, or the terminal closing). `false` can mean it's still running or was cut off. |
 | `signedIn` | Whether someone signed in to kuriko-web. |
-| `claudeConnected` | Whether an MCP client (Claude Code, say) signed in to the gateway. |
+| `mcpConnected` | Whether an MCP client (Claude Code, Codex, Cursor, …) signed in to the gateway. |
+| `mcpClients` | Which ones, by the short names `policy.yaml` uses for the clients Kuriko knows (`claude-code`, `claude`, `codex`, `chatgpt`, `vscode`, `cursor`, `lovable`), or `other`. A client Kuriko doesn't know by name is never named: its address could say whose it is. |
 | `deploys`, `deploysReady` | Deploys started, and those that finished. |
 | `minutesToFirstDeploy` | Minutes from the start to the first deploy, or `null`. |
 | `published` | Times a tool was published. |
 | `toolsOpened` | Published tools someone opened. |
 
-Everything is counted from the session's start, from Kuriko's own tables in the local database. There are no names, email addresses, tool names, tool contents, data source names, identity provider settings or data. Nothing else is in the request body, and Kuriko's service refuses a report holding any other field.
+Everything is counted from the session's start, from Kuriko's own tables in the local database. Apart from the known MCP clients' short names, there are no names, email addresses, tool names, tool contents, data source names, identity provider settings or data. Nothing else is in the request body, and Kuriko's service refuses a report holding any other field.
 
 **When it's sent.** A session is one report that's sent again as it changes: once Kuriko is up, when a field above changes (checked every 15 seconds), every 10 minutes while it runs, and when it stops or a step fails. Kuriko keeps only the newest copy of each session. Each copy is saved to `~/.kuriko/local-usage.json` before it's sent, and the next `npm run try` sends any session that didn't get through. A send waits 3 seconds at most (2 when stopping), and nothing depends on it.
 

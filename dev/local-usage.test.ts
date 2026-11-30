@@ -8,7 +8,7 @@ import { join } from "node:path";
 import type { Sql } from "@kuriko/db";
 import { milestoneChanged, reportBody, settingFrom, startLocalUsage, type LocalReport, type SessionCounts } from "./local-usage.ts";
 
-const FIELDS = ["format", "installId", "sessionId", "version", "os", "node", "day", "stage", "failedAt", "minutes", "stopped", "signedIn", "claudeConnected", "deploys", "deploysReady", "minutesToFirstDeploy", "published", "toolsOpened"];
+const FIELDS = ["format", "installId", "sessionId", "version", "os", "node", "day", "stage", "failedAt", "minutes", "stopped", "signedIn", "mcpConnected", "mcpClients", "deploys", "deploysReady", "minutesToFirstDeploy", "published", "toolsOpened"];
 
 function harness(o: { env?: NodeJS.ProcessEnv; file?: string; status?: number; down?: boolean } = {}) {
   const file = o.file ?? join(mkdtempSync(join(tmpdir(), "kuriko-usage-")), "local-usage.json");
@@ -25,8 +25,8 @@ function harness(o: { env?: NodeJS.ProcessEnv; file?: string; status?: number; d
 }
 
 /** A stand-in database that answers sessionCounts' one query with `counts`. */
-function fakeSql(counts: Partial<SessionCounts> & { firstDeployAt?: Date | null }) {
-  const row = { signedIn: false, claudeConnected: false, deploys: 0, deploysReady: 0, firstDeployAt: null, published: 0, toolsOpened: 0, ...counts };
+function fakeSql(counts: Partial<Omit<SessionCounts, "mcpConnected" | "mcpClients">> & { firstDeployAt?: Date | null; clientIds?: string[] }) {
+  const row = { signedIn: false, clientIds: [] as string[], deploys: 0, deploysReady: 0, firstDeployAt: null, published: 0, toolsOpened: 0, ...counts };
   return (async () => [row]) as unknown as Sql;
 }
 
@@ -136,17 +136,18 @@ test("saved before it's sent: the next run sends what this one couldn't", async 
   const cut = harness({ down: true });
   cut.usage.running();
   cut.advance(12);
-  await cut.usage.check(fakeSql({ signedIn: true, claudeConnected: true }));
+  await cut.usage.check(fakeSql({ signedIn: true, clientIds: ["https://claude.ai/oauth/claude-code-client-metadata"] }));
   assert.deepEqual(cut.sent, []);
   const s = saved(cut.file);
   assert.equal(s.sessions[0]!.sent, null);
-  assert.equal(s.sessions[0]!.report.claudeConnected, true);
+  assert.equal(s.sessions[0]!.report.mcpConnected, true);
 
   const next = harness({ file: cut.file });
   await next.usage.catchUp();
   assert.equal(next.sent.length, 1);
   assert.equal(next.sent[0]!.sessionId, s.sessions[0]!.report.sessionId);
-  assert.equal(next.sent[0]!.claudeConnected, true);
+  assert.equal(next.sent[0]!.mcpConnected, true);
+  assert.deepEqual(next.sent[0]!.mcpClients, ["claude-code"]);
   assert.equal(next.sent[0]!.installId, s.installId, "one install ID for the machine");
   assert.notEqual(saved(cut.file).sessions[0]!.sent, null);
 });
@@ -187,4 +188,14 @@ test("keeps at most the newest 20 unsent sessions from earlier runs", async () =
   const s = saved(first.file);
   assert.equal(s.sessions.length, 21, "20 earlier, and this run's");
   assert.equal(s.sessions.at(-1)!.report.sessionId, JSON.parse(readFileSync(last.file, "utf8")).sessions.at(-1).report.sessionId);
+});
+
+test("names MCP clients Kuriko knows, and only those", async () => {
+  const h = harness();
+  h.usage.running();
+  await h.usage.check(fakeSql({ clientIds: ["https://cursor.com/oauth/mcp-client.json", "https://chatgpt.com/oauth/codex/abc123/client.json", "https://tools.acme-internal.com/mcp-client.json", "https://claude.ai/oauth/claude-code-client-metadata", "https://example.org/other.json"] }));
+  const last = h.sent.at(-1)!;
+  assert.equal(last.mcpConnected, true);
+  assert.deepEqual(last.mcpClients, ["claude-code", "codex", "cursor", "other"]);
+  assert.doesNotMatch(JSON.stringify(last), /acme/);
 });
