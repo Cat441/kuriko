@@ -195,14 +195,14 @@ export function unsafeUrl(s: string): string | null {
 }
 
 /** Keys a dotted path may never name: they reach an object's prototype, not its data. */
-const NOT_DATA = new Set(["__proto__", "prototype", "constructor"]);
+const notData = (k: string) => k === "__proto__" || k === "prototype" || k === "constructor";
 
 /** A value at a dotted path (data.items, errors.0.message), or undefined. Only an object's own data. */
 export function pick(v: unknown, path: string | undefined): unknown {
   if (!path) return v;
   let at: unknown = v;
   for (const k of path.split(".")) {
-    if (at === null || typeof at !== "object" || NOT_DATA.has(k) || !Object.hasOwn(at, k)) return undefined;
+    if (at === null || typeof at !== "object" || notData(k) || !Object.hasOwn(at, k)) return undefined;
     at = (at as Record<string, unknown>)[k];
   }
   return at;
@@ -214,14 +214,16 @@ export function pick(v: unknown, path: string | undefined): unknown {
  */
 export function place(v: unknown, path: string, value: unknown): Record<string, unknown> {
   const keys = path.split(".");
-  if (keys.some((k) => NOT_DATA.has(k))) throw new Error(`"${path}" isn't a path to data`);
   const out = structuredClone(v && typeof v === "object" && !Array.isArray(v) ? v : {}) as Record<string, unknown>;
   let at = out;
-  for (const k of keys.slice(0, -1)) {
-    if (!Object.hasOwn(at, k) || !at[k] || typeof at[k] !== "object") at[k] = {};
-    at = at[k] as Record<string, unknown>;
+  for (const [i, k] of keys.entries()) {
+    if (k === "__proto__" || k === "prototype" || k === "constructor") throw new Error(`"${path}" isn't a path to data`);
+    if (i === keys.length - 1) at[k] = value;
+    else {
+      if (!Object.hasOwn(at, k) || !at[k] || typeof at[k] !== "object") at[k] = {};
+      at = at[k] as Record<string, unknown>;
+    }
   }
-  at[keys.at(-1)!] = value;
   return out;
 }
 
