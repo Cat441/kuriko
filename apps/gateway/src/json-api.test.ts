@@ -176,3 +176,34 @@ test("fields: an add places each value with $row.<field>, and the new row comes 
   assert.deepEqual(JSON.parse(String(calls[0]!.init.body)), { properties: { email: "ana@acme.com", firstname: "Ana" } });
   assert.deepEqual(row, { id: "9", email: "ana@acme.com", name: "Ana" });
 });
+
+test("update, remove and item: each to its own path under base_url, a 204 is fine, rows come back by their fields", async () => {
+  const r = {
+    path: "/contacts", fields: { id: "id", email: "properties.email", owner: "properties.owner" },
+    item: { path: "/contacts/42" },
+    update: { path: "/contacts/42", body: { properties: { email: "$row.email" } } },
+    remove: { path: "/contacts/42" },
+  };
+  const { calls, f } = fake((_u, init) =>
+    init.method === "DELETE" ? new Response(null, { status: 204 })
+    : init.method === "PATCH" ? Response.json({ id: "42", properties: { email: "new@acme.com", owner: "ana@acme.com" } })
+    : Response.json({ id: "42", properties: { email: "old@acme.com", owner: "ana@acme.com", secret: "x" } }),
+  );
+  const api = createJsonApi("HubSpot", cfg({ contacts: r }), { secret: "s" }, f);
+  assert.deepEqual(await api.item("contacts", r), { id: "42", email: "old@acme.com", owner: "ana@acme.com" });
+  assert.deepEqual(await api.update("contacts", r, { email: "new@acme.com" }), { id: "42", email: "new@acme.com", owner: "ana@acme.com" });
+  await api.remove("contacts", r);
+  assert.deepEqual(calls.map((c) => `${c.init.method} ${c.url}`), [
+    "GET https://api.acme.com/v1/contacts/42",
+    "PATCH https://api.acme.com/v1/contacts/42",
+    "DELETE https://api.acme.com/v1/contacts/42",
+  ]);
+  assert.deepEqual(JSON.parse(String(calls[1]!.init.body)), { properties: { email: "new@acme.com" } });
+  assert.equal(calls[2]!.init.body, undefined);
+  assert.ok(calls.every((c) => c.init.redirect === "manual" && (c.init.headers as Record<string, string>).authorization === "Bearer s"));
+  // An update the API answers with nothing hands back null; the caller says what changed.
+  const empty = fake(() => new Response(null, { status: 204 }));
+  assert.equal(await createJsonApi("HubSpot", cfg({ contacts: r }), { secret: "s" }, empty.f).update("contacts", r, { email: "x@acme.com" }), null);
+  // A read still needs JSON.
+  await assert.rejects(createJsonApi("HubSpot", cfg({ contacts: r }), { secret: "s" }, empty.f).item("contacts", r), /didn't answer \/v1\/contacts\/42 with JSON/);
+});

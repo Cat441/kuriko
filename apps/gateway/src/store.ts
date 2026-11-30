@@ -6,6 +6,7 @@
 //   people                        who can open it, with names from SSO
 //   data/<connector>/<resource>   company data, as the person: list (GET) or add a row (POST),
 //                                 only if their groups allow it AND the tool declared it
+//   data/<connector>/<resource>/<id>   change (PATCH) or remove (DELETE) one row, the same way
 //   store/<collection>            list (GET) or add (POST) records
 //   store/<collection>/<id>       get, update (PATCH, merges) or remove (DELETE) one record
 //
@@ -17,8 +18,8 @@
 import { randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
 import type { IncomingMessage, ServerResponse } from "node:http";
-import { applyMasking, authorize, canEdit, canSee, resolvePrincipal, rowFilter, writeViolation, type Access, type Principal } from "@kuriko/access";
-import { addRecord, allWithDirectoryTeams, countRecords, deleteRecord, getConnector, getRecord, listRecordPage, loadPolicy, people, recordAudit, updateRecord, type Sql, type Tool, type ToolRecord } from "@kuriko/db";
+import { apiConfig, applyMasking, authorize, canEdit, canSee, changeRule, changeViolation, resolvePrincipal, rowFilter, writeViolation, type Access, type Principal } from "@kuriko/access";
+import { addRecord, allWithDirectoryTeams, countRecords, deleteRecord, getConnector, getRecord, listRecordPage, loadPolicy, people, recordAudit, updateRecord, type Connector, type Sql, type Tool, type ToolRecord } from "@kuriko/db";
 import { COLLECTION, FIELD, MAX_RECORD_BYTES, MAX_RECORDS_PER_TOOL, RESERVED, readCursor, recordProblems, writeCursor } from "./collections.ts";
 import { ApiError, BigQueryError, ConnectorError, MAX_ROWS, NotConnectedError, SnowflakeError, type ConnectorReader } from "./connectors.ts";
 import { isKitPath, serveKit } from "./ui-kit.ts";
@@ -108,8 +109,8 @@ export async function handleStore(
   try {
     // The SDK checks in while the page is visible, so analytics know someone's still here.
     if (ctx.path === "here") return void res.writeHead(204, { "cache-control": "no-store" }).end();
-    const data = /^data\/([a-z0-9][a-z0-9-]*)\/([^/]+)$/.exec(ctx.path);
-    if (data) return await handleData(req, res, { ...ctx, connector: data[1]!, resource: decodeURIComponent(data[2]!) });
+    const data = /^data\/([a-z0-9][a-z0-9-]*)\/([^/]+)(?:\/([^/]+))?$/.exec(ctx.path);
+    if (data) return await handleData(req, res, { ...ctx, connector: data[1]!, resource: decodeURIComponent(data[2]!), id: data[3] === undefined ? null : decodeURIComponent(data[3]) });
     if (ctx.path === "sdk.js") {
       return void res.writeHead(200, { "content-type": "text/javascript; charset=utf-8", "cache-control": "no-cache" }).end(SDK.replace("__KURIKO_WEB__", JSON.stringify(ctx.webUrl)).replace("__KURIKO_GATEWAY__", JSON.stringify(new URL(ctx.gatewayUrl).origin)));
     }
@@ -211,17 +212,20 @@ export async function handleStore(
 async function handleData(
   req: IncomingMessage,
   res: ServerResponse,
-  ctx: { sql: Sql; p: Principal; tool: Tool; url: URL; connectors: ConnectorReader; connector: string; resource: string; webUrl: string; onAction?: () => void },
+  ctx: { sql: Sql; p: Principal; tool: Tool; url: URL; connectors: ConnectorReader; connector: string; resource: string; id: string | null; webUrl: string; onAction?: () => void },
 ) {
   const { sql, p, tool } = ctx;
-  const access: Access | null = req.method === "GET" ? "read" : req.method === "POST" ? "write" : null;
-  if (!access) throw new StoreError(405, "Use GET to list or POST to add a row.");
+  // A row's own address changes (PATCH) or removes (DELETE) it; the resource's lists (GET) or adds (POST).
+  const op = ctx.id === null ? ({ GET: "list", POST: "add" } as const)[req.method as "GET" | "POST"] : ({ PATCH: "update", DELETE: "remove" } as const)[req.method as "PATCH" | "DELETE"];
+  if (!op) throw new StoreError(405, ctx.id === null ? "Use GET to list or POST to add a row." : "Use PATCH to change this row or DELETE to remove it.");
+  const access: Access = op === "list" ? "read" : "write";
   // The tool's values for the resource's {placeholders}, as param.<name>. The audit log says which.
   const params = Object.fromEntries([...ctx.url.searchParams].filter(([k]) => k.startsWith("param.")).map(([k, v]) => [k.slice("param.".length), v]));
   const target = `${ctx.connector}/${ctx.resource}`;
   const on = Object.entries(params).map(([k, v]) => `${k}=${v.slice(0, 200)}`).join(", ");
+  const which = ctx.id === null ? "" : `${op} ${ctx.id.slice(0, 200)}`;
   const audit = (result: "allowed" | "masked" | "denied", why?: string) =>
-    recordAudit(sql, { actor: p.email, action: `data_${access}`, target, result, detail: [`via ${tool.id}`, on, why].filter(Boolean).join(": ") });
+    recordAudit(sql, { actor: p.email, action: `data_${access}`, target, result, detail: [`via ${tool.id}`, which, on, why].filter(Boolean).join(": ") });
 
   if (access === "write" && !canEdit(p, tool)) {
     await audit("denied", "a viewer of the tool");
@@ -252,6 +256,7 @@ async function handleData(
     await audit(r.masked.length ? "masked" : "allowed", notes || undefined);
     return json(res, 200, { rows: r.rows, masked: r.masked, limited: r.limited, truncated: read.truncated });
   }
+  if (op === "update" || op === "remove") return changeRow(req, res, { ...ctx, op, id: ctx.id!, connector, params, audit });
   const values = await body(req);
   // A row rule on a write grant decides which rows someone may add (a rep adds deals only as themselves).
   const refused = writeViolation(p, ctx.connector, ctx.resource, values);
@@ -263,6 +268,54 @@ async function handleData(
   await audit("allowed");
   ctx.onAction?.();
   return json(res, 201, row);
+}
+
+/**
+ * Changes or removes one row of company data, after handleData's checks (an editor, declared, a write
+ * grant). With a row rule on every write grant the person has, the row is read first: it must meet a
+ * rule as it is, and for a change, the same rule as it would be. A source that can't read one row
+ * (no item in policy.yaml) can't be checked, so the change is refused.
+ */
+async function changeRow(
+  req: IncomingMessage,
+  res: ServerResponse,
+  ctx: {
+    p: Principal; connectors: ConnectorReader; connector: Connector; resource: string; id: string; op: "update" | "remove";
+    params: Record<string, string>; onAction?: () => void; audit: (result: "allowed" | "denied", why?: string) => Promise<unknown>;
+  },
+) {
+  const { p, connector, resource, id, op } = ctx;
+  const values = op === "update" ? await body(req) : null;
+  const target = `${connector.id}/${resource}`;
+  const rule = changeRule(p, connector.id, resource);
+  if ("refused" in rule) {
+    await ctx.audit("denied", rule.refused);
+    throw new StoreError(403, `${rule.refused}. Ask an admin for access.`);
+  }
+  if ("rules" in rule) {
+    const config = connector.kind === "api" ? apiConfig(connector.config).resources?.[resource] : undefined;
+    if (!config?.item) {
+      const why = `Your access to ${target} covers only some rows, and its connector can't read one row to check which (no item in policy.yaml), so you can't ${op === "update" ? "change" : "remove"} rows in it.`;
+      await ctx.audit("denied", "row rule, and no item to check it");
+      throw new StoreError(403, why);
+    }
+    const before = await ctx.connectors.item(connector, resource, id, p.email, ctx.params);
+    const refused = changeViolation(rule.rules, connector.id, resource, before, values && { ...before, ...values });
+    if (refused) {
+      await ctx.audit("denied", refused);
+      throw new StoreError(403, refused);
+    }
+  }
+  if (op === "remove") {
+    await ctx.connectors.remove(connector, resource, id, p.email, ctx.params);
+    await ctx.audit("allowed");
+    ctx.onAction?.();
+    return json(res, 200, { removed: id });
+  }
+  const row = await ctx.connectors.update(connector, resource, id, values!, p.email, ctx.params);
+  await ctx.audit("allowed");
+  ctx.onAction?.();
+  return json(res, 200, row ?? { ...values, id });
 }
 
 /** The shared stylesheet (ui.css next to this file), so every tool looks like part of one product. */
@@ -279,6 +332,8 @@ export const SDK = `// Kuriko's SDK for a tool's pages. Import it relative to th
 //   const team = await kuriko.people();                 // [{ email, name }]: who can open this tool
 //   const deals = kuriko.data("crm", "deals");         // company data, as the person using the tool
 //   await deals.add({ name: "Acme renewal", stage: "intro" }); // only if declared by the tool AND allowed
+//   await deals.update(deal.id, { stage: "won" });     // where the source says how (list_connectors: changesRows)
+//   await deals.remove(deal.id);                        // likewise (removesRows)
 //   const { rows, masked, truncated } = await deals.list(); // every row you may see, up to 10,000;
 //   // truncated is true only if there were more (show a note), so there's no paging to do
 //   const cells = kuriko.data("gsheets", "cells", { spreadsheet: id, range: "Sheet1!A:ZZ" }); // for a resource that takes values
@@ -338,9 +393,13 @@ export const kuriko = {
   data(connector, resource, params = {}) {
     const q = new URLSearchParams(Object.entries(params).map(([k, v]) => ["param." + k, String(v)]));
     const at = "data/" + encodeURIComponent(connector) + "/" + encodeURIComponent(resource) + (q.size ? "?" + q : "");
+    // A row's own address: its id after the resource, the tool's values kept in the query.
+    const one = (id) => "data/" + encodeURIComponent(connector) + "/" + encodeURIComponent(resource) + "/" + encodeURIComponent(id) + (q.size ? "?" + q : "");
     return {
       list: () => call(at),
       add: (row) => call(at, { method: "POST", body: JSON.stringify(row) }),
+      update: (id, patch) => call(one(id), { method: "PATCH", body: JSON.stringify(patch) }),
+      remove: (id) => call(one(id), { method: "DELETE" }),
     };
   },
   // A tag for HTML templates: every value is escaped (lists are joined, kuriko.html results kept as

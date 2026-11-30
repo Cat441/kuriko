@@ -98,6 +98,26 @@ export function createConnectorReader(secrets: Secrets, opts: ConnectorOptions =
     return bound.resource;
   }
 
+  /**
+   * `resource` with the row's id and the tool's values in the path `use` goes to. Checked before anyone's
+   * token is fetched: nobody should be asked to connect to be told a resource can't do this.
+   */
+  function byId(c: Connector, resource: string, id: string, params: Record<string, string>, use: "item" | "update" | "remove") {
+    if (c.kind !== "api") throw new ConnectorError(`${c.id} (${c.kind}) is read-only in Kuriko for now.`);
+    const what = { item: "read one row of", update: "change rows in", remove: "remove rows from" }[use];
+    if (!apiResource(c, resource)[use]) throw new ConnectorError(`Kuriko can't ${what} ${c.id}'s ${resource}: its connector in policy.yaml has no ${use} for it.`);
+    if (Object.hasOwn(params, "id")) throw new ConnectorError(`${c.id}'s ${resource}: the row's id is passed on its own, not among the values.`);
+    const bound = bindParams(apiResource(c, resource), { ...params, id }, use);
+    if ("problem" in bound) throw new ConnectorError(`${c.id}'s ${resource} ${bound.problem.replace(/^"id" isn't a value it accepts\.$/, "can't take that id.")}`);
+    return bound.resource;
+  }
+
+  /** An api source's client, as the person for a per-person source. */
+  async function withApi<T>(c: Connector, as: string | undefined, use: (a: ReturnType<typeof createJsonApi>) => Promise<T>): Promise<T> {
+    if (c.credentialMode === "delegated") return asPerson(c, as, (t) => use(createJsonApi(c.name, apiConfig(c.config), { token: t }, opts.apiFetch)));
+    return use(await api(c));
+  }
+
   function api(c: Connector) {
     let a = apis.get(c.id);
     if (!a) {
@@ -188,6 +208,21 @@ export function createConnectorReader(secrets: Secrets, opts: ConnectorOptions =
       const r = boundResource(c, resource, params, "add");
       if (c.credentialMode === "delegated") return asPerson(c, as, (t) => createJsonApi(c.name, apiConfig(c.config), { token: t }, opts.apiFetch).add(resource, r, values));
       return (await api(c)).add(resource, r, values);
+    },
+    /** One row by its id, as its fields name it: for checking a row rule before a change. Callers must authorize first. */
+    async item(c: Connector, resource: string, id: string, as?: string, params: Record<string, string> = {}): Promise<Row> {
+      const r = byId(c, resource, id, params, "item");
+      return withApi(c, as, (a) => a.item(resource, r));
+    },
+    /** Changes one row by its id; the changed row, or null if the source sends none back. Callers must check first. */
+    async update(c: Connector, resource: string, id: string, values: Record<string, unknown>, as?: string, params: Record<string, string> = {}): Promise<Row | null> {
+      const r = byId(c, resource, id, params, "update");
+      return withApi(c, as, (a) => a.update(resource, r, values));
+    },
+    /** Removes one row by its id. Callers must check first. */
+    async remove(c: Connector, resource: string, id: string, as?: string, params: Record<string, string> = {}): Promise<void> {
+      const r = byId(c, resource, id, params, "remove");
+      return withApi(c, as, (a) => a.remove(resource, r));
     },
     /** Checks a connector works before an admin saves it: the credential, and each resource. */
     async check(c: Connector): Promise<Record<string, string[]>> {

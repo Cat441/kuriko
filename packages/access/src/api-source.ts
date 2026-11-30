@@ -48,6 +48,18 @@
 //
 // Values only ever fill a placeholder in the path, encoded, so they can't add a path segment or a query.
 //
+// A resource whose rows can be changed or removed says how, with {id} standing for the row's id
+// (it needs a pattern under params, like any placeholder). item reads one row: with a row rule on
+// someone's write grant, Kuriko reads the row first and changes it only if the rule allows it, before
+// and after, so nobody changes a row they couldn't add by naming its id. Without item, a write grant
+// with a row rule can only add.
+//
+//       contacts:
+//         item: /crm/v3/objects/contacts/{id}
+//         update: { path: /crm/v3/objects/contacts/{id}, method: PATCH, body: { properties: $row } }
+//         remove: /crm/v3/objects/contacts/{id}
+//         params: { id: "[0-9]{1,20}" }
+//
 // The credential only ever goes to base_url's host: every page Kuriko follows is checked against it.
 import { looksLikeCredential } from "./policy-file.ts";
 
@@ -63,6 +75,26 @@ export type ApiPaging =
   | { page: string; start?: number }
   /** A row offset, until a page comes back empty. */
   | { offset: string };
+
+/** One row, by its {id}: a GET to `path`; `row` is where the row is in the answer (missing: the answer). */
+export interface ApiItem {
+  path: string;
+  row?: string;
+}
+
+/** How a row's values change: `method` (PATCH unless PUT) to `path`, with $row or $row.<field> in `body`. */
+export interface ApiChange {
+  path: string;
+  method?: "PUT";
+  body?: unknown;
+  /** Where the changed row is in the answer (dotted); missing: the answer is the row, if it sends one. */
+  row?: string;
+}
+
+/** How a row is removed: a DELETE to `path`. */
+export interface ApiRemove {
+  path: string;
+}
 
 /** How a resource takes a new row: a POST to `path`, with `$row` in `body` standing for the tool's values. */
 export interface ApiWrite {
@@ -81,6 +113,11 @@ export interface ApiResource {
   next?: ApiPaging;
   /** Present when the resource takes new rows (so a write grant is allowed). */
   add?: ApiWrite;
+  /** One row by {id}: how Kuriko checks a row rule before changing or removing it. */
+  item?: ApiItem;
+  /** Present when rows can be changed, or removed, by {id} (each also allows a write grant). */
+  update?: ApiChange;
+  remove?: ApiRemove;
   /** The {placeholders} in path and add.path, each with the pattern its value must match in full. */
   params?: Record<string, string>;
   /** Plain names for a row's values, each from where it is in the row (dotted, * for each item of a list). */
@@ -137,10 +174,10 @@ const placeholders = (path: string) => [...path.split("?")[0]!.matchAll(PLACEHOL
  * its pattern in full, and goes in encoded: it fills its placeholder and can't change the rest of the
  * path. Returns why not, in words safe to show the person asking.
  */
-export function bindParams(r: ApiResource, given: Record<string, string>, use: "list" | "add"): { resource: ApiResource } | { problem: string } {
+export function bindParams(r: ApiResource, given: Record<string, string>, use: ApiUse): { resource: ApiResource } | { problem: string } {
   const patterns = r.params ?? {};
   for (const name of Object.keys(given)) if (!Object.hasOwn(patterns, name)) return { problem: `doesn't take "${name}".` };
-  const template = use === "add" ? r.add?.path ?? "" : r.path;
+  const template = pathFor(r, use);
   const values = new Map<string, string>();
   for (const name of placeholders(template)) {
     const value = Object.hasOwn(given, name) ? given[name] : undefined;
@@ -150,8 +187,18 @@ export function bindParams(r: ApiResource, given: Record<string, string>, use: "
     values.set(name, encodeURIComponent(value));
   }
   const filled = template.replace(PLACEHOLDER, (whole, name: string) => values.get(name) ?? whole);
-  return { resource: use === "add" ? { ...r, add: { ...r.add!, path: filled } } : { ...r, path: filled } };
+  if (use === "list") return { resource: { ...r, path: filled } };
+  return { resource: { ...r, [use]: { ...r[use]!, path: filled } } };
 }
+
+/** What a request to a resource is for. */
+export type ApiUse = "list" | "add" | "item" | "update" | "remove";
+
+/** The path a request for `use` goes to ("" when the resource doesn't describe one). */
+const pathFor = (r: ApiResource, use: ApiUse) => (use === "list" ? r.path : (r[use]?.path ?? ""));
+
+/** Whether a write grant means anything on this resource: it adds, changes or removes rows. */
+export const takesWrites = (r: ApiResource) => !!(r.add || r.update || r.remove);
 
 /**
  * What someone building on a resource needs to know: whether it takes new rows, and which values
@@ -161,20 +208,28 @@ export function describeApiResource(r: ApiResource | undefined) {
   if (!r) return {};
   return {
     ...(r.add && { takesNewRows: true }),
+    ...(r.update && { changesRows: true }),
+    ...(r.remove && { removesRows: true }),
     ...(r.fields && { fields: Object.keys(r.fields) }),
     ...(r.params && {
       params: r.params,
       listNeeds: placeholders(r.path),
       ...(r.add && { addNeeds: placeholders(r.add.path) }),
-      api: { list: `${r.method ?? "GET"} ${r.path}`, ...(r.add && { add: `POST ${r.add.path}` }) },
+      api: {
+        list: `${r.method ?? "GET"} ${r.path}`,
+        ...(r.add && { add: `POST ${r.add.path}` }),
+        ...(r.update && { update: `${r.update.method ?? "PATCH"} ${r.update.path}` }),
+        ...(r.remove && { remove: `DELETE ${r.remove.path}` }),
+      },
     }),
   };
 }
 
 /** Checks a resource's params against the placeholders its paths use. */
 function checkParams(raw: unknown, r: ApiResource, at: string, problems: string[]): Record<string, string> | null {
-  const used = new Set([...placeholders(r.path), ...placeholders(r.add?.path ?? "")]);
-  for (const path of [r.path, r.add?.path ?? ""]) if ((path.split("?")[1] ?? "").includes("{")) problems.push(`${at}: placeholders go in the path, not after the ?.`);
+  const paths = (["list", "add", "item", "update", "remove"] as const).map((u) => pathFor(r, u));
+  const used = new Set(paths.flatMap(placeholders));
+  for (const path of paths) if ((path.split("?")[1] ?? "").includes("{")) problems.push(`${at}: placeholders go in the path, not after the ?.`);
   if (raw !== undefined && !isObject(raw)) return void problems.push(`${at}.params should map each {placeholder} to the pattern its value must match.`), null;
   const declared = (raw ?? {}) as Record<string, unknown>;
   for (const name of used) if (!Object.hasOwn(declared, name)) problems.push(`${at}: {${name}} needs a pattern under params, saying which values are allowed.`);
@@ -321,7 +376,7 @@ export function checkApi(c: Record<string, unknown>, at: string, perPerson: bool
         problems.push(`${rat} should be a path (e.g. /v1/contacts), or settings with a path.`);
         continue;
       }
-      for (const k of Object.keys(spec)) if (!["path", "method", "body", "rows", "next", "add", "params", "fields"].includes(k)) problems.push(`${rat}: unknown setting "${k}".`);
+      for (const k of Object.keys(spec)) if (!["path", "method", "body", "rows", "next", "add", "item", "update", "remove", "params", "fields"].includes(k)) problems.push(`${rat}: unknown setting "${k}".`);
       const out: ApiResource = { path: "" };
       const path = checkPath(spec.path, config.base_url, rat, "/crm/v3/objects/contacts?limit=100", problems);
       if (path) out.path = path;
@@ -348,6 +403,18 @@ export function checkApi(c: Record<string, unknown>, at: string, perPerson: bool
       if (spec.add !== undefined) {
         const add = checkWrite(spec.add, `${rat}.add`, config.base_url, problems);
         if (add) out.add = add;
+      }
+      if (spec.item !== undefined) {
+        const item = checkById(spec.item, `${rat}.item`, config.base_url, ["path", "row"], problems);
+        if (item) out.item = item as ApiItem;
+      }
+      if (spec.update !== undefined) {
+        const update = checkById(spec.update, `${rat}.update`, config.base_url, ["path", "method", "body", "row"], problems);
+        if (update) out.update = update as ApiChange;
+      }
+      if (spec.remove !== undefined) {
+        const remove = checkById(spec.remove, `${rat}.remove`, config.base_url, ["path"], problems);
+        if (remove) out.remove = remove as ApiRemove;
       }
       const params = checkParams(spec.params, out, rat, problems);
       if (params) out.params = params;
@@ -397,7 +464,7 @@ export function checkApi(c: Record<string, unknown>, at: string, perPerson: bool
   } else if (c.oauth !== undefined) problems.push(`${at}: oauth is for per-person sources (credentials: per-person).`);
 
   const names = Object.keys(config.resources);
-  return { config: config as unknown as Record<string, unknown>, resources: names, writable: names.filter((n) => config.resources[n]!.add), problems };
+  return { config: config as unknown as Record<string, unknown>, resources: names, writable: names.filter((n) => takesWrites(config.resources[n]!)), problems };
 }
 
 function checkClientId(v: unknown, at: string, problems: string[]): string | null {
@@ -451,24 +518,48 @@ function checkWrite(raw: unknown, at: string, baseUrl: string, problems: string[
   const out: ApiWrite = { path: "" };
   const path = checkPath(spec.path, baseUrl, at, "/crm/v3/objects/contacts", problems);
   if (path) out.path = path;
-  if (spec.body !== undefined) {
-    if (!isObject(spec.body)) problems.push(`${at}.body should be the JSON object sent, with $row where the tool's values go, e.g. { properties: $row }.`);
-    else if (JSON.stringify(spec.body).length > MAX_BODY) problems.push(`${at}.body is too long.`);
-    else {
-      const slots = strings(spec.body).filter((x) => x === ROW || x.startsWith(ROW_FIELD));
-      const whole = slots.filter((x) => x === ROW).length;
-      const bad = slots.find((x) => x !== ROW && (!FIELD_NAME.test(x.slice(ROW_FIELD.length)) || notData(x.slice(ROW_FIELD.length))));
-      if (bad) problems.push(`${at}.body: ${bad} should be $row.<field>, with the field's plain name.`);
-      else if (whole > 1 || (whole === 1 && slots.length > 1) || slots.length === 0)
-        problems.push(`${at}.body should have $row once, where all the tool's values go (e.g. { properties: $row }), or $row.<field> where each one goes (e.g. { properties: { email: $row.email } }).`);
-      else out.body = spec.body;
-    }
-  }
+  if (spec.body !== undefined && checkBody(spec.body, at, problems)) out.body = spec.body;
   if (spec.row !== undefined && spec.row !== "") {
     if (typeof spec.row !== "string" || !DOTTED.test(spec.row)) problems.push(`${at}: row should say where the new row is in the answer, e.g. data.issueCreate.issue (or leave it out if the answer is the row).`);
     else out.row = spec.row;
   }
   return path ? out : null;
+}
+
+/** Whether a body template is a JSON object with $row once, or $row.<field> wherever values go. */
+function checkBody(body: unknown, at: string, problems: string[]): boolean {
+  if (!isObject(body)) return void problems.push(`${at}.body should be the JSON object sent, with $row where the tool's values go, e.g. { properties: $row }.`), false;
+  if (JSON.stringify(body).length > MAX_BODY) return void problems.push(`${at}.body is too long.`), false;
+  const slots = strings(body).filter((x) => x === ROW || x.startsWith(ROW_FIELD));
+  const whole = slots.filter((x) => x === ROW).length;
+  const bad = slots.find((x) => x !== ROW && (!FIELD_NAME.test(x.slice(ROW_FIELD.length)) || notData(x.slice(ROW_FIELD.length))));
+  if (bad) return void problems.push(`${at}.body: ${bad} should be $row.<field>, with the field's plain name.`), false;
+  if (whole > 1 || (whole === 1 && slots.length > 1) || slots.length === 0)
+    return void problems.push(`${at}.body should have $row once, where all the tool's values go (e.g. { properties: $row }), or $row.<field> where each one goes (e.g. { properties: { email: $row.email } }).`), false;
+  return true;
+}
+
+/** item, update or remove: a path with {id} in it, and the settings each takes. */
+function checkById(raw: unknown, at: string, baseUrl: string, takes: string[], problems: string[]): ApiItem | ApiChange | ApiRemove | null {
+  const spec = typeof raw === "string" ? { path: raw } : raw;
+  const example = "/crm/v3/objects/contacts/{id}";
+  if (!isObject(spec)) return void problems.push(`${at} should be a path with {id} in it (e.g. ${example}), or settings with one.`), null;
+  for (const k of Object.keys(spec)) if (!takes.includes(k)) problems.push(`${at}: unknown setting "${k}" (it takes ${takes.join(", ")}).`);
+  const path = checkPath(spec.path, baseUrl, at, example, problems);
+  const hasId = !!path && placeholders(path).includes("id");
+  if (path && !hasId) problems.push(`${at}: path should have {id} where the row's id goes, e.g. ${example}.`);
+  const out: Record<string, unknown> = { path };
+  if (takes.includes("method") && spec.method !== undefined) {
+    const m = typeof spec.method === "string" ? spec.method.toUpperCase() : "";
+    if (m === "PUT") out.method = "PUT";
+    else if (m !== "PATCH") problems.push(`${at}: method should be PATCH (the default) or PUT.`);
+  }
+  if (takes.includes("body") && spec.body !== undefined && checkBody(spec.body, at, problems)) out.body = spec.body;
+  if (takes.includes("row") && spec.row !== undefined && spec.row !== "") {
+    if (typeof spec.row !== "string" || !DOTTED.test(spec.row)) problems.push(`${at}: row should say where the row is in the answer, e.g. data (or leave it out if the answer is the row).`);
+    else out.row = spec.row;
+  }
+  return hasId ? (out as unknown as ApiItem) : null;
 }
 
 /**
