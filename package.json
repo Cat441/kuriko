@@ -13,7 +13,7 @@
   "scripts": {
     "kuriko": "node apps/cli/src/main.ts",
     "try": "node dev/try.ts",
-    "test": "node --test \"packages/**/*.test.ts\" \"apps/**/src/**/*.test.ts\" \"test/cli/*.test.ts\"",
+    "test": "node --test \"packages/**/*.test.ts\" \"apps/**/src/**/*.test.ts\" \"test/cli/*.test.ts\" \"dev/*.test.ts\"",
     "typecheck": "tsc --noEmit -p . && npm run typecheck -w @kuriko/web && npm run typecheck -w @kuriko/ui-kit",
     "dev:up": "docker compose up -d --wait && npm run dev:kc-admin",
     "dev:kc-admin": "docker compose exec -T keycloak sh -c '/opt/keycloak/bin/kcadm.sh config credentials --server http://localhost:8080 --realm master --user admin --password admin >/dev/null && /opt/keycloak/bin/kcadm.sh update realms/master -s sslRequired=NONE'",

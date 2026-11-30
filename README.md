@@ -114,7 +114,7 @@ Tools build and run in Docker, as they would in a real install. Ctrl-C stops it;
 | **What** | Everything on your laptop, with Docker | Kuriko in your own Google Cloud project, operated by your team | The same Kuriko, in a project Kuriko runs for you alone |
 | **How** | `npm run try` | `npx kuriko install` | `npx kuriko install`, then choose Managed |
 | **Costs** | Nothing | Free; you pay your own cloud bill | Paid |
-| **Sends Kuriko** | Nothing | A daily [usage report](docs/telemetry.md) of counts, unless you turn it off | Kuriko operates it |
+| **Sends Kuriko** | An anonymous [report](docs/telemetry.md#trying-kuriko-locally-npm-run-try) of how far each session got, unless you turn it off | A daily [usage report](docs/telemetry.md) of counts, unless you turn it off | Kuriko operates it |
 
 Self-hosted and managed installs are the same Kuriko: the same images and version, and the same tools, sharing, Claude connection, `policy.yaml` and commands. Each install keeps its own database, keys and secrets.
 
@@ -212,7 +212,7 @@ On Google Workspace, kuriko-web reads each shared team's members from the direct
 5. **Deploys are revisions.** Deploy creates a revision with no traffic, promote moves traffic, rollback moves it back. Nothing is mutated in place.
 6. **Everything ships as one version.** CLI, images and Terraform module are released together.
 
-Installs running Kuriko's released images send Kuriko a [usage report](docs/telemetry.md) of counts once a day, unless `policy.yaml` says `usage_report: off`.
+Installs running Kuriko's released images send Kuriko a [usage report](docs/telemetry.md) of counts once a day, unless `policy.yaml` says `usage_report: off`. `npm run try` sends an anonymous one about each session of trying Kuriko, unless `KURIKO_TELEMETRY=off`.
 
 What Kuriko defends against, what it trusts and where it falls short is in the [threat model](docs/security/threat-model.md), with [standard answers for security reviews](docs/security/questionnaire.md). To report a vulnerability, see [SECURITY.md](SECURITY.md).
 
