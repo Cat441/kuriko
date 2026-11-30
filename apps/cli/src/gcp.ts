@@ -386,7 +386,7 @@ export async function ensureServiceIdentity(projectId: string, service: string, 
   const token = (await run("gcloud", ["auth", "print-access-token"])).trim();
   const giveUp = Date.now() + waitMs;
   for (;;) {
-    const res = await fetch(`https://serviceusage.googleapis.com/v1beta1/projects/${projectId}/services/${service}:generateServiceIdentity`, {
+    const res = await fetch(`https://serviceusage.googleapis.com/v1beta1/projects/${encodeURIComponent(projectId)}/services/${encodeURIComponent(service)}:generateServiceIdentity`, {
       method: "POST",
       headers: { authorization: `Bearer ${token}`, "x-goog-user-project": projectId },
     });
@@ -484,7 +484,7 @@ async function bigquery<T>(path: string): Promise<{ status: number; body: T }> {
 
 /** The datasets in a project the admin can see. Null when BigQuery is off there, or the admin can't list it. */
 export async function listDatasets(project: string): Promise<{ id: string; location: string }[] | null> {
-  const r = await bigquery<{ datasets?: { datasetReference: { datasetId: string }; location: string }[] }>(`projects/${project}/datasets?maxResults=1000`).catch(() => null);
+  const r = await bigquery<{ datasets?: { datasetReference: { datasetId: string }; location: string }[] }>(`projects/${encodeURIComponent(project)}/datasets?maxResults=1000`).catch(() => null);
   if (!r || r.status !== 200) return null;
   return (r.body.datasets ?? []).map((d) => ({ id: d.datasetReference.datasetId, location: d.location }));
 }
@@ -499,7 +499,7 @@ const PROJECT_READ = new Set(["roles/bigquery.dataViewer", "roles/bigquery.dataE
  */
 export async function datasetAccess(project: string, dataset: string, email: string): Promise<"readable" | "not-readable" | "unknown" | "missing"> {
   const member = `serviceAccount:${email}`;
-  const d = await bigquery<{ access?: DatasetAccess[] }>(`projects/${project}/datasets/${dataset}`);
+  const d = await bigquery<{ access?: DatasetAccess[] }>(`projects/${encodeURIComponent(project)}/datasets/${encodeURIComponent(dataset)}`);
   if (d.status === 404) return "missing";
   if (d.status === 200) {
     const entries = d.body.access ?? [];

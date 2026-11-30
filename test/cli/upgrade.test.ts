@@ -110,7 +110,8 @@ test("a dry run shows the version and every cloud change, changes nothing, and l
   assert.equal(r.code, 0, ran(r));
   assert.deepEqual(r.unanswered, []);
   assert.match(r.stdout, /Version\s+0\.98\.0 → 0\.99\.0/);
-  for (const c of UPDATES) assert.match(r.stdout, new RegExp(`~ ${c.address.replace("module.kuriko.", "").replace(/\./g, "\\.")}`));
+  const literally = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  for (const c of UPDATES) assert.match(r.stdout, new RegExp(`~ ${literally(c.address.replace("module.kuriko.", ""))}`));
   assert.match(r.stdout, /Dry run: nothing was changed\./);
   assert.deepEqual(changesMade(r), []);
   assert.deepEqual(secretsOnArgv(r.calls), []);

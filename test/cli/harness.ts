@@ -2,7 +2,7 @@
 // first on PATH, and its own fetches are fake-fetch.ts, all answering from each test's scenario and
 // writing down every call. Nothing here can reach Google, Kuriko's services, Terraform state or a repo.
 import { spawn } from "node:child_process";
-import { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -49,9 +49,9 @@ export function installsRepo(a: Answers, files: Record<string, string> = {}) {
 export function snapshot(dir: string): Record<string, string> {
   const out: Record<string, string> = {};
   const walk = (d: string) => {
-    for (const name of readdirSync(d)) {
-      const p = join(d, name);
-      if (statSync(p).isDirectory()) walk(p);
+    for (const entry of readdirSync(d, { withFileTypes: true })) {
+      const p = join(d, entry.name);
+      if (entry.isDirectory()) walk(p);
       else out[relative(dir, p)] = readFileSync(p, "base64");
     }
   };

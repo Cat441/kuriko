@@ -2,7 +2,7 @@
 // their .env.example, only if missing), the database (Kuriko's schema, kuriko-web's sign-in tables),
 // and dev policy matching the Keycloak realm. Safe to run again at any time.
 import { execFileSync } from "node:child_process";
-import { copyFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
+import { constants, copyFileSync, readFileSync, writeFileSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { connect, migrate } from "@kuriko/db";
@@ -10,10 +10,15 @@ import { connect, migrate } from "@kuriko/db";
 const root = fileURLToPath(new URL("../", import.meta.url));
 for (const app of ["web", "gateway"]) {
   const env = `${root}apps/${app}/.env`;
-  if (existsSync(env)) {
+  let text: string | null = null;
+  try {
+    text = readFileSync(env, "utf8");
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code !== "ENOENT") throw e;
+  }
+  if (text !== null) {
     // The local cloud's data used to be kept in the repository, where kuriko-web's dev server saw every
     // write and refreshed open pages. It's outside it by default now: drop the old setting.
-    const text = readFileSync(env, "utf8");
     const moved = text.replace(/^KURIKO_LOCAL_DATA_DIR=\.\.\/\.\.\/dev\/\.local-cloud\n/m, "");
     if (moved !== text) {
       writeFileSync(env, moved);
@@ -21,7 +26,8 @@ for (const app of ["web", "gateway"]) {
     }
     continue;
   }
-  copyFileSync(`${root}apps/${app}/.env.example`, env);
+  // Never over a .env made since it was read.
+  copyFileSync(`${root}apps/${app}/.env.example`, env, constants.COPYFILE_EXCL);
   console.log(`created apps/${app}/.env from .env.example (dev-only values)`);
 }
 
