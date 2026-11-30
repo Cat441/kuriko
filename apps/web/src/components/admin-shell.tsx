@@ -4,8 +4,8 @@ import { AppHeader } from "@/components/app-header.tsx";
 import { KURIKO_COLORS, WriteOn } from "@/components/brand.tsx";
 import { AppSquare, BarChart, CircleCheck, Database, House, Inbox, KeyRound, ScrollText, Settings, ShieldCheck, Users, buttonClass, cx } from "@/components/ui.tsx";
 import { ADMIN_PAGES, type AdminPath } from "@/lib/admin-pages.ts";
-import { env } from "@/lib/env.ts";
 import { describeVersion } from "@/lib/version.ts";
+import { shownVersion } from "@/lib/shown-version.ts";
 import { DropCheck } from "./drop-check.tsx";
 
 /**
@@ -100,7 +100,7 @@ function groups() {
 
 /** That admin pages only read, and that this one checked who you are. */
 function Assurance({ className }: { className?: string }) {
-  const v = describeVersion(env.version);
+  const v = describeVersion(shownVersion());
   return (
     <div className={cx("text-xs text-muted-foreground", className)}>
       <p className="flex items-center gap-1.5 font-medium text-foreground">

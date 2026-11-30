@@ -5,6 +5,7 @@ import { AdminRetry, AdminShell, Empty, Section, Table, when } from "@/component
 import { requireAdmin } from "@/lib/admin.ts";
 import { env } from "@/lib/env.ts";
 import { describeVersion } from "@/lib/version.ts";
+import { shownVersion } from "@/lib/shown-version.ts";
 import { db } from "@/lib/principal.ts";
 
 export const dynamic = "force-dynamic";
@@ -20,7 +21,7 @@ export default async function AdminInstall({ searchParams }: { searchParams: Sea
   const google = new URL(idp.issuer).origin === "https://accounts.google.com";
 
   const rows: [string, string][] = [
-    ["Version", describeVersion(env.version).label],
+    ["Version", describeVersion(shownVersion()).label],
     ["Kuriko", env.baseUrl],
     ["MCP server", env.gatewayResource],
     ["Tools open at", `${env.gatewayUrl}/t/…`],
