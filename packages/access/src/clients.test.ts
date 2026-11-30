@@ -32,7 +32,7 @@ test("Lovable signs in with its own metadata document", () => {
 });
 
 test("every known client's document is a valid CIMD URL (patterns aside)", () => {
-  for (const c of KNOWN_CLIENTS) for (const d of c.documents) assert.ok(isClientDocumentUrl(d.replace("*", "x")), `${c.id}: ${d}`);
+  for (const c of KNOWN_CLIENTS) for (const d of c.documents) assert.ok(isClientDocumentUrl(d.replaceAll("*", "x")), `${c.id}: ${d}`);
   assert.ok(!isClientDocumentUrl("http://example.com/client.json"));
   assert.ok(!isClientDocumentUrl("https://example.com/"));
   assert.ok(!isClientDocumentUrl("https://example.com/client.json#x"));
