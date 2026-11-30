@@ -6,6 +6,7 @@
 //   - what the customer's IT does is written to a setup sheet (SETUP.md) to send them, and the
 //     install waits (or stops, and picks up later) for what they send back.
 // Upgrade, list, policy and destroy work on managed installs as on any other.
+import { randomInt } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { DEFAULT_CLIENTS } from "@kuriko/access";
@@ -75,7 +76,7 @@ run this again: it picks up where it stopped.`);
         break;
       } catch (e) {
         if (!(e instanceof CommandError && /already (in use|exists)/i.test(e.stderr))) throw e;
-        a.project = managedProjectId(customerSlug(a.managed!.name), Math.floor(Math.random() * 10000));
+        a.project = managedProjectId(customerSlug(a.managed!.name), randomInt(10000));
       }
     }
     done(`Created project ${a.project}`);
@@ -179,7 +180,7 @@ async function askCustomer(operator: string): Promise<Answers> {
     sso: sso === "google-workspace" ? "google-workspace" : "oidc",
     ...(idp ? { idp } : {}),
     managed: { name, contact, operator },
-    project: managedProjectId(customerSlug(name), Math.floor(Math.random() * 10000)),
+    project: managedProjectId(customerSlug(name), randomInt(10000)),
     region,
     domain: domains.join(","),
     adminEmail,

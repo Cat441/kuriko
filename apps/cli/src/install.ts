@@ -4,6 +4,7 @@
 // Written for someone doing it for the first time: every step it can't do itself is explained in
 // full, then checked. Safe to re-run: each step notices what's already there, so a failed run
 // picks up where it stopped.
+import { randomInt } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { basename, join, relative, resolve } from "node:path";
 import { findInstallDir, installsRoot, listInstallDirs, shortPath } from "./installs.ts";
@@ -101,7 +102,7 @@ it picks up where it stopped.`);
       const orgs = await spinning("Finding your organization", () => gcp.organizations());
       if (!orgs.length) throw new Error(`${admin} can't see any Google Cloud organization. Projects for Kuriko should live in your Workspace's organization.`);
       org = await choose("Organization:", orgs.map((o) => ({ label: o.name, value: o, hint: o.id })));
-      id = await askUntil("Project ID (can't be changed later):", `kuriko-${Math.floor(1000 + Math.random() * 9000)}`, isProjectId,
+      id = await askUntil("Project ID (can't be changed later):", `kuriko-${randomInt(1000, 10000)}`, isProjectId,
         "6–30 characters, starting with a letter: lowercase letters, digits and hyphens.");
     } else {
       for (;;) {
