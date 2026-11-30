@@ -163,7 +163,7 @@ Every tool gets Kuriko's SDK and UI kit at its own address, so a tool is just pa
 | | |
 | --- | --- |
 | `kuriko.me()`, `kuriko.people()` | Who's using the tool, and who can open it, with names from your identity provider |
-| `kuriko.data(source, resource)` | Read and add rows in company data sources the tool declared, as the viewer |
+| `kuriko.data(source, resource)` | Read, add, change and remove rows in company data sources the tool declared, as the viewer, where the source allows it |
 | `kuriko.collection(name)` | The tool's own records: `add`, `list`, `update`, `remove`, and `watch` to stay live |
 | `kuriko.connect(error)` | Connect a person's own account, for sources each person signs in to |
 | `kuriko.html` | Builds HTML with every value escaped |

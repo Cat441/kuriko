@@ -152,12 +152,12 @@ export function parsePolicy(raw: unknown, secretRef: (name: string) => string): 
   //   postgres   secret (a connection URL), schema
   //   bigquery   dataset (in this project, or project.dataset), or dataset + project; no secret: Kuriko's own identity reads it
   //   snowflake  secret (a private key for key-pair sign-in), account, user, warehouse, database, schema, role?
-  //   api        secret (the API's credential, or the OAuth client secret), base_url, auth?, headers?, resources (each with add? to
-  //              take new rows), oauth (per-person); see api-source.ts
+  //   api        secret (the API's credential, or the OAuth client secret), base_url, auth?, headers?, resources (each with add?,
+  //              update? and remove? to write rows), oauth (per-person); see api-source.ts
   const connectors = raw.connectors ?? {};
   const resourcesOf = new Map<string, Set<string> | null>(); // null: any table (postgres, bigquery, snowflake)
   const tableName = new Map<string, RegExp>();
-  /** Per connector, the resources that take new rows; a connector not here takes none. */
+  /** Per connector, the resources that take writes (add, update or remove); a connector not here takes none. */
   const writable = new Map<string, Set<string>>();
   if (!isObject(connectors)) problems.push("connectors should map an id (e.g. hubspot) to its settings.");
   else
@@ -267,7 +267,7 @@ export function parsePolicy(raw: unknown, secretRef: (name: string) => string): 
         if (not.length)
           problems.push(
             known
-              ? `${at}: ${connector} can't take new rows in ${not.join(", ")} (read-only: no add in its connector). Use access: read, or describe how to add rows under the resource's add.`
+              ? `${at}: ${connector} can't take new rows in ${not.join(", ")} (read-only: no add, update or remove in its connector). Use access: read, or describe how under the resource's add, update or remove.`
               : `${at}: ${connector} is read-only in Kuriko; use access: read.`,
           );
       }

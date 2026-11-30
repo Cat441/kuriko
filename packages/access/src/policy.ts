@@ -266,3 +266,28 @@ export function writeViolation(p: Principal, connector: string, resource: string
   if (d.grants.some((g) => !g.grant.rows) || d.grants.some((g) => rowMatches(values, resolveRule(g.grant.rows!, p.email)))) return null;
   return `You can only add rows to ${connector}/${resource} where ${[...new Set(d.grants.map((g) => describeRule(g.grant.rows!)))].join(", or where ")}.`;
 }
+
+/**
+ * What changing or removing a row takes: refused outright (no write grant), free (some write grant
+ * has no row rule, so any row may change), or checked (every write grant has a row rule: the row as
+ * it is must meet one, and for a change, the row as it would be must meet that same one). Checked
+ * means the caller reads the row first; if it can't, the change is refused.
+ */
+export function changeRule(p: Principal, connector: string, resource: string): { refused: string } | { free: true } | { rules: { rule: RowCondition; says: string }[] } {
+  const d = authorize(p, { connector, resource, access: "write" });
+  if (!d.allowed) return { refused: d.reason };
+  if (d.grants.some((g) => !g.grant.rows)) return { free: true };
+  return { rules: d.grants.map((g) => ({ rule: resolveRule(g.grant.rows!, p.email), says: describeRule(g.grant.rows!) })) };
+}
+
+/**
+ * Whether a checked change may go ahead: some one rule must allow the row as it is (`before`), and
+ * the row as it would be (`after`; null for removing it). Null when allowed, else why not.
+ */
+export function changeViolation(rules: { rule: RowCondition; says: string }[], connector: string, resource: string, before: Row, after: Row | null): string | null {
+  if (rules.some(({ rule }) => rowMatches(before, rule) && (after === null || rowMatches(after, rule)))) return null;
+  const where = [...new Set(rules.map((r) => r.says))].join(", or where ");
+  return rules.some(({ rule }) => rowMatches(before, rule))
+    ? `That change would take the row outside what you can change in ${connector}/${resource}: rows where ${where}.`
+    : `You can only ${after === null ? "remove" : "change"} rows in ${connector}/${resource} where ${where}.`;
+}

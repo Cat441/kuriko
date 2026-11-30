@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { MASK, applyMasking, rowFilter, writeViolation } from "./policy.ts";
+import { MASK, applyMasking, changeRule, changeViolation, rowFilter, writeViolation } from "./policy.ts";
 import { checkRule, describeRule, resolveRule, rowMatches } from "./rows.ts";
 import { describeChange, diffPolicy, parsePolicy } from "./policy-file.ts";
 import type { Grant, Principal } from "./types.ts";
@@ -167,4 +167,31 @@ test("a broken row rule is refused with a reason, never half-read", () => {
   assert.match(why({ stage: null }), /x\.stage: give a value/);
   // Every problem is reported, not just the first.
   assert.equal(checkRule({ "": "a", stage: null }, "x").problems.length, 2);
+});
+
+test("changing or removing a row: free without a row rule, else the row must fit one rule before and after", () => {
+  const rep = as("ana@acme.com", [{ connector: "crm", resources: ["deals"], access: "write", rows: { rep_email: "$me" } }]);
+  const rule = changeRule(rep, "crm", "deals");
+  assert.ok("rules" in rule);
+  const rules = (rule as { rules: Parameters<typeof changeViolation>[0] }).rules;
+  const mine = { id: 1, rep_email: "Ana@acme.com", stage: "open" };
+  const bens = { id: 2, rep_email: "ben@acme.com", stage: "open" };
+  // Her own deal: she can change it, and remove it.
+  assert.equal(changeViolation(rules, "crm", "deals", mine, { ...mine, stage: "won" }), null);
+  assert.equal(changeViolation(rules, "crm", "deals", mine, null), null);
+  // Someone else's, by naming its id: refused, whatever the change.
+  assert.match(changeViolation(rules, "crm", "deals", bens, { ...bens, rep_email: "ana@acme.com" })!, /only change rows in crm\/deals where rep_email is you/);
+  assert.match(changeViolation(rules, "crm", "deals", bens, null)!, /only remove rows in crm\/deals where rep_email is you/);
+  // Handing her own deal to someone else takes it outside what she can change.
+  assert.match(changeViolation(rules, "crm", "deals", mine, { ...mine, rep_email: "ben@acme.com" })!, /take the row outside what you can change/);
+
+  // Any write grant without a row rule: any row, nothing to read first.
+  assert.deepEqual(changeRule(as("ops@acme.com", [{ connector: "crm", resources: ["deals"], access: "write" }], [{ connector: "crm", resources: ["deals"], access: "write", rows: { rep_email: "$me" } }]), "crm", "deals"), { free: true });
+  // No write grant: refused, not checked.
+  assert.ok("refused" in changeRule(as("viewer@acme.com", [{ connector: "crm", resources: ["deals"], access: "read" }]), "crm", "deals"));
+
+  // Two rules: the same one must allow the row before and after (not one each).
+  const two = changeRule(as("ana@acme.com", [{ connector: "crm", resources: ["deals"], access: "write", rows: { rep_email: "$me" } }], [{ connector: "crm", resources: ["deals"], access: "write", rows: { stage: "open" } }]), "crm", "deals") as { rules: Parameters<typeof changeViolation>[0] };
+  assert.equal(changeViolation(two.rules, "crm", "deals", bens, { ...bens, stage: "open", amount: 5 }), null, "open stays open: the stage rule allows both");
+  assert.ok(changeViolation(two.rules, "crm", "deals", bens, { ...bens, stage: "won", rep_email: "ana@acme.com" }), "open → won only fits the stage rule before and the rep rule after");
 });

@@ -52,7 +52,8 @@ export function createJsonApi(name: string, cfg: ApiConfig, cred: ApiCredential,
   // Lowercased, so a configured Accept replaces Kuriko's default instead of joining it.
   const custom = Object.fromEntries(Object.entries(cfg.headers ?? {}).map(([k, v]) => [k.toLowerCase(), v]));
 
-  async function send(method: "GET" | "POST", url: URL, body: unknown): Promise<{ out: unknown; link: string | null }> {
+  async function send(method: "GET" | "POST" | "PATCH" | "PUT" | "DELETE", url: URL, body: unknown): Promise<{ out: unknown; link: string | null }> {
+    const sends = method !== "GET" && method !== "DELETE";
     // Checked again here, whatever built the URL: the credential only goes to base_url.
     if (!within(cfg.base_url, url)) throw new ApiError(502, `${name} pointed Kuriko at ${url.origin}, which isn't its base_url; Kuriko only sends the credential to ${cfg.base_url}.`);
     let res: Response;
@@ -66,21 +67,28 @@ export function createJsonApi(name: string, cfg: ApiConfig, cred: ApiCredential,
           "user-agent": "kuriko",
           ...custom,
           [authName]: authValue,
-          ...(method === "POST" ? { "content-type": "application/json" } : {}),
+          ...(sends ? { "content-type": "application/json" } : {}),
         },
-        body: method === "POST" ? JSON.stringify(body ?? {}) : undefined,
+        body: sends ? JSON.stringify(body ?? {}) : undefined,
       });
     } catch (e) {
       throw new ApiError(502, `${name} didn't answer (${e instanceof Error ? e.message : e}).`);
     }
-    const out: unknown = await res.json().catch(() => undefined);
+    const text = await res.text().catch(() => "");
+    let out: unknown;
+    try {
+      out = text ? JSON.parse(text) : undefined;
+    } catch {
+      out = undefined;
+    }
     if (res.status >= 300 && res.status < 400)
       throw new ApiError(502, `${name} redirected ${url.pathname} elsewhere; Kuriko doesn't follow redirects with a credential. Point base_url or the path at where it ends up.`);
     if (res.status === 401 || res.status === 403) throw new ApiError(res.status === 401 ? 401 : 403, `${name} didn't accept Kuriko's credential (${message(out, res.status)}).`);
     if (res.status === 404) throw new ApiError(404, `${name} has nothing at ${url.pathname} (${message(out, res.status)}). Check the resource's path in policy.yaml.`);
     if (res.status === 429) throw new ApiError(429, `${name} is limiting how fast Kuriko asks. Try again in a minute.`);
     if (!res.ok) throw new ApiError(res.status >= 500 ? 502 : 400, `${name}: ${message(out, res.status)}`);
-    if (out === undefined) throw new ApiError(502, `${name} didn't answer ${url.pathname} with JSON.`);
+    // A change or removal may answer with nothing (204); a read must answer with JSON.
+    if (out === undefined && (method === "GET" || method === "POST" || text)) throw new ApiError(502, `${name} didn't answer ${url.pathname} with JSON.`);
     return { out, link: res.headers.get("link") };
   }
 
@@ -149,6 +157,33 @@ export function createJsonApi(name: string, cfg: ApiConfig, cred: ApiCredential,
         url = to;
       }
       return { rows, more: true };
+    },
+
+    /** One row by its {id} (already in r.item's path), as its fields name it. Callers must authorize first. */
+    async item(resource: string, r: ApiResource): Promise<Row> {
+      if (!r.item) throw new ApiError(400, `${name}'s ${resource} has no item: Kuriko can't read one row to check it.`);
+      const url = resolvePath(cfg.base_url, r.item.path);
+      if (!url) throw new ApiError(400, `${resource}'s item path leaves ${cfg.base_url}.`);
+      const row = pick((await send("GET", url, undefined)).out, r.item.row);
+      if (!row || typeof row !== "object" || Array.isArray(row)) throw new ApiError(502, `${name}'s answer for one of ${resource} has no row at ${r.item.row ?? "the top"}. Fix item.row in policy.yaml.`);
+      return mapFields(row as Row, r.fields) as Row;
+    },
+
+    /** Changes one row (its {id} already in r.update's path); hands back the changed row, or null if the API sends none. Callers must check first. */
+    async update(resource: string, r: ApiResource, values: Record<string, unknown>): Promise<Row | null> {
+      if (!r.update) throw new ApiError(400, `${name}'s ${resource} can't be changed: its connector in policy.yaml has no update for it.`);
+      const url = resolvePath(cfg.base_url, r.update.path);
+      if (!url) throw new ApiError(400, `${resource}'s update path leaves ${cfg.base_url}.`);
+      const row = pick((await send(r.update.method ?? "PATCH", url, fillRow(r.update.body, values))).out, r.update.row);
+      return row && typeof row === "object" && !Array.isArray(row) ? (mapFields(row as Row, r.fields) as Row) : null;
+    },
+
+    /** Removes one row (its {id} already in r.remove's path). Callers must check first. */
+    async remove(resource: string, r: ApiResource): Promise<void> {
+      if (!r.remove) throw new ApiError(400, `${name}'s ${resource} can't be removed from: its connector in policy.yaml has no remove for it.`);
+      const url = resolvePath(cfg.base_url, r.remove.path);
+      if (!url) throw new ApiError(400, `${resource}'s remove path leaves ${cfg.base_url}.`);
+      await send("DELETE", url, undefined);
     },
 
     /** Adds one row, as the resource's add describes, and hands back the new row. Callers must authorize write first. */

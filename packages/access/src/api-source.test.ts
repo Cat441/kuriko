@@ -281,3 +281,41 @@ test("$row.<field> places each of the tool's values; ones it doesn't give are le
   assert.throws(() => add({ a: "$row.e-mail" }), /\$row\.e-mail should be \$row\.<field>/);
   assert.throws(() => add({ a: "$row.__proto__" }), /should be \$row\.<field>/);
 });
+
+test("update and remove: by {id}, each allowing a write grant; item reads one row to check it", () => {
+  const contacts = {
+    path: "/crm/v3/objects/contacts", rows: "results",
+    item: "/crm/v3/objects/contacts/{id}",
+    update: { path: "/crm/v3/objects/contacts/{id}", body: { properties: "$row" } },
+    remove: "/crm/v3/objects/contacts/{id}",
+    params: { id: "[0-9]{1,20}" },
+  };
+  const [c] = parse({ ...hubspot, resources: { contacts } }, [{ group: "everyone", connector: "src", resources: ["contacts"], access: "write" }]).connectors;
+  const r = apiConfig(c!.config).resources.contacts!;
+  assert.deepEqual(r.item, { path: "/crm/v3/objects/contacts/{id}" });
+  assert.deepEqual(r.update, { path: "/crm/v3/objects/contacts/{id}", body: { properties: "$row" } });
+  assert.deepEqual(r.remove, { path: "/crm/v3/objects/contacts/{id}" });
+  // Without add, update or remove alone still allows a write grant; PUT is allowed, other methods aren't.
+  parse({ ...hubspot, resources: { contacts: { path: "/c", remove: "/c/{id}", params: { id: "[0-9]+" } } } }, [{ group: "everyone", connector: "src", resources: ["contacts"], access: "write" }]);
+  const with_ = (extra: Record<string, unknown>) => parse({ ...hubspot, resources: { contacts: { path: "/c", params: { id: "[0-9]+" }, ...extra } } });
+  assert.deepEqual(apiConfig(with_({ update: { path: "/c/{id}", method: "put" } }).connectors[0]!.config).resources.contacts!.update, { path: "/c/{id}", method: "PUT" });
+  assert.throws(() => with_({ update: { path: "/c/{id}", method: "DELETE" } }), /method should be PATCH \(the default\) or PUT/);
+  assert.throws(() => with_({ remove: "/c" }), /remove: path should have \{id\}/);
+  assert.throws(() => with_({ item: { path: "/c/{id}", body: {} } }), /item: unknown setting "body"/);
+  assert.throws(() => with_({ update: { path: "/c/{id}", body: { a: "fixed" } } }), /update.body should have \$row once/);
+  assert.throws(() => with_({ remove: "https://evil.com/c/{id}" }), /remove: path should be the API path/);
+  // {id} needs a pattern, like any placeholder.
+  assert.throws(() => parse({ ...hubspot, resources: { contacts: { path: "/c", remove: "/c/{id}" } } }), /\{id\} needs a pattern under params/);
+  // Builders are told.
+  assert.deepEqual(describeApiResource(r), {
+    changesRows: true, removesRows: true, params: { id: "[0-9]{1,20}" }, listNeeds: [],
+    api: { list: "GET /crm/v3/objects/contacts", update: "PATCH /crm/v3/objects/contacts/{id}", remove: "DELETE /crm/v3/objects/contacts/{id}" },
+  });
+});
+
+test("an id fills {id} encoded and must match its pattern, so it can't reach another path", () => {
+  const r = { path: "/c", update: { path: "/c/{id}" }, remove: { path: "/c/{id}" }, item: { path: "/c/{id}/full" }, params: { id: "[A-Za-z0-9-]{1,40}" } };
+  assert.deepEqual(bindParams(r, { id: "ab-12" }, "item"), { resource: { ...r, item: { path: "/c/ab-12/full" } } });
+  assert.deepEqual(bindParams(r, { id: "ab-12" }, "remove"), { resource: { ...r, remove: { path: "/c/ab-12" } } });
+  for (const id of ["../admin", "a/b", "a?x=1", "a#b", "%2e%2e", ""]) assert.ok("problem" in bindParams(r, { id }, "update"), id);
+});
