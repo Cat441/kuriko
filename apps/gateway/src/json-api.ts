@@ -5,7 +5,7 @@
 //
 // The credential goes only to base_url: every request, including next-page URLs the API itself hands
 // back, is checked against it, and redirects aren't followed (they'd carry the credential elsewhere).
-import { fillRow, pick, place, resolvePath, rowMatches, within, type ApiConfig, type ApiResource, type Row, type RowCondition } from "@kuriko/access";
+import { fillRow, mapFields, pick, place, resolvePath, rowMatches, within, type ApiConfig, type ApiResource, type Row, type RowCondition } from "@kuriko/access";
 import { MAX_ROWS } from "./max-rows.ts";
 
 /** The most pages one read follows. A read with a row rule can scan this many before giving up. */
@@ -84,7 +84,10 @@ export function createJsonApi(name: string, cfg: ApiConfig, cred: ApiCredential,
     return { out, link: res.headers.get("link") };
   }
 
-  /** The rows in one answer. Each is an object; anything else is put in { value }. */
+  /**
+   * The rows in one answer. Each is an object; anything else is put in { value }. With fields, each
+   * is only those fields, named as the resource says, before any row rule or mask sees it.
+   */
   function rowsOf(r: ApiResource, out: unknown, resource: string): Row[] {
     const list = pick(out, r.rows);
     if (!Array.isArray(list)) {
@@ -94,7 +97,7 @@ export function createJsonApi(name: string, cfg: ApiConfig, cred: ApiCredential,
       const keys = out && typeof out === "object" ? Object.keys(out).slice(0, 12).join(", ") : typeof out;
       throw new ApiError(502, `${name}'s answer for ${resource} has no list at ${r.rows ?? "the top"} (it has: ${keys}). Fix rows in policy.yaml.`);
     }
-    return list.map((x) => (x && typeof x === "object" && !Array.isArray(x) ? (x as Row) : { value: x }));
+    return list.map((x) => mapFields(x && typeof x === "object" && !Array.isArray(x) ? (x as Row) : { value: x }, r.fields) as Row);
   }
 
   return {
@@ -155,7 +158,7 @@ export function createJsonApi(name: string, cfg: ApiConfig, cred: ApiCredential,
       if (!url) throw new ApiError(400, `${resource}'s add path leaves ${cfg.base_url}.`);
       const { out } = await send("POST", url, fillRow(r.add.body, values));
       const row = pick(out, r.add.row);
-      return row && typeof row === "object" && !Array.isArray(row) ? (row as Row) : { value: row ?? null };
+      return mapFields(row && typeof row === "object" && !Array.isArray(row) ? (row as Row) : { value: row ?? null }, r.fields) as Row;
     },
   };
 }

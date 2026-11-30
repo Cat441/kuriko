@@ -100,7 +100,8 @@ ${groups}# Data sources tools can use. Credentials stay in Secret Manager under 
 #         path: /crm/v3/objects/contacts?limit=100&properties=email,firstname,lastname
 #         rows: results                                   # where the list is in the answer
 #         next: { cursor: paging.next.after, param: after }   # or link, { url: ... }, { page: page }
-#         add: { path: /crm/v3/objects/contacts, body: { properties: $row } }   # optional: lets tools add rows
+#         fields: { id: id, email: properties.email, name: properties.firstname }   # optional: plain names (tools get only these)
+#         add: { path: /crm/v3/objects/contacts, body: { properties: { email: $row.email, firstname: $row.name } } }   # optional: lets tools add rows ($row alone sends every value)
 #
 #   hubspot-personal:           # The same, each person signing in with their own HubSpot account
 #     name: HubSpot             # plain: Kuriko already says it uses each person's own account

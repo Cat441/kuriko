@@ -146,3 +146,33 @@ test("add: a resource without add is read-only, and a write is refused like a re
   await assert.rejects(createJsonApi("Acme", cfg({ contacts: moved }), { secret: "s" }, redirect.f).add("contacts", moved, {}), /doesn't follow redirects/);
   assert.equal(redirect.calls.length, 1);
 });
+
+test("fields: rows reach row rules (and tools) as plain names, with nothing else in them", async () => {
+  const r = { path: "/contacts", rows: "results", fields: { email: "properties.email", owner: "properties.hs_owner", lists: "lists.*.name" } };
+  const { f } = fake(() =>
+    Response.json({
+      results: [
+        { id: 1, properties: { email: "ana@acme.com", hs_owner: "bo@acme.com", phone: "+1 555" }, lists: [{ name: "VIP" }] },
+        { id: 2, properties: { email: "cy@acme.com", hs_owner: "di@acme.com", phone: "+1 556" }, lists: [] },
+      ],
+    }),
+  );
+  const api = createJsonApi("HubSpot", cfg({ contacts: r }), { secret: "s" }, f);
+  assert.deepEqual((await api.list("contacts", r)).rows, [
+    { email: "ana@acme.com", owner: "bo@acme.com", lists: ["VIP"] },
+    { email: "cy@acme.com", owner: "di@acme.com", lists: [] },
+  ]);
+  // A row rule names the plain field.
+  assert.deepEqual((await api.list("contacts", r, [{ owner: { any: ["bo@acme.com"], fold: true } }])).rows.map((x) => x.email), ["ana@acme.com"]);
+});
+
+test("fields: an add places each value with $row.<field>, and the new row comes back with the same names", async () => {
+  const r = {
+    path: "/contacts", rows: "results", fields: { id: "id", email: "properties.email", name: "properties.firstname" },
+    add: { path: "/contacts", body: { properties: { email: "$row.email", firstname: "$row.name", phone: "$row.phone" } } },
+  };
+  const { calls, f } = fake(() => Response.json({ id: "9", properties: { email: "ana@acme.com", firstname: "Ana", createdate: "2026-11-30" } }, { status: 201 }));
+  const row = await createJsonApi("HubSpot", cfg({ contacts: r }), { secret: "s" }, f).add("contacts", r, { email: "ana@acme.com", name: "Ana" });
+  assert.deepEqual(JSON.parse(String(calls[0]!.init.body)), { properties: { email: "ana@acme.com", firstname: "Ana" } });
+  assert.deepEqual(row, { id: "9", email: "ana@acme.com", name: "Ana" });
+});
