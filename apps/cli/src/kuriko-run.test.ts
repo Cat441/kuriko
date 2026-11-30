@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { isKurikoRun, type Answers } from "./config.ts";
 import { kurikoRunConfig, listInstallDirs, readConfig } from "./installs.ts";
-import { writeKurikoRunFolder } from "./kuriko-run.ts";
+import { installUrl, writeKurikoRunFolder } from "./kuriko-run.ts";
 import { checkSecretName } from "./secret.ts";
 
 const run = {
@@ -47,4 +47,13 @@ test("secret names: Secret Manager's rules, and never Kuriko's own", () => {
   assert.match(checkSecretName("has spaces")!, /letters, digits/);
   assert.match(checkSecretName("")!, /letters, digits/);
   assert.match(checkSecretName("../../etc")!, /letters, digits/);
+});
+
+test("provisioner calls only go to the provisioner this kuriko uses, whatever kuriko.json says", () => {
+  assert.equal(installUrl(run), "https://provision.kuriko.dev/v1/installs/d55440c3-8039-4e63-ba77-e112c3f90c2a");
+  assert.equal(installUrl({ ...run, managed: { ...run.managed, provisioner: "https://provision.kuriko.dev/" } }), installUrl(run));
+  // Someone who can commit to the installs repo points it elsewhere: refused, so no identity token goes there.
+  for (const provisioner of ["https://evil.example", "https://provision.kuriko.dev.evil.example", "http://provision.kuriko.dev"])
+    assert.throws(() => installUrl({ ...run, managed: { ...run.managed, provisioner } }), /only sends who you are there/, provisioner);
+  for (const installId of ["../../admin", "a/b", "x?y", ""]) assert.throws(() => installUrl({ ...run, managed: { ...run.managed, installId } }), /isn't one/, installId);
 });

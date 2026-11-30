@@ -88,6 +88,12 @@ export interface ManagedCustomer {
   mcp?: string;
 }
 
+/** Kuriko's provisioner. KURIKO_PROVISIONER_URL points a run at another (a test one, or a local one). */
+export const PROVISIONER = (process.env.KURIKO_PROVISIONER_URL || "https://provision.kuriko.dev").replace(/\/$/, "");
+
+/** An install's ID at the provisioner: letters, digits and dashes (a UUID today). */
+export const isInstallId = (s: string) => /^[A-Za-z0-9][A-Za-z0-9-]{0,63}$/.test(s);
+
 /** An install Kuriko's provisioner runs, as its customer's installs repo has it. */
 export type KurikoRun = Answers & { managed: ManagedCustomer & { installId: string; provisioner: string } };
 export const isKurikoRun = (a: Answers): a is KurikoRun => !!a.managed?.installId && !!a.managed.provisioner;
