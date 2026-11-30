@@ -179,3 +179,12 @@ test("milestoneChanged ignores the minutes alone", () => {
   assert.equal(milestoneChanged(reportBody(r), { ...r, minutes: 99 }), false);
   assert.equal(milestoneChanged(reportBody(r), { ...r, deploys: 1 }), true);
 });
+
+test("keeps at most the newest 20 unsent sessions from earlier runs", async () => {
+  const first = harness({ down: true });
+  let last = first;
+  for (let i = 0; i < 25; i++) await (last = harness({ file: first.file, down: true })).usage.failed("docker");
+  const s = saved(first.file);
+  assert.equal(s.sessions.length, 21, "20 earlier, and this run's");
+  assert.equal(s.sessions.at(-1)!.report.sessionId, JSON.parse(readFileSync(last.file, "utf8")).sessions.at(-1).report.sessionId);
+});

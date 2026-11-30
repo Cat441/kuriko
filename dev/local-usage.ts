@@ -20,6 +20,8 @@ export const SEND_EVERY_MS = 10 * 60_000;
 const SEND_TIMEOUT_MS = 3_000;
 /** Sessions kept in the file once sent, so the newest few can be looked at. */
 const KEEP_SENT = 10;
+/** Unsent sessions kept to send later: the newest, if Kuriko's service can't be reached for a while. */
+const KEEP_UNSENT = 20;
 
 /** Where startup stopped, when it did. */
 export type FailedAt = "dependencies" | "docker" | "ports" | "setup" | "start";
@@ -217,9 +219,10 @@ export function startLocalUsage(o: Options): LocalUsage {
   const save = () => {
     // Debug runs aren't saved: a later run would send them.
     if (setting === "debug") return;
-    // The newest sent sessions, and every unsent one.
-    const sent = state.sessions.filter((x) => x.sent !== null && x !== me);
-    state.sessions = state.sessions.filter((x) => x.sent === null || x === me || sent.slice(-KEEP_SENT).includes(x));
+    // The newest few sent sessions, and the newest unsent ones (to send later), and this one.
+    const sent = state.sessions.filter((x) => x.sent !== null && x !== me).slice(-KEEP_SENT);
+    const unsent = state.sessions.filter((x) => x.sent === null && x !== me).slice(-KEEP_UNSENT);
+    state.sessions = state.sessions.filter((x) => x === me || sent.includes(x) || unsent.includes(x));
     try {
       writeState(file, state);
     } catch {}
