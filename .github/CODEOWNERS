@@ -1,0 +1,3 @@
+# Who reviews what. The main ruleset requires a code owner's approval on every pull request, and an
+# author can't approve their own, so each change needs the other maintainer's review.
+* @nikhilol @TomKidner
