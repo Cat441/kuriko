@@ -1,6 +1,6 @@
-# What Kuriko's usage report sends
+# What Kuriko's usage reports send
 
-An install running Kuriko's released images sends Kuriko, the company, one small report a day. This page is the whole of it. If the code and this page disagree, that's a bug: please [report it](../SECURITY.md).
+An install running Kuriko's released images sends Kuriko, the company, one small report a day. Trying Kuriko on your own machine (`npm run try`) sends a different, anonymous one: [Trying Kuriko locally](#trying-kuriko-locally-npm-run-try). This page is the whole of both. If the code and this page disagree, that's a bug: please [report it](../SECURITY.md).
 
 ## The report
 
@@ -62,8 +62,47 @@ then `kuriko policy apply`. It takes effect at kuriko-web's next check: from the
 ## When there's no report
 
 - `usage_report: off` in `policy.yaml`.
-- Running Kuriko locally (`npm run try`).
+- Running Kuriko locally. `npm run try` sends its own report instead (below); kuriko-web and the gateway never do.
 - An install running images built from source.
+
+## Trying Kuriko locally (`npm run try`)
+
+`npm run try` sends Kuriko an anonymous report of how far that session of trying Kuriko got, so Kuriko can see whether trying it works and where people stop. It says so when it starts.
+
+```json
+{"format":1,"installId":"8f0e…","sessionId":"2b41…","version":"0.16.0","os":"darwin","node":24,"day":"2026-11-30","stage":"running","failedAt":null,"minutes":23,"stopped":true,"signedIn":true,"claudeConnected":true,"deploys":2,"deploysReady":1,"minutesToFirstDeploy":14,"published":1,"toolsOpened":1}
+```
+
+| Field | What it is |
+|---|---|
+| `format` | Which shape of report this is. Currently `1`. |
+| `installId` | A random ID made the first time `npm run try` runs on this machine, and kept in `~/.kuriko/local-usage.json`. It links one machine's sessions, so Kuriko can see whether people come back. Nothing else about the machine is in it. |
+| `sessionId` | A random ID for this run of `npm run try`. |
+| `version` | The checkout's Kuriko version. |
+| `os`, `node` | `darwin`, `linux` or `win32`, and Node's major version. |
+| `day` | The day the session started (UTC). |
+| `stage` | `starting`, `running`, or `failed`, when a step before Kuriko was up failed. |
+| `failedAt` | Which step: `dependencies`, `docker`, `ports`, `setup` or `start`. Otherwise `null`. |
+| `minutes` | How long the session has run, in whole minutes. |
+| `stopped` | Whether it was stopped (Ctrl-C, or the terminal closing). `false` can mean it's still running or was cut off. |
+| `signedIn` | Whether someone signed in to kuriko-web. |
+| `claudeConnected` | Whether an MCP client (Claude Code, say) signed in to the gateway. |
+| `deploys`, `deploysReady` | Deploys started, and those that finished. |
+| `minutesToFirstDeploy` | Minutes from the start to the first deploy, or `null`. |
+| `published` | Times a tool was published. |
+| `toolsOpened` | Published tools someone opened. |
+
+Everything is counted from the session's start, from Kuriko's own tables in the local database. There are no names, email addresses, tool names, tool contents, data source names, identity provider settings or data. Nothing else is in the request body, and Kuriko's service refuses a report holding any other field.
+
+**When it's sent.** A session is one report that's sent again as it changes: once Kuriko is up, when a field above changes (checked every 15 seconds), every 10 minutes while it runs, and when it stops or a step fails. Kuriko keeps only the newest copy of each session. Each copy is saved to `~/.kuriko/local-usage.json` before it's sent, and the next `npm run try` sends any session that didn't get through. A send waits 3 seconds at most (2 when stopping), and nothing depends on it.
+
+**Who it comes from.** No key or account: the report carries only the two random IDs. Kuriko's service also sees the address the request came from, as any web request does, and doesn't keep it with the report.
+
+**How long Kuriko keeps it.** 180 days from a session's last report. To have your machine's sessions deleted sooner, email [help@kuriko.dev](mailto:help@kuriko.dev) with the `installId` from `~/.kuriko/local-usage.json`.
+
+**Turning it off.** Run it as `KURIKO_TELEMETRY=off npm run try`, or set `DO_NOT_TRACK=1`. It's also off when `CI` is set. When it's off nothing is counted, saved or sent, and sessions saved earlier that didn't get through are dropped. `KURIKO_TELEMETRY=debug` prints each report instead of sending it.
+
+The code: [`dev/local-usage.ts`](../dev/local-usage.ts).
 
 ## Changes
 
