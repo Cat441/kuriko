@@ -27,6 +27,17 @@
 // $row is where the tool's values go; without a body they're sent as they are. row: where the new
 // row is in the answer (default: the answer).
 //
+// Many APIs nest a row's values (HubSpot's properties.email, Airtable's fields.Name). fields gives
+// them plain names, from where each is in a row (* for each item of a list). A resource with fields
+// hands tools only those fields, so masks and row rules name them, and nothing else in the row goes
+// out. In add's body, $row.<field> places one of the tool's values (left out when the tool gives none):
+//
+//       contacts:
+//         path: /crm/v3/objects/contacts
+//         rows: results
+//         fields: { id: id, email: properties.email, name: properties.firstname, lists: memberships.*.name }
+//         add: { path: /crm/v3/objects/contacts, body: { properties: { email: $row.email, firstname: $row.name } } }
+//
 // A resource whose address depends on what the tool is looking at names the parts under params, each
 // with the pattern a value must match in full. Tools pass values with kuriko.data(id, name, { ... }):
 //
@@ -72,6 +83,8 @@ export interface ApiResource {
   add?: ApiWrite;
   /** The {placeholders} in path and add.path, each with the pattern its value must match in full. */
   params?: Record<string, string>;
+  /** Plain names for a row's values, each from where it is in the row (dotted, * for each item of a list). */
+  fields?: Record<string, string>;
 }
 
 /** Each person's own sign-in. The client secret is the connector's secret. */
@@ -110,6 +123,11 @@ const MAX_BODY = 20_000;
 const PLACEHOLDER = /\{([a-z][a-z0-9_]{0,40})\}/g;
 const MAX_PARAM_PATTERN = 200;
 const MAX_PARAM_VALUE = 200;
+/** A field's name: what tools, masks and row rules call it. */
+const FIELD_NAME = /^[A-Za-z_][A-Za-z0-9_]{0,63}$/;
+/** Where a field is in a row: dotted, with * standing for each item of a list (not first). */
+const FIELD_PATH = /^[A-Za-z0-9_$@-]+(\.(\*|[A-Za-z0-9_$@-]+))*$/;
+const MAX_FIELDS = 100;
 
 /** The {placeholders} in a path, before any query. */
 const placeholders = (path: string) => [...path.split("?")[0]!.matchAll(PLACEHOLDER)].map((m) => m[1]!);
@@ -143,6 +161,7 @@ export function describeApiResource(r: ApiResource | undefined) {
   if (!r) return {};
   return {
     ...(r.add && { takesNewRows: true }),
+    ...(r.fields && { fields: Object.keys(r.fields) }),
     ...(r.params && {
       params: r.params,
       listNeeds: placeholders(r.path),
@@ -302,7 +321,7 @@ export function checkApi(c: Record<string, unknown>, at: string, perPerson: bool
         problems.push(`${rat} should be a path (e.g. /v1/contacts), or settings with a path.`);
         continue;
       }
-      for (const k of Object.keys(spec)) if (!["path", "method", "body", "rows", "next", "add", "params"].includes(k)) problems.push(`${rat}: unknown setting "${k}".`);
+      for (const k of Object.keys(spec)) if (!["path", "method", "body", "rows", "next", "add", "params", "fields"].includes(k)) problems.push(`${rat}: unknown setting "${k}".`);
       const out: ApiResource = { path: "" };
       const path = checkPath(spec.path, config.base_url, rat, "/crm/v3/objects/contacts?limit=100", problems);
       if (path) out.path = path;
@@ -332,6 +351,10 @@ export function checkApi(c: Record<string, unknown>, at: string, perPerson: bool
       }
       const params = checkParams(spec.params, out, rat, problems);
       if (params) out.params = params;
+      if (spec.fields !== undefined) {
+        const fields = checkFields(spec.fields, rat, problems);
+        if (fields) out.fields = fields;
+      }
       config.resources[name] = out;
     }
 
@@ -399,10 +422,25 @@ function checkPath(v: unknown, baseUrl: string, at: string, example: string, pro
   return path;
 }
 
-/** The places "$row" stands in a body template. */
-const rowSlots = (v: unknown): number =>
-  v === ROW ? 1 : Array.isArray(v) ? v.reduce((n: number, x) => n + rowSlots(x), 0) : isObject(v) ? Object.values(v).reduce((n: number, x) => n + rowSlots(x), 0) : 0;
+/** Every string in a body template (to find where $row and $row.<field> stand). */
+const strings = (v: unknown): string[] =>
+  typeof v === "string" ? [v] : Array.isArray(v) ? v.flatMap(strings) : isObject(v) ? Object.values(v).flatMap(strings) : [];
 const ROW = "$row";
+const ROW_FIELD = "$row.";
+
+/** Checks a resource's fields: plain names, each from a place in the row. */
+function checkFields(raw: unknown, at: string, problems: string[]): Record<string, string> | null {
+  if (!isObject(raw) || !Object.keys(raw).length) return void problems.push(`${at}.fields should map a plain name to where it is in each row, e.g. { email: properties.email }.`), null;
+  if (Object.keys(raw).length > MAX_FIELDS) return void problems.push(`${at}.fields: at most ${MAX_FIELDS} fields.`), null;
+  const out: Record<string, string> = {};
+  for (const [name, path] of Object.entries(raw)) {
+    if (!FIELD_NAME.test(name) || notData(name)) problems.push(`${at}.fields: "${name}" should be a plain name: letters, digits and _, not starting with a digit.`);
+    else if (typeof path !== "string" || !FIELD_PATH.test(path) || path.split(".").some(notData))
+      problems.push(`${at}.fields.${name} should say where it is in each row, e.g. properties.email, or labels.*.name for each item of a list.`);
+    else out[name] = path;
+  }
+  return Object.keys(out).length === Object.keys(raw).length ? out : null;
+}
 
 function checkWrite(raw: unknown, at: string, baseUrl: string, problems: string[]): ApiWrite | null {
   const spec = typeof raw === "string" ? { path: raw } : raw;
@@ -416,8 +454,15 @@ function checkWrite(raw: unknown, at: string, baseUrl: string, problems: string[
   if (spec.body !== undefined) {
     if (!isObject(spec.body)) problems.push(`${at}.body should be the JSON object sent, with $row where the tool's values go, e.g. { properties: $row }.`);
     else if (JSON.stringify(spec.body).length > MAX_BODY) problems.push(`${at}.body is too long.`);
-    else if (rowSlots(spec.body) !== 1) problems.push(`${at}.body should have $row exactly once, where the tool's values go (e.g. { properties: $row }).`);
-    else out.body = spec.body;
+    else {
+      const slots = strings(spec.body).filter((x) => x === ROW || x.startsWith(ROW_FIELD));
+      const whole = slots.filter((x) => x === ROW).length;
+      const bad = slots.find((x) => x !== ROW && (!FIELD_NAME.test(x.slice(ROW_FIELD.length)) || notData(x.slice(ROW_FIELD.length))));
+      if (bad) problems.push(`${at}.body: ${bad} should be $row.<field>, with the field's plain name.`);
+      else if (whole > 1 || (whole === 1 && slots.length > 1) || slots.length === 0)
+        problems.push(`${at}.body should have $row once, where all the tool's values go (e.g. { properties: $row }), or $row.<field> where each one goes (e.g. { properties: { email: $row.email } }).`);
+      else out.body = spec.body;
+    }
   }
   if (spec.row !== undefined && spec.row !== "") {
     if (typeof spec.row !== "string" || !DOTTED.test(spec.row)) problems.push(`${at}: row should say where the new row is in the answer, e.g. data.issueCreate.issue (or leave it out if the answer is the row).`);
@@ -426,12 +471,43 @@ function checkWrite(raw: unknown, at: string, baseUrl: string, problems: string[
   return path ? out : null;
 }
 
-/** The body for adding `row`: the template with $row replaced, or the row itself. */
+/**
+ * The body for adding `row`: the template with $row replaced by the tool's values, and each
+ * $row.<field> by that one value (left out when the tool gave none), or the row itself.
+ */
 export function fillRow(template: unknown, row: unknown): unknown {
   if (template === undefined) return row;
-  const fill = (v: unknown): unknown =>
-    v === ROW ? row : Array.isArray(v) ? v.map(fill) : isObject(v) ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, fill(x)])) : v;
-  return fill(template);
+  const gone = Symbol("left out");
+  const values = isObject(row) ? row : {};
+  const fill = (v: unknown): unknown => {
+    if (v === ROW) return row;
+    if (typeof v === "string" && v.startsWith(ROW_FIELD)) {
+      const k = v.slice(ROW_FIELD.length);
+      return !notData(k) && Object.hasOwn(values, k) && values[k] !== undefined ? values[k] : gone;
+    }
+    if (Array.isArray(v)) return v.map(fill).map((x) => (x === gone ? null : x));
+    if (isObject(v)) return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, fill(x)] as const).filter(([, x]) => x !== gone));
+    return v;
+  };
+  const out = fill(template);
+  return out === gone ? null : out;
+}
+
+/**
+ * A row as its resource's fields name it: only those fields, each from its place in the row (a list
+ * for a place with *), null where the row has nothing there. Without fields, the row as it is.
+ */
+export function mapFields(row: Record<string, unknown>, fields: Record<string, string> | undefined): Record<string, unknown> {
+  if (!fields) return row;
+  return Object.fromEntries(Object.entries(fields).map(([name, path]) => [name, at(row, path.split(".")) ?? null]));
+}
+
+/** The value at a path, following own properties only; * maps the rest of the path over a list. */
+function at(v: unknown, path: string[]): unknown {
+  const star = path.indexOf("*");
+  if (star === -1) return pick(v, path.join("."));
+  const list = star === 0 ? v : pick(v, path.slice(0, star).join("."));
+  return Array.isArray(list) ? list.map((x) => at(x, path.slice(star + 1)) ?? null) : undefined;
 }
 
 /** An `api` connector's stored config, typed. */

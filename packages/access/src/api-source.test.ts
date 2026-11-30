@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { bindParams, describeApiResource, fillRow, place, pick, resolvePath, unsafeUrl, within, type ApiConfig } from "./api-source.ts";
+import { apiConfig, bindParams, describeApiResource, fillRow, mapFields, place, pick, resolvePath, unsafeUrl, within, type ApiConfig } from "./api-source.ts";
 import { fileConnector, parsePolicy } from "./policy-file.ts";
 
 const ref = (name: string) => `projects/acme-1/secrets/${name}`;
@@ -142,8 +142,8 @@ test("add: a resource that takes new rows says how, and only those resources can
   assert.throws(() => parse(writable, [{ group: "everyone", connector: "src", resources: ["contacts", "owners"], access: "write" }]), /can't take new rows in owners/);
   const bad = (add: unknown) => parse({ ...hubspot, resources: { contacts: { path: "/c", add } } });
   assert.throws(() => bad({ path: "/c", method: "PUT" }), /always sent with POST/);
-  assert.throws(() => bad({ path: "/c", body: { properties: "values" } }), /\$row exactly once/);
-  assert.throws(() => bad({ path: "/c", body: { a: "$row", b: "$row" } }), /\$row exactly once/);
+  assert.throws(() => bad({ path: "/c", body: { properties: "values" } }), /should have \$row once/);
+  assert.throws(() => bad({ path: "/c", body: { a: "$row", b: "$row" } }), /should have \$row once/);
   assert.throws(() => bad({ path: "https://evil.com/c" }), /path should be the API path/);
   assert.throws(() => bad({ path: "/c", row: "not a path!" }), /row should say where the new row is/);
   // A shorthand path is fine; with no body the values are sent as they are.
@@ -225,4 +225,59 @@ test("params: a missing value says how to pass it", () => {
   const out = bindParams(r, {}, "list");
   assert.ok("problem" in out);
   assert.match(out.problem, /kuriko\.data\(connector, resource, \{ spreadsheet: \.\.\. \}\)/);
+});
+
+test("fields: plain names for nested values, * for each item of a list, and only those fields", () => {
+  const fields = { id: "id", email: "properties.email", name: "properties.firstname", lists: "memberships.*.name", missing: "properties.nope" };
+  const row = { id: "7", properties: { email: "ana@acme.test", firstname: "Ana", phone: "+44 7700 900000" }, memberships: [{ name: "VIP" }, { name: "EU" }, {}], secret: "x" };
+  // Nothing outside fields goes out: a mask or row rule names these, and the phone can't slip past one.
+  assert.deepEqual(mapFields(row, fields), { id: "7", email: "ana@acme.test", name: "Ana", lists: ["VIP", "EU", null], missing: null });
+  assert.equal(mapFields(row, undefined), row);
+  // A * over something that isn't a list is nothing there, and inherited properties are never read.
+  assert.deepEqual(mapFields({ memberships: "none" }, { lists: "memberships.*.name" }), { lists: null });
+  assert.deepEqual(mapFields({}, { x: "toString" }), { x: null });
+});
+
+test("fields: checked in the file, and a builder is told the names", () => {
+  const with_ = (fields: unknown) => parse({ ...hubspot, resources: { contacts: { path: "/crm/v3/objects/contacts", rows: "results", fields } } });
+  const [c] = with_({ email: "properties.email", lists: "memberships.*.name" }).connectors;
+  const r = apiConfig(c!.config).resources.contacts!;
+  assert.deepEqual(r.fields, { email: "properties.email", lists: "memberships.*.name" });
+  assert.deepEqual(describeApiResource(r), { fields: ["email", "lists"] });
+  // Row rules and masks can then name a field.
+  parse({ ...hubspot, resources: { contacts: { path: "/c", fields: { owner: "properties.hs_owner" } } } }, [
+    { group: "everyone", connector: "src", resources: ["contacts"], access: "read", rows: { owner: "$me" }, mask: ["owner"] },
+  ]);
+  for (const [bad, says] of [
+    [{}, /should map a plain name/],
+    [["email"], /should map a plain name/],
+    [{ "e-mail": "properties.email" }, /"e-mail" should be a plain name/],
+    [{ __proto__x: "a", ["__proto__"]: "a" }, /should be a plain name/],
+    [{ email: "properties..email" }, /fields.email should say where/],
+    [{ email: "*.email" }, /fields.email should say where/],
+    [{ email: "properties.constructor.x" }, /fields.email should say where/],
+    [{ email: 7 }, /fields.email should say where/],
+  ] as const)
+    assert.throws(() => with_(JSON.parse(JSON.stringify(bad))), says, JSON.stringify(bad));
+  assert.throws(() => with_(Object.fromEntries(Array.from({ length: 101 }, (_, k) => [`f${k}`, "a"]))), /at most 100 fields/);
+});
+
+test("$row.<field> places each of the tool's values; ones it doesn't give are left out", () => {
+  const body = { properties: { email: "$row.email", firstname: "$row.name", phone: "$row.phone" }, tags: ["$row.tag", "fixed"], source: "kuriko" };
+  assert.deepEqual(fillRow(body, { email: "ana@acme.test", name: "Ana", extra: "ignored" }), {
+    properties: { email: "ana@acme.test", firstname: "Ana" },
+    tags: [null, "fixed"],
+    source: "kuriko",
+  });
+  // Only the tool's own values: never something inherited.
+  assert.deepEqual(fillRow({ a: "$row.constructor", b: "$row.toString" }, {}), {});
+  // Checked in the file: $row once on its own, or $row.<field> wherever values go, never both.
+  const add = (b: unknown) => parse({ ...hubspot, resources: { contacts: { path: "/c", add: { path: "/c", body: b } } } });
+  add({ properties: { email: "$row.email", firstname: "$row.name" } });
+  add({ properties: "$row" });
+  assert.throws(() => add({ a: "$row", b: "$row.email" }), /should have \$row once/);
+  assert.throws(() => add({ a: "$row", b: "$row" }), /should have \$row once/);
+  assert.throws(() => add({ a: "fixed" }), /should have \$row once/);
+  assert.throws(() => add({ a: "$row.e-mail" }), /\$row\.e-mail should be \$row\.<field>/);
+  assert.throws(() => add({ a: "$row.__proto__" }), /should be \$row\.<field>/);
 });
