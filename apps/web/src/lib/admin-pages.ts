@@ -34,7 +34,8 @@ export function adminTarget(to: string | null | undefined): { path: AdminPath; h
   }
   if (u.origin !== "http://x" || !PATHS.has(u.pathname)) return null;
   const kept = new URLSearchParams();
-  for (const [k, v] of u.searchParams) if (KEEP[k]?.(v) && !kept.has(k)) kept.set(k, v);
+  // Own keys only: ?constructor=… or ?toString=… must not find Object's methods and be kept.
+  for (const [k, v] of u.searchParams) if (Object.hasOwn(KEEP, k) && KEEP[k]!(v) && !kept.has(k)) kept.set(k, v);
   return { path: u.pathname as AdminPath, href: kept.size ? `${u.pathname}?${kept}` : u.pathname };
 }
 

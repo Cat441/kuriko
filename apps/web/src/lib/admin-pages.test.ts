@@ -16,3 +16,9 @@ test("only the parameters a page takes survive, and never an old check", () => {
   assert.equal(adminHref("/admin/access", { check: "abc", as: "dan@co.com" }), "/admin/access?as=dan%40co.com");
   assert.equal(adminHref("/admin", { check: ["a", "b"] }), "/admin");
 });
+
+test("a parameter named after one of Object's methods is dropped, not kept", () => {
+  for (const k of ["constructor", "toString", "__proto__", "hasOwnProperty", "valueOf"])
+    assert.deepEqual(adminTarget(`/admin/people?${k}=x`), { path: "/admin/people", href: "/admin/people" }, k);
+  assert.deepEqual(adminTarget("/admin/people?constructor=x&as=dan@example.com"), { path: "/admin/people", href: "/admin/people?as=dan%40example.com" });
+});
