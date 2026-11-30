@@ -1,17 +1,15 @@
 // The admin pages, and the only places an admin check may send someone back to.
 
-// In the order the admin sidebar shows them, under their group's heading (none for Overview).
 export const ADMIN_PAGES = [
-  { path: "/admin", title: "Overview", group: null },
-  { path: "/admin/people", title: "People", group: "Access" },
-  { path: "/admin/access", title: "Access", group: "Access" },
-  { path: "/admin/data", title: "Data sources", group: "Access" },
-  { path: "/admin/requests", title: "Requests", group: "Access" },
-  { path: "/admin/tools", title: "Tools", group: "Tools" },
-  { path: "/admin/reviews", title: "Reviews", group: "Tools" },
-  { path: "/admin/analytics", title: "Analytics", group: "Tools" },
-  { path: "/admin/install", title: "Install", group: "Install" },
-  { path: "/admin/usage-report", title: "Usage report", group: "Install" },
+  { path: "/admin", title: "Overview" },
+  { path: "/admin/people", title: "People" },
+  { path: "/admin/access", title: "Access" },
+  { path: "/admin/data", title: "Data sources" },
+  { path: "/admin/requests", title: "Requests" },
+  { path: "/admin/reviews", title: "Reviews" },
+  { path: "/admin/tools", title: "Tools" },
+  { path: "/admin/install", title: "Install" },
+  { path: "/admin/usage-report", title: "Usage report" },
 ] as const;
 
 export type AdminPath = (typeof ADMIN_PAGES)[number]["path"];

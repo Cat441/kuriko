@@ -114,39 +114,3 @@ export async function toolFeedback(sql: Sql, toolId: string, days = 60): Promise
     select email, 'vote', at from tool_issue_votes
       where tool_id = ${toolId} and at > now() - make_interval(days => ${days})`)];
 }
-
-// ---------------------------------------------------------------- across every tool (Admin → Analytics)
-
-/** Every tool that isn't archived: what Admin → Analytics lists. */
-export async function activeTools(sql: Sql): Promise<{ id: string; name: string; ownerEmail: string; published: boolean; createdAt: Date }[]> {
-  return [...(await sql<{ id: string; name: string; ownerEmail: string; published: boolean; createdAt: Date }[]>`
-    select id, name, owner_email as "ownerEmail", live_revision is not null as published, created_at as "createdAt"
-    from tools where status = 'active' order by name`)];
-}
-
-/** Every tool's days of use from `since` on (archived tools' too), only what the page counts. */
-export async function allActivity(sql: Sql, since: string): Promise<{ toolId: string; email: string; day: string; actions: number; minutes: number }[]> {
-  return [...(await sql<{ toolId: string; email: string; day: string; actions: number; minutes: number }[]>`
-    select tool_id as "toolId", email, to_char(day, 'YYYY-MM-DD') as day, actions, minutes
-    from tool_activity where day >= ${since}::date and opens + actions + minutes > 0
-    order by day`)];
-}
-
-/** Each person's first day using any tool, and each tool's last day of use: ever, not just lately. */
-export async function firstAndLastDays(sql: Sql): Promise<{ firstDay: Map<string, string>; lastUsed: Map<string, string> }> {
-  const [first, last] = await Promise.all([
-    sql<{ email: string; day: string }[]>`
-      select email, to_char(min(day), 'YYYY-MM-DD') as day from tool_activity where opens + actions + minutes > 0 group by email`,
-    sql<{ toolId: string; day: string }[]>`
-      select tool_id as "toolId", to_char(max(day), 'YYYY-MM-DD') as day from tool_activity where opens + actions + minutes > 0 group by tool_id`,
-  ]);
-  return { firstDay: new Map(first.map((r) => [r.email, r.day])), lastUsed: new Map(last.map((r) => [r.toolId, r.day])) };
-}
-
-/** How many people have any tool open now (seen in the last `seconds`). */
-export async function hereAnywhere(sql: Sql, seconds = 90): Promise<number> {
-  const [r] = await sql<{ n: number }[]>`
-    select count(distinct email)::int as n from tool_activity
-    where day >= (now() - make_interval(secs => ${seconds}))::date and last_at > now() - make_interval(secs => ${seconds})`;
-  return r!.n;
-}

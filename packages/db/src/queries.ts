@@ -1,5 +1,5 @@
 import { withTeams, type Access, type AccessGroup, type Need, type PolicyConfig, type Principal, type Role, type ShareRole, type ToolShare } from "@kuriko/access";
-import type { PendingQuery, Row, Sql, TransactionSql } from "postgres";
+import type { Sql, TransactionSql } from "postgres";
 
 /** Everything resolvePrincipal needs, in two queries. */
 export async function loadPolicy(sql: Sql): Promise<PolicyConfig> {
@@ -601,50 +601,32 @@ export async function listRecords(
   ];
 }
 
-/**
- * Where a page of records ended: the last one's sort value as text (a time to the microsecond, or
- * the field's value, null when it has none) and its id.
- */
-export type RecordCursor = { key: string | null; id: string };
+/** Where a page of records ended: the last one's created time (to the microsecond) and id. */
+export type RecordCursor = { at: string; id: string };
 
 /**
- * One page of a collection and where the next starts (null on the last page). `order` is as for
- * listRecords (newest first by default); records with no value for the field come last, and ties go
- * by id in the same direction. Paging is by value, not offset, so records added while someone pages
- * never make a page repeat or skip one that was already there.
+ * One page of a collection, newest first, and where the next starts (null on the last page).
+ * Records added while someone pages land ahead of the cursor, so no page repeats or skips one.
  */
 export async function listRecordPage(
   sql: Sql,
   toolId: string,
   collection: string,
-  q: { where?: Record<string, unknown>; search?: string; order?: string; limit: number; after?: RecordCursor },
+  q: { where?: Record<string, unknown>; search?: string; limit: number; after?: RecordCursor },
 ): Promise<{ records: ToolRecord[]; next: RecordCursor | null }> {
-  const desc = q.order?.startsWith("-") ?? true;
-  const field = q.order?.replace(/^-/, "") ?? "createdAt";
-  const time = field === "createdAt" ? sql`created_at` : field === "updatedAt" ? sql`updated_at` : null;
-  const by = time ?? sql`(data->>${field})`;
-  const dir = desc ? sql`desc` : sql`asc`;
-  // The cursor's value goes in as text: typed as a timestamp, the driver would make it a Date and
+  // The cursor's time goes in as text: typed as a timestamp, the driver would make it a Date and
   // drop the microseconds, skipping every record in the same millisecond.
-  const value = (v: string) => (time ? sql`${v}::text::timestamptz` : sql`${v}::text`);
-  const past = (a: PendingQuery<Row[]>, b: PendingQuery<Row[]>) => (desc ? sql`${a} < ${b}` : sql`${a} > ${b}`);
-  const a = q.after;
-  const after = !a
-    ? sql``
-    : a.key === null
-      ? sql`and ${by} is null and ${past(sql`id`, sql`${a.id}`)}`
-      : sql`and (${past(by, value(a.key))} or (${by} = ${value(a.key)} and ${past(sql`id`, sql`${a.id}`)}) or ${by} is null)`;
-  const rows = await sql<(ToolRecord & { key: string | null })[]>`
-    select id, data, created_by as "createdBy", created_at as "createdAt", updated_by as "updatedBy", updated_at as "updatedAt", ${by}::text as key
+  const rows = await sql<(ToolRecord & { at: string })[]>`
+    select id, data, created_by as "createdBy", created_at as "createdAt", updated_by as "updatedBy", updated_at as "updatedAt", created_at::text as at
     from tool_records
     where tool_id = ${toolId} and collection = ${collection}
     ${recordFilter(sql, q)}
-    ${after}
-    order by ${by} ${dir} nulls last, id ${dir}
+    ${q.after ? sql`and (created_at, id) < (${q.after.at}::text::timestamptz, ${q.after.id})` : sql``}
+    order by created_at desc, id desc
     limit ${q.limit + 1}`;
-  const records = rows.slice(0, q.limit).map(({ key: _, ...r }) => r);
+  const records = rows.slice(0, q.limit).map(({ at: _, ...r }) => r);
   const last = rows[q.limit - 1];
-  return { records, next: rows.length > q.limit && last ? { key: last.key, id: last.id } : null };
+  return { records, next: rows.length > q.limit && last ? { at: last.at, id: last.id } : null };
 }
 
 const recordFilter = (sql: Sql, q: { where?: Record<string, unknown>; search?: string }) => sql`

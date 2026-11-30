@@ -21,31 +21,6 @@ export const MAX_ADD = 100;
 export const MAX_ADDS_PER_DAY = 1000;
 /** How many records one person changes from Claude in 24 hours, across every tool (undone ones count). */
 export const MAX_CHANGES_PER_DAY = 1000;
-
-/**
- * A page's next, opaque to whoever pages (Claude, or a tool's page): where the page ended, and the
- * order it was read in, so it's only taken back for that order. Base64url JSON.
- */
-export function writeCursor(c: { key: string | null; id: string }, order = "-createdAt"): string {
-  return Buffer.from(JSON.stringify([c.key, c.id, order])).toString("base64url");
-}
-
-const TIME = /^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d(\.\d{1,6})?[+-]\d\d(:\d\d)?$/;
-
-/** The cursor in a next this order gave, or null for anything else. */
-export function readCursor(s: string, order = "-createdAt"): { key: string | null; id: string } | null {
-  try {
-    const [key, id, was] = JSON.parse(Buffer.from(s, "base64url").toString("utf8"));
-    if (was !== order || typeof id !== "string" || !/^r_[0-9a-f]{12}$/.test(id)) return null;
-    // Times are never empty, and go back into the query as timestamps.
-    const time = /^-?(createdAt|updatedAt)$/.test(order);
-    if (time ? !(typeof key === "string" && TIME.test(key)) : !(key === null || (typeof key === "string" && key.length <= MAX_RECORD_BYTES))) return null;
-    return { key, id };
-  } catch {
-    return null;
-  }
-}
-
 const MAX_COLLECTIONS = 20;
 const MAX_FIELDS = 60;
 const MAX_CHOICES = 50;

@@ -529,17 +529,14 @@ describe("gateway", () => {
     const d = await as("dan");
     await d.call("register_tool", { id: "cursors", name: "Cursors", description: "x", needs: [], collections: { items: { fields: { title: "string" } } } });
     const cursor = (v: unknown) => Buffer.from(JSON.stringify(v)).toString("base64url");
-    const good = ["2026-11-25 10:00:00.123456+00", "r_0123456789ab", "-createdAt"];
+    const good = ["2026-11-25 10:00:00.123456+00", "r_0123456789ab"];
     assert.equal((await d.call("read_tool_records", { id: "cursors", collection: "items", after: cursor(good) })).error, false, "a real one reads");
     for (const bad of [
-      ["2026-11-25", good[1], good[2]], // a date isn't a time
-      ["2026-11-25 10:00:00.123456+00; drop table tools", good[1], good[2]],
-      [good[0], "r_xyz", good[2]],
-      [good[0], 7, good[2]],
-      [1764064800, good[1], good[2]],
-      [null, good[1], good[2]], // a time is never empty
-      [good[0], good[1], "title"], // a next from a tool page listing in another order
-      [good[0], good[1]], // from before nexts kept their order
+      ["2026-11-25", good[1]], // a date isn't a time
+      ["2026-11-25 10:00:00.123456+00; drop table tools", good[1]],
+      [good[0], "r_xyz"],
+      [good[0], 7],
+      [1764064800, good[1]],
       [good[0]],
     ]) {
       const r = await d.call("read_tool_records", { id: "cursors", collection: "items", after: cursor(bad) });
@@ -947,27 +944,6 @@ describe("gateway", () => {
     assert.deepEqual(await list(""), ["Cy", "Ben", "Ana"]); // newest first
     assert.deepEqual(await list(`?where=${encodeURIComponent(JSON.stringify({ status: "replied" }))}&order=name`), ["Ben", "Cy"]);
     assert.deepEqual(await list(`?limit=1&order=createdAt`), ["Ana"]);
-
-    // Past one page: next leads to the page after it, in any order, records with no value last.
-    const nameless = await (await add({ status: "nameless" })).json();
-    const pages = async (q: string) => {
-      const names: (string | null)[] = [];
-      for (let after = ""; ; ) {
-        const r = await (await kuriko(`store/contacts?limit=1${q}${after && `&after=${encodeURIComponent(after)}`}`)).json();
-        names.push(...r.records.map((x: { name?: string }) => x.name ?? null));
-        if (!r.next) return names;
-        after = r.next;
-      }
-    };
-    assert.deepEqual(await pages(""), [null, "Cy", "Ben", "Ana"]); // newest first
-    assert.deepEqual(await pages("&order=name"), ["Ana", "Ben", "Cy", null]);
-    assert.deepEqual(await pages("&order=-name"), ["Cy", "Ben", "Ana", null]);
-    assert.deepEqual(await pages("&order=updatedAt"), ["Ana", "Ben", "Cy", null]);
-    // A next is only taken back for the order that gave it.
-    const first = await (await kuriko("store/contacts?limit=1")).json();
-    assert.equal((await kuriko(`store/contacts?order=name&after=${encodeURIComponent(first.next)}`)).status, 400);
-    assert.equal((await kuriko("store/contacts?after=nonsense")).status, 400);
-    assert.equal((await kuriko(`store/contacts/${nameless.id}`, { method: "DELETE" })).status, 200);
 
     const updated = await (await kuriko(`store/contacts/${a.id}`, { method: "PATCH", body: JSON.stringify({ status: "interviewed", name: null, note: "great call" }) })).json();
     assert.deepEqual([updated.status, updated.name, updated.note, updated.createdBy], ["interviewed", undefined, "great call", "dan@kuriko.test"]);

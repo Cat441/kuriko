@@ -8,7 +8,7 @@ import { UserMenu } from "@/components/user-menu.tsx";
 export function AppHeader({ p, inAdmin = false }: { p: Principal; inAdmin?: boolean }) {
   return (
     <header className="sticky top-0 z-20 border-b bg-background/70 backdrop-blur-md supports-[backdrop-filter]:bg-background/50">
-      <nav className={cx("mx-auto flex h-14 items-center justify-between px-6", inAdmin ? "max-w-7xl" : "max-w-5xl")}>
+      <nav className="mx-auto flex h-14 max-w-5xl items-center justify-between px-6">
         <Link href="/" aria-label="Kuriko home">
           <KurikoLogo animated className="text-xl" />
         </Link>

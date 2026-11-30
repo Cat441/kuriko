@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { collectionsInput, collectionsUsed, knownFields, readCursor, recordProblems, undeclaredCollections, writeCursor } from "./collections.ts";
+import { collectionsInput, collectionsUsed, knownFields, recordProblems, undeclaredCollections } from "./collections.ts";
 
 const people = {
   fields: { name: "string", email: "string", employees: "number", warm: "boolean", met: "date", tags: "list", stage: ["lead", "contacted"] },
@@ -74,21 +74,4 @@ test("a tool declares at most 20 collections of at most 60 fields each", () => {
   assert.match(collectionsInput.safeParse(collections(21)).error?.issues.map((i) => i.message).join("|") ?? "", /At most 20 collections/);
   assert.ok(collectionsInput.safeParse({ people: { fields: fields(60) } }).success);
   assert.match(collectionsInput.safeParse({ people: { fields: fields(61) } }).error?.issues.map((i) => i.message).join("|") ?? "", /At most 60 fields/);
-});
-
-test("a page's next is only taken back for the order it was read in", () => {
-  const at = { key: "2026-11-30 12:00:00.123456+00", id: "r_0123456789ab" };
-  assert.deepEqual(readCursor(writeCursor(at)), at); // newest first by default
-  assert.deepEqual(readCursor(writeCursor(at, "updatedAt"), "updatedAt"), at);
-  assert.equal(readCursor(writeCursor(at), "name"), null); // another order's next
-  assert.equal(readCursor(writeCursor(at, "-name"), "name"), null); // the other direction
-  // A field's value can be anything a record holds, or nothing; a time can't.
-  assert.deepEqual(readCursor(writeCursor({ key: "Ana", id: at.id }, "name"), "name"), { key: "Ana", id: at.id });
-  assert.deepEqual(readCursor(writeCursor({ key: null, id: at.id }, "-name"), "-name"), { key: null, id: at.id });
-  assert.equal(readCursor(writeCursor({ key: null, id: at.id })), null);
-  assert.equal(readCursor(writeCursor({ key: "Ana", id: at.id }, "createdAt"), "createdAt"), null);
-  // Anything else is refused, not passed to the database.
-  assert.equal(readCursor(writeCursor({ key: at.key, id: "r_x' or 1=1" })), null);
-  assert.equal(readCursor("not a cursor"), null);
-  assert.equal(readCursor(Buffer.from(JSON.stringify([at.key, at.id])).toString("base64url")), null); // a next from before orders were kept
 });
