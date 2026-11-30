@@ -3,6 +3,7 @@
 // change; apply makes the install match it. Both run inside the cloud, through the migrate job, so the
 // admin's machine needs no database access. Secrets stay in Secret Manager; the file only names them.
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { readIfExists, writeNew } from "./files.ts";
 import { join } from "node:path";
 import { parse, YAMLParseError } from "yaml";
 import {
@@ -211,12 +212,14 @@ export async function pullPolicy(opts: { dir?: string; yes?: boolean }) {
   const applied = await spinning(`Getting ${a.project}'s ${POLICY_FILE} from Kuriko`, () => remotePolicy(a));
   if (!applied) throw new Error(`${a.project} hasn't applied a ${POLICY_FILE} yet.`);
   const file = join(dir, POLICY_FILE);
-  const mine = existsSync(file) ? readFileSync(file, "utf8") : null;
+  const mine = readIfExists(file);
   if (mine === applied) return done(`${shortPath(file)} is what ${a.project} has applied`);
   if (mine !== null && !opts.yes && !(await confirm(`${shortPath(file)} differs from what ${a.project} has applied. Replace it (your changes there are lost unless they're committed)?`, false))) {
     say("Left as it was.");
     return;
   }
+  // Not over changes made while this asked.
+  if (readIfExists(file) !== mine) throw new Error(`${shortPath(file)} changed while this asked, so it was left as it is. Run kuriko policy pull again.`);
   writeFileSync(file, applied);
   done(`${shortPath(file)} is what ${a.project} has applied. Change it, then: kuriko policy plan`);
   await offerCommit([file], `Policy for ${a.project}, as applied`);
@@ -233,17 +236,19 @@ export async function policy(mode: "plan" | "apply", opts: { dir?: string; yes?:
   done(`Install ${bold(a.project)} ${dim(`(${shortPath(dir)}${remote ? ", run by Kuriko" : ""})`)}`);
 
   const file = join(dir, POLICY_FILE);
-  if (remote && !existsSync(file)) throw new Error(`There's no ${POLICY_FILE} in ${shortPath(dir)}. Get the one ${a.project} has applied first: kuriko policy pull --dir ${a.project}`);
-  if (!existsSync(file)) {
-    writeFileSync(file, renderPolicyFile(a));
-    throw new Error(
-      `${a.project} had no ${POLICY_FILE}, so one was started at ${shortPath(file)} with just the two roles.\n` +
-        "  Add any data sources and access this install already has (the plan would remove them otherwise), then run this again.",
-    );
+  let text = readIfExists(file);
+  if (text === null) {
+    if (remote) throw new Error(`There's no ${POLICY_FILE} in ${shortPath(dir)}. Get the one ${a.project} has applied first: kuriko policy pull --dir ${a.project}`);
+    if (writeNew(file, renderPolicyFile(a)))
+      throw new Error(
+        `${a.project} had no ${POLICY_FILE}, so one was started at ${shortPath(file)} with just the two roles.\n` +
+          "  Add any data sources and access this install already has (the plan would remove them otherwise), then run this again.",
+      );
+    // Made by something else just now: read that one.
+    text = readFileSync(file, "utf8");
   }
 
   step(`Reading ${POLICY_FILE}`);
-  const text = readFileSync(file, "utf8");
   const want = readPolicyFile(text, a.project);
   const n = (k: number, one: string) => `${k} ${one}${k === 1 ? "" : "s"}`;
   done(`${n(want.roles.length, "role rule")}, ${n(want.connectors.length, "data source")}, ${n(want.grants.length, "grant")}, ${n(want.clients.length, "AI app")}`);
@@ -478,7 +483,7 @@ export async function ensureSecretAccess(a: Answers, dir: string) {
  */
 export async function applyInitialPolicy(a: Answers, dir: string, groups = "") {
   const file = join(dir, POLICY_FILE);
-  if (!existsSync(file)) writeFileSync(file, renderPolicyFile(a, groups));
+  writeNew(file, renderPolicyFile(a, groups));
   const want = readPolicyFile(readFileSync(file, "utf8"), a.project);
   const payload = Buffer.from(JSON.stringify(want)).toString("base64");
   const plan = await task<Plan>(a, "Reading the install's access, in the cloud", ["policy-plan", payload]);

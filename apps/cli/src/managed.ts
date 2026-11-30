@@ -8,6 +8,7 @@
 // Upgrade, list, policy and destroy work on managed installs as on any other.
 import { randomInt } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { readIfExists, writeNew } from "./files.ts";
 import { join } from "node:path";
 import { DEFAULT_CLIENTS } from "@kuriko/access";
 import { isEmail, isIssuer, isOidcClientId, urls, type Answers, type OidcIdp } from "./config.ts";
@@ -116,8 +117,9 @@ async function pickManaged(): Promise<string | null> {
 /** Where customer projects go: managed.json at the top of the installs repo, asked for once. */
 async function managedSettings(root: string): Promise<ManagedSettings> {
   const file = join(root, MANAGED_SETTINGS);
-  if (existsSync(file)) {
-    const s = parseManagedSettings(readFileSync(file, "utf8"));
+  const saved = readIfExists(file);
+  if (saved !== null) {
+    const s = parseManagedSettings(saved);
     done(`Customer projects go in folder ${s.folder}, billed to ${s.billing} ${dim(`(${MANAGED_SETTINGS})`)}`);
     return s;
   }
@@ -133,7 +135,8 @@ async function managedSettings(root: string): Promise<ManagedSettings> {
   if (!accounts.length) throw new Error("No open billing account. Create one at https://console.cloud.google.com/billing, then run this again.");
   const billing = await choose("Billing account for customer projects:", accounts.map((b) => ({ label: b.name, value: b, hint: b.id })));
   const s: ManagedSettings = { org: org.id, folder: folder.id, billing: billing.id };
-  writeFileSync(file, JSON.stringify(s, null, 2) + "\n");
+  // Not over one saved while this asked (another kuriko managed, or a git pull).
+  if (!writeNew(file, JSON.stringify(s, null, 2) + "\n")) throw new Error(`${MANAGED_SETTINGS} was saved by something else while this asked. Run this again to use it.`);
   done(`Saved ${MANAGED_SETTINGS}`);
   await offerCommit([file], "Where managed installs go");
   return s;
