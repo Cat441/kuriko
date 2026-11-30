@@ -2,11 +2,11 @@
 // it's saved before it's sent, so a run cut off mid-session is sent by the next one.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, existsSync } from "node:fs";
+import { mkdtempSync, readFileSync, existsSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Sql } from "@kuriko/db";
-import { milestoneChanged, reportBody, settingFrom, startLocalUsage, type LocalReport, type SessionCounts } from "./local-usage.ts";
+import { checkReport, milestoneChanged, reportBody, settingFrom, startLocalUsage, type LocalReport, type SessionCounts } from "./local-usage.ts";
 
 const FIELDS = ["format", "installId", "sessionId", "version", "os", "node", "day", "stage", "failedAt", "minutes", "stopped", "signedIn", "mcpConnected", "mcpClients", "deploys", "deploysReady", "minutesToFirstDeploy", "published", "toolsOpened"];
 
@@ -198,4 +198,38 @@ test("names MCP clients Kuriko knows, and only those", async () => {
   assert.equal(last.mcpConnected, true);
   assert.deepEqual(last.mcpClients, ["claude-code", "codex", "cursor", "other"]);
   assert.doesNotMatch(JSON.stringify(last), /acme/);
+});
+
+test("a saved report that doesn't check out is dropped, never sent", async () => {
+  const cut = harness({ down: true });
+  await cut.usage.failed("docker");
+  const s = saved(cut.file);
+  const good = s.sessions[0]!.report;
+  const other = "00000000-0000-4000-8000-000000000000";
+  s.sessions = [
+    { report: { ...good, version: "secret: hunter2 hunter2 hunter2 hunter2 hunter2" }, sent: null },
+    { report: { ...good, sessionId: other, extra: "x" } as LocalReport, sent: null },
+    { report: { ...good, sessionId: other, deploys: -1 }, sent: null },
+    { report: { ...good, sessionId: other, installId: "11111111-1111-4111-8111-111111111111" }, sent: null },
+    { report: { ...good, sessionId: other, mcpClients: ["https://tools.acme.com/client.json"] }, sent: null },
+    { report: good, sent: null },
+  ];
+  writeFileSync(cut.file, JSON.stringify(s));
+  const next = harness({ file: cut.file });
+  await next.usage.catchUp();
+  assert.deepEqual(next.sent.map((r) => r.sessionId), [good.sessionId]);
+  assert.doesNotMatch(readFileSync(cut.file, "utf8"), /hunter2|acme|extra/);
+});
+
+test("a state file that isn't one is started over", () => {
+  const h = harness();
+  writeFileSync(h.file, JSON.stringify({ installId: "not-a-uuid", sessions: [] }));
+  const next = harness({ file: h.file });
+  assert.match(saved(h.file).installId, /^[0-9a-f-]{36}$/);
+  assert.match(next.logs[0]!, /No names, tool contents or data/, "treated as a first run");
+});
+
+test("checkReport accepts what this run makes", () => {
+  const h = harness();
+  assert.ok(checkReport(saved(h.file).sessions[0]!.report));
 });

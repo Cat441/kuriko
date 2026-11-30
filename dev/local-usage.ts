@@ -129,13 +129,64 @@ export function defaultStateFile() {
   return join(homedir(), ".kuriko", "local-usage.json");
 }
 
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+const int = (max: number) => (v: unknown): v is number => Number.isInteger(v) && (v as number) >= 0 && (v as number) <= max;
+const bool = (v: unknown): v is boolean => typeof v === "boolean";
+const str = (re: RegExp) => (v: unknown): v is string => typeof v === "string" && re.test(v);
+const oneOf = <T>(...values: T[]) => (v: unknown): v is T => values.includes(v as T);
+const FAILED_AT: FailedAt[] = ["dependencies", "docker", "ports", "setup", "start"];
+
+/** Each field's shape: the same rules Kuriko's service checks a report against. */
+const SHAPE: { [K in keyof LocalReport]: (v: unknown) => boolean } = {
+  format: oneOf(1),
+  installId: str(UUID),
+  sessionId: str(UUID),
+  version: str(/^[0-9A-Za-z.+-]{1,40}$/),
+  os: str(/^[a-z0-9]{1,16}$/),
+  node: int(99),
+  day: str(/^\d{4}-\d{2}-\d{2}$/),
+  stage: oneOf("starting", "running", "failed"),
+  failedAt: (v) => v === null || oneOf(...FAILED_AT)(v),
+  minutes: int(1_000_000),
+  stopped: bool,
+  signedIn: bool,
+  mcpConnected: bool,
+  mcpClients: (v) => Array.isArray(v) && v.length <= 16 && v.every((c, i) => str(/^[a-z0-9-]{1,32}$/)(c) && (i === 0 || c > v[i - 1])),
+  deploys: int(100_000),
+  deploysReady: int(100_000),
+  minutesToFirstDeploy: (v) => v === null || int(1_000_000)(v),
+  published: int(100_000),
+  toolsOpened: int(100_000),
+};
+
+/**
+ * A report as it should be, or null. Reports saved by earlier runs pass through this before they're
+ * sent: the file is outside this checkout, so anything could have written to it.
+ */
+export function checkReport(v: unknown): LocalReport | null {
+  if (!v || typeof v !== "object" || Array.isArray(v)) return null;
+  const r = v as Record<string, unknown>;
+  const keys = Object.keys(SHAPE) as (keyof LocalReport)[];
+  if (Object.keys(r).length !== keys.length || !keys.every((k) => Object.hasOwn(r, k) && SHAPE[k](r[k]))) return null;
+  return JSON.parse(reportBody(r as unknown as LocalReport)) as LocalReport;
+}
+
+/** The saved state, keeping only sessions whose reports check out and belong to this machine's ID. */
 function readState(file: string): StateFile | null {
+  let raw: unknown;
   try {
-    const s = JSON.parse(readFileSync(file, "utf8")) as StateFile;
-    return typeof s.installId === "string" && Array.isArray(s.sessions) ? s : null;
+    raw = JSON.parse(readFileSync(file, "utf8"));
   } catch {
     return null;
   }
+  const s = raw as { installId?: unknown; sessions?: unknown };
+  if (!str(UUID)(s?.installId) || !Array.isArray(s.sessions)) return null;
+  const sessions: StoredSession[] = [];
+  for (const x of s.sessions as { report?: unknown; sent?: unknown }[]) {
+    const report = checkReport(x?.report);
+    if (report && report.installId === s.installId && (x.sent === null || typeof x.sent === "string")) sessions.push({ report, sent: x.sent as string | null });
+  }
+  return { installId: s.installId, sessions };
 }
 
 function writeState(file: string, s: StateFile) {
@@ -245,7 +296,9 @@ export function startLocalUsage(o: Options): LocalUsage {
   };
 
   const send = async (s: StoredSession, timeoutMs = SEND_TIMEOUT_MS) => {
-    const body = reportBody(s.report);
+    const report = checkReport(s.report);
+    if (!report) return;
+    const body = reportBody(report);
     if (setting === "debug") {
       log(`[usage] would send: ${body}`);
       return;
