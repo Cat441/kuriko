@@ -5,6 +5,7 @@
 // (Kuriko's own service) does the rest, and this shows what it's doing as it goes.
 // No folder, Terraform, Docker or Google Cloud bill needed here. Run it again to pick up where it
 // stopped: Kuriko knows the install by the access key.
+import { randomInt } from "node:crypto";
 import { DEFAULT_CLIENTS, KNOWN_CLIENTS } from "@kuriko/access";
 import { isClientId, type Answers, type KurikoRun } from "./config.ts";
 import { CommandError, has } from "./exec.ts";
@@ -240,7 +241,7 @@ async function signIn(api: Api, h: Hosted, admin: string, domain: string) {
     if (!orgs.length) throw new Error(`${admin} can't see a Google Cloud organization. Sign in with a Workspace admin account.`);
     const org = await choose("Organization:", orgs.map((o) => ({ label: o.name, value: o, hint: o.id })));
     for (;;) {
-      project = `kuriko-signin-${Math.floor(1000 + Math.random() * 9000)}`;
+      project = `kuriko-signin-${randomInt(1000, 10000)}`;
       try {
         await spinning(`Creating ${project}`, () => gcp.createSigninProject(project!, org.id));
         break;
