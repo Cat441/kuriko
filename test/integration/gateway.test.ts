@@ -38,9 +38,21 @@ let connections: Connections;
 /** Stands in for a per-person API (a CRM): its OAuth token endpoint, and its API for whoever holds a live token. */
 const crmTokens = new Map<string, string>(); // token -> whose
 const crmCalls: { auth: string; path: string }[] = [];
+/** A shared CRM's deals, by id, each with an owner: what the update and remove tests change. */
+const sharedDeals = new Map<string, { id: string; props: Record<string, unknown> }>();
 const fakeCrm: typeof fetch = async (input, init) => {
   const url = new URL(String(input));
   const auth = new Headers(init?.headers).get("authorization") ?? "";
+  if (url.host === "shared.crm.example") {
+    crmCalls.push({ auth, path: `${init?.method ?? "GET"} ${url.pathname}` });
+    if (auth !== "Bearer crm-shared-key") return Response.json({ message: "API token is invalid." }, { status: 401 });
+    if (url.pathname === "/deals") return Response.json({ results: [...sharedDeals.values()] });
+    const deal = sharedDeals.get(url.pathname.slice("/deals/".length));
+    if (!deal) return Response.json({ message: "No such deal." }, { status: 404 });
+    if (init?.method === "DELETE") return sharedDeals.delete(deal.id), new Response(null, { status: 204 });
+    if (init?.method === "PATCH") Object.assign(deal.props, JSON.parse(String(init.body)).props);
+    return Response.json(deal);
+  }
   if (url.pathname === "/oauth/token") {
     const body = Object.fromEntries(new URLSearchParams(String(init?.body)));
     if (auth !== `Basic ${Buffer.from("crm-client-123:crm-client-secret").toString("base64")}`) return Response.json({ error: "invalid_client" }, { status: 401 });
@@ -145,6 +157,7 @@ before(async () => {
   // A second copy of the demo database's credential, named the way a security team names them on GCP.
   secrets["kuriko-connector-demo"] = secrets["connectors/demo-db"];
   secrets["connectors/crm-oauth"] = "crm-client-secret";
+  secrets["connectors/crm-shared"] = "crm-shared-key";
   cloud = createLocalAdapter({ secrets, baseUrl: `http://127.0.0.1:${(tool.address() as AddressInfo).port}` });
   connections = createConnections({ sql: gatewaySql, cloud, fetch: fakeCrm, redirectUri: () => `${gw.url}/connect/callback` });
   connectors = createConnectorReader(cloud.secrets, { connections, apiFetch: fakeCrm });
@@ -1546,6 +1559,86 @@ describe("gateway", () => {
     } finally {
       await sql`delete from grants where connector_id = 'sheets-mine'`;
       await sql`delete from connectors where id = 'sheets-mine'`;
+    }
+  });
+
+  test("changing and removing rows: a row rule on the write grant decides which rows, checked before and after", async () => {
+    const config = (item: boolean) => ({
+      base_url: "https://shared.crm.example",
+      resources: {
+        deals: {
+          path: "/deals", rows: "results",
+          fields: { id: "id", owner: "props.owner", stage: "props.stage" },
+          ...(item && { item: { path: "/deals/{id}" } }),
+          update: { path: "/deals/{id}", body: { props: "$row" } },
+          remove: { path: "/deals/{id}" },
+          params: { id: "d[0-9]{1,6}" },
+        },
+      },
+    });
+    await sql`insert into connectors (id, name, kind, credential_mode, secret_ref, config) values ('crm-shared', 'CRM', 'api', 'service', 'connectors/crm-shared', ${sql.json(config(true))})`;
+    await sql`insert into grants (access_group_id, connector_id, resources, access, rows) values ('sales', 'crm-shared', '{deals}', 'write', ${sql.json({ owner: "$me" })})`;
+    const reset = () => {
+      sharedDeals.clear();
+      sharedDeals.set("d1", { id: "d1", props: { owner: "Dan@kuriko.test", stage: "open" } });
+      sharedDeals.set("d2", { id: "d2", props: { owner: "maya@kuriko.test", stage: "open" } });
+      crmCalls.length = 0;
+    };
+    try {
+      const dan = await as("dan");
+      const listed = (await dan.call("list_connectors")).body["crm-shared"].resources[0];
+      assert.deepEqual([listed.changesRows, listed.removesRows, listed.fields], [true, true, ["id", "owner", "stage"]]);
+      assert.equal((await dan.call("register_tool", { id: "deal-desk", name: "Deal desk", description: "Deals", needs: [{ connector: "crm-shared", resource: "deals", access: "write" }] })).error, false);
+      const send = async (method: string, path: string, body?: unknown) => {
+        const r = await (await browser("dan")).get(`/t/deal-desk/_kuriko/data/crm-shared/deals/${path}`, {
+          method, ...(body !== undefined && { body: JSON.stringify(body) }),
+          headers: { accept: "application/json", origin: await originOf("deal-desk") },
+        });
+        return { status: r.status, body: (await r.json()) as any };
+      };
+      reset();
+      // His own deal: read first, then changed; the answer comes back by its fields.
+      const won = await send("PATCH", "d1", { stage: "won" });
+      assert.equal(won.status, 200, JSON.stringify(won.body));
+      assert.deepEqual(won.body, { id: "d1", owner: "Dan@kuriko.test", stage: "won" });
+      assert.deepEqual(crmCalls.map((c) => c.path), ["GET /deals/d1", "PATCH /deals/d1"]);
+      // Someone else's, by naming its id: read, refused, never changed.
+      crmCalls.length = 0;
+      const theirs = await send("PATCH", "d2", { stage: "lost" });
+      assert.equal(theirs.status, 403);
+      assert.match(theirs.body.error, /only change rows in crm-shared\/deals where owner is you/);
+      assert.deepEqual(crmCalls.map((c) => c.path), ["GET /deals/d2"]);
+      assert.equal(sharedDeals.get("d2")!.props.stage, "open");
+      // Handing his own deal to Maya would take it out of his reach.
+      assert.match((await send("PATCH", "d1", { owner: "maya@kuriko.test" })).body.error, /take the row outside what you can change/);
+      // Removing: only his own.
+      assert.equal((await send("DELETE", "d2")).status, 403);
+      assert.ok(sharedDeals.has("d2"));
+      assert.deepEqual((await send("DELETE", "d1")).body, { removed: "d1" });
+      assert.ok(!sharedDeals.has("d1"));
+      // An id that isn't one can't reach another path.
+      reset();
+      assert.notEqual((await send("PATCH", encodeURIComponent("../admin"), { stage: "won" })).status, 200);
+      assert.equal(crmCalls.length, 0);
+
+      // A source that can't read one row can't be checked: a row rule means no changes at all.
+      await sql`update connectors set config = ${sql.json(config(false))} where id = 'crm-shared'`;
+      const unchecked = await send("PATCH", "d1", { stage: "won" });
+      assert.equal(unchecked.status, 403);
+      assert.match(unchecked.body.error, /can't read one row to check/);
+      assert.equal(crmCalls.length, 0);
+      // A write grant without a row rule: any row, nothing read first.
+      await sql`update grants set rows = null where connector_id = 'crm-shared'`;
+      assert.equal((await send("PATCH", "d2", { stage: "lost" })).status, 200);
+      assert.deepEqual(crmCalls.map((c) => c.path), ["PATCH /deals/d2"]);
+
+      const audit = await sql<{ result: string; detail: string }[]>`select result, detail from audit_events where action = 'data_write' and target = 'crm-shared/deals' order by id`;
+      assert.ok(audit.some((e) => e.result === "denied" && e.detail.includes("update d2")));
+      assert.ok(audit.some((e) => e.result === "allowed" && e.detail.includes("remove d1")));
+    } finally {
+      await sql`delete from grants where connector_id = 'crm-shared'`;
+      await sql`delete from tool_needs where connector_id = 'crm-shared'`;
+      await sql`delete from connectors where id = 'crm-shared'`;
     }
   });
 

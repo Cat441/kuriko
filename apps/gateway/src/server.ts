@@ -235,7 +235,7 @@ export function createServer(p: Principal, { sql, connectors, cloud, publicUrl, 
     {
       description:
         'Data sources and resources you can access. Anything not listed is out of your scope. Resource "*" means every table of that database or dataset. ' +
-        "perPerson sources are read with each person's own connected account. takesNewRows: add() works on it. params: values the resource needs, passed as " +
+        "perPerson sources are read with each person's own connected account. takesNewRows: add() works on it; changesRows: update(id, patch); removesRows: remove(id). fields: the plain names its rows have. params: values the resource needs, passed as " +
         "kuriko.data(connector, resource, { name: value }) in a tool or params in query_data (listNeeds and addNeeds say which, api shows the source's own call).",
     },
     async () => {
@@ -658,7 +658,7 @@ export function createServer(p: Principal, { sql, connectors, cloud, publicUrl, 
           "Company data sources (list_connectors shows yours) go through kuriko.data(connector, resource): list() gives { rows, masked, truncated }, with every row the person may see " +
           `(Kuriko follows the source's paging, up to ${MAX_ROWS}; truncated is true only past that, so show a note then). Don't page or cap it yourself, ` +
           "and add(row) adds one, as plain values keyed by field name (e.g. { Name: \"Ana\", Fit: \"Strong\" }), where the source takes new rows " +
-          "(list_connectors says which do: takesNewRows). A resource that lists params needs values as a third argument, kuriko.data(connector, resource, { name: value }), and its add() takes the body of the API call list_connectors shows. A tool may only " +
+          "(list_connectors says which do: takesNewRows), update(id, patch) changes one and remove(id) removes one where it says changesRows or removesRows (a person whose access covers only some rows can change only those). A resource that lists params needs values as a third argument, kuriko.data(connector, resource, { name: value }), and its add() takes the body of the API call list_connectors shows. A tool may only " +
           "use what it declared in register_tool's needs, and only for people whose groups allow it. " +
           "Records are JSON objects; Kuriko adds id, createdBy, createdByName, createdAt, updatedBy, updatedByName, updatedAt " +
           "(names from SSO: show those, not emails). Store people as emails and show their names. Everyone who can open the tool " +
