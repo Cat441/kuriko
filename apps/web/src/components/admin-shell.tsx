@@ -45,7 +45,7 @@ export function AdminShell({ p, active, title, intro, children }: { p: Principal
               </div>
             ))}
           </nav>
-          <Assurance className="mt-auto pt-10" />
+          <Assurance className="mt-8 border-t px-2.5 pt-5" />
         </aside>
 
         <main className="min-w-0 flex-1 pb-24">
@@ -98,18 +98,28 @@ function groups() {
   return out;
 }
 
-/** That admin pages only read, and that this one checked who you are: at the foot of the sidebar. */
+/** That admin pages only read, and that this one checked who you are. */
 function Assurance({ className }: { className?: string }) {
+  const v = describeVersion(env.version);
   return (
-    <div className={cx("space-y-2 text-xs leading-5 text-muted-foreground", className)}>
-      <p className="flex items-start gap-1.5">
-        <ShieldCheck className="mt-0.5 size-3.5 shrink-0 text-emerald-500" />
-        <span>Read-only. Access changes in the install&apos;s policy.yaml, with kuriko policy apply. Your admin access was checked with your SSO just now.</span>
+    <div className={cx("text-xs text-muted-foreground", className)}>
+      <p className="flex items-center gap-1.5 font-medium text-foreground">
+        <ShieldCheck className="size-3.5 shrink-0 text-emerald-500" />
+        Read-only
       </p>
-      <p className="pl-5">Kuriko {describeVersion(env.version).label}</p>
+      <p className="mt-1 leading-5 text-pretty">
+        Access changes in policy.yaml, with <code className="font-mono text-[11px]">kuriko policy apply</code>. Your SSO was checked just now.
+      </p>
+      <p className="mt-3 text-muted-foreground/70" title={`Kuriko ${v.label}`}>
+        Kuriko {shortVersion(v)}
+      </p>
     </div>
   );
 }
+
+/** The version in a few characters, for the sidebar's foot; the full wording shows on hover. */
+const shortVersion = (v: ReturnType<typeof describeVersion>) =>
+  v.kind === "unknown" ? "version unknown" : v.kind === "development" ? `dev · ${v.version!.replace(/-dirty-.*$/, "").slice(0, 7)}` : v.version!;
 
 /** When a check comes back unusable: ask, rather than send anyone through the IdP in a loop. */
 export function AdminRetry({ retry }: { retry: string }) {
