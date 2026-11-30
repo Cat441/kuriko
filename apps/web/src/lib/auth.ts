@@ -30,7 +30,8 @@ async function lastIdpSignIn(pool: Pool, userId: string): Promise<Date | null> {
 
 let pool: Pool | undefined;
 /** Better Auth's database connection. */
-export const getPool = () => (pool ??= new Pool({ connectionString: env.databaseUrl, max: 5 }));
+// Small, and idle connections close: see IDLE_S in @kuriko/db/client.
+export const getPool = () => (pool ??= new Pool({ connectionString: env.databaseUrl, max: 3, idleTimeoutMillis: 20_000 }));
 
 const groupsOf = (user: Record<string, unknown> | null | undefined): string[] => {
   const raw = user?.idpGroups;

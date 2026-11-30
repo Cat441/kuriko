@@ -1,13 +1,10 @@
 import "server-only";
 import { headers } from "next/headers";
 import { canSee, resolvePrincipal, type Principal } from "@kuriko/access";
-import { connect, listTools, loadPolicy, withDirectoryTeams, type Sql } from "@kuriko/db/client";
+import { listTools, loadPolicy, withDirectoryTeams } from "@kuriko/db/client";
 import { getAuth } from "./auth.ts";
-import { env } from "./env.ts";
+import { db } from "./db.ts";
 import type { SessionUser } from "./pass.ts";
-
-let sql: Sql | undefined;
-const db = () => (sql ??= connect(env.databaseUrl, { max: 5 }));
 
 /**
  * The signed-in person as Kuriko sees them, or null. Groups come from the IdP at their last sign-in;
