@@ -10,8 +10,15 @@ export * from "./activity.ts";
 export * from "./usage-report.ts";
 export type { Sql } from "postgres";
 
+/**
+ * Every Cloud Run instance of every app opens its own pools against one database, and the smallest
+ * Cloud SQL tier allows 22 app connections in all. So pools stay small, and connections nobody is
+ * using close after IDLE_S instead of being held forever (postgres.js's default).
+ */
+export const IDLE_S = 20;
+
 export function connect(url: string, opts: { max?: number } = {}) {
-  return open(url, { max: opts.max ?? 10 });
+  return open(url, { max: opts.max ?? 4 });
 }
 
 /**
@@ -29,7 +36,7 @@ export function open(url: string, opts: postgres.Options<{}> = {}) {
 }
 
 function parse(url: string, opts: postgres.Options<{}>) {
-  const base = { onnotice: () => {}, ...opts };
+  const base = { onnotice: () => {}, idle_timeout: IDLE_S, ...opts };
   const m = /^(postgres(?:ql)?:\/\/[^/?#]*@)(\/[^?#]*)\?([^#]*)$/.exec(url);
   const params = new URLSearchParams(m?.[3] ?? "");
   const host = params.get("host");
