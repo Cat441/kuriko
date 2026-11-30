@@ -126,6 +126,12 @@ test("dotted paths read and write nested values", () => {
   assert.equal(pick({ a: { b: [{ c: 1 }] } }, "a.b.0.c"), 1);
   assert.equal(pick({ a: null }, "a.b"), undefined);
   assert.deepEqual(place({ query: "q" }, "variables.after", "c1"), { query: "q", variables: { after: "c1" } });
+  // Never the prototype: reading it finds nothing, and writing through it is refused.
+  for (const p of ["__proto__", "constructor", "a.__proto__.polluted", "constructor.prototype.polluted", "toString"]) assert.equal(pick({ a: {} }, p), undefined, p);
+  for (const p of ["__proto__.polluted", "constructor.prototype.polluted", "a.__proto__"]) assert.throws(() => place({}, p, "yes"), /isn't a path to data/, p);
+  assert.equal(({} as Record<string, unknown>).polluted, undefined);
+  // An inherited name is replaced with the object's own, not followed.
+  assert.deepEqual(place({}, "toString.x", 1), { toString: { x: 1 } });
 });
 
 test("add: a resource that takes new rows says how, and only those resources can have a write grant", () => {
