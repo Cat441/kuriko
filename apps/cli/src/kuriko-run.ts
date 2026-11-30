@@ -7,7 +7,7 @@
 // install. Who's asking comes from their own gcloud (a Google identity token); nothing is stored here.
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import type { Answers, KurikoRun } from "./config.ts";
+import { PROVISIONER, isInstallId, type Answers, type KurikoRun } from "./config.ts";
 import * as gcp from "./gcp.ts";
 import { ANSWERS } from "./steps.ts";
 import { POLICY_FILE } from "./policy.ts";
@@ -15,8 +15,24 @@ import { spinning } from "./ui.ts";
 
 export type TaskKind = "policy-plan" | "policy-apply" | "person-plan" | "person-remove" | "secret-set";
 
+/**
+ * Where this install's provisioner calls go: only ever to the provisioner this CLI is set to use.
+ * kuriko.json names one too, but anyone who can commit to the installs repo can change that file, and
+ * the calls carry the person's Google identity token, which Kuriko's provisioner accepts as them.
+ */
+export function installUrl(a: KurikoRun): string {
+  if (a.managed.provisioner.replace(/\/$/, "") !== PROVISIONER)
+    throw new Error(
+      `${ANSWERS} says Kuriko runs this install at ${a.managed.provisioner}, but this kuriko uses ${PROVISIONER}, and only sends who you are there. ` +
+        `If ${ANSWERS} was changed by mistake (or by someone else), undo that in the installs repo. To use another provisioner on purpose, set KURIKO_PROVISIONER_URL.`,
+    );
+  if (!isInstallId(a.managed.installId)) throw new Error(`${ANSWERS} has an install ID that isn't one (${JSON.stringify(a.managed.installId).slice(0, 80)}).`);
+  return `${PROVISIONER}/v1/installs/${a.managed.installId}`;
+}
+
 /** A provisioner call as the person signed in to gcloud. */
 async function call<T>(a: KurikoRun, method: string, path: string, body?: unknown): Promise<T> {
+  const url = installUrl(a);
   let token: string;
   try {
     token = await gcp.identityToken();
@@ -25,14 +41,14 @@ async function call<T>(a: KurikoRun, method: string, path: string, body?: unknow
   }
   let res: Response;
   try {
-    res = await fetch(`${a.managed.provisioner}/v1/installs/${a.managed.installId}${path}`, {
+    res = await fetch(`${url}${path}`, {
       method,
       headers: { "x-kuriko-google-identity": token, ...(body === undefined ? {} : { "content-type": "application/json" }) },
       body: body === undefined ? undefined : JSON.stringify(body),
       signal: AbortSignal.timeout(60_000),
     });
   } catch (e) {
-    throw new Error(`Couldn't reach Kuriko (${a.managed.provisioner}): ${e instanceof Error ? e.message : String(e)}`);
+    throw new Error(`Couldn't reach Kuriko (${PROVISIONER}): ${e instanceof Error ? e.message : String(e)}`);
   }
   const parsed = (await res.json().catch(() => ({}))) as T & { error?: string };
   if (res.status >= 400) throw new Error(parsed.error ?? `Kuriko answered ${res.status}.`);

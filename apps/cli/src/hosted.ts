@@ -7,7 +7,7 @@
 // stopped: Kuriko knows the install by the access key.
 import { randomInt } from "node:crypto";
 import { DEFAULT_CLIENTS, KNOWN_CLIENTS } from "@kuriko/access";
-import { isClientId, type Answers, type KurikoRun } from "./config.ts";
+import { PROVISIONER, isClientId, type Answers, type KurikoRun } from "./config.ts";
 import { CommandError, has } from "./exec.ts";
 import * as gcp from "./gcp.ts";
 import { chooseGroups, chooseRegion, connectLines, groupsReaderSteps, readyGroups, askUntil } from "./install.ts";
@@ -21,8 +21,6 @@ import { ask, askSecret, bold, choose, dim, done, manual, say, selectMany, spinn
 /** Where people reach Kuriko about their install. */
 export const SUPPORT = "https://kuriko.dev/contact";
 
-/** Kuriko's provisioner. KURIKO_PROVISIONER_URL points a run at another (a test one, or a local one). */
-const PROVISIONER = (process.env.KURIKO_PROVISIONER_URL || "https://provision.kuriko.dev").replace(/\/$/, "");
 
 /** The install as the provisioner shows it. */
 interface Hosted {

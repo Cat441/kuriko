@@ -4,7 +4,7 @@ import { cpSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { REPO } from "./installs.ts";
-import { ADDRESSES_TOP_UP, APP_DB_ROLES, AUTH_SECRET, SQL_USER, ownerSecretsPlan, TERRAFORM_MIN, terraformNewEnough, DATABASE_URL_SECRET, ownerDatabaseUrl, passwordInUrl, roleDatabaseUrl, planChanges, planDeletes, renderMain, renderTfvars, stillPropagating, topUpAddressTags, type Answers, type PlanJson, type ReleaseImages } from "./config.ts";
+import { ADDRESSES_TOP_UP, APP_DB_ROLES, AUTH_SECRET, SQL_USER, ownerSecretsPlan, TERRAFORM_MIN, terraformNewEnough, DATABASE_URL_SECRET, ownerDatabaseUrl, passwordInUrl, roleDatabaseUrl, planChanges, planDeletes, isProjectId, renderMain, renderTfvars, stillPropagating, topUpAddressTags, type Answers, type PlanJson, type ReleaseImages } from "./config.ts";
 import { randomBytes } from "node:crypto";
 import { CommandError, run, runJson } from "./exec.ts";
 import * as gcp from "./gcp.ts";
@@ -25,11 +25,15 @@ export function save(dir: string, a: Answers) {
   saved?.(a);
 }
 export function loadAnswers(dir: string): Answers {
+  let a: Answers;
   try {
-    return JSON.parse(readFileSync(join(dir, ANSWERS), "utf8")) as Answers;
+    a = JSON.parse(readFileSync(join(dir, ANSWERS), "utf8")) as Answers;
   } catch {
     throw new Error(`${dir} has no ${ANSWERS}, so it wasn't made by kuriko install. Upgrade it by hand (terraform apply).`);
   }
+  // It goes into Google's API addresses, so it's held to Google's rules for one.
+  if (typeof a.project !== "string" || !isProjectId(a.project)) throw new Error(`${join(dir, ANSWERS)} has a project that isn't a Google Cloud project ID (${JSON.stringify(a.project).slice(0, 80)}).`);
+  return a;
 }
 
 /** How this run's install reaches Kuriko's images: set once (release installs), used by every write. */
