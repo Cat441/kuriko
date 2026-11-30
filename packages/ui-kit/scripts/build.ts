@@ -105,8 +105,13 @@ const hash = createHash("sha256");
 for (const f of filesIn(out)) hash.update(f).update("\0").update(readFileSync(join(out, f))).update("\0");
 const fingerprint = hash.digest("hex");
 const recorded = join(pkg, "versions", `${KIT_VERSION}.sha256`);
-if (existsSync(recorded)) {
-  const want = readFileSync(recorded, "utf8").trim();
+let want: string | null = null;
+try {
+  want = readFileSync(recorded, "utf8").trim();
+} catch (e) {
+  if ((e as NodeJS.ErrnoException).code !== "ENOENT") throw e;
+}
+if (want !== null) {
   if (want !== fingerprint && !process.env.KURIKO_KIT_RESEAL) {
     throw new Error(
       `Kit ${KIT_VERSION} built differently from the version recorded in versions/${KIT_VERSION}.sha256 (a dependency, a component or the theme changed). ` +
@@ -115,9 +120,10 @@ if (existsSync(recorded)) {
     );
   }
 }
-if (!existsSync(recorded) || process.env.KURIKO_KIT_RESEAL) {
+if (want === null || process.env.KURIKO_KIT_RESEAL) {
   mkdirSync(dirname(recorded), { recursive: true });
-  writeFileSync(recorded, fingerprint + "\n");
+  // A first recording never replaces one made since it was read; a reseal replaces it on purpose.
+  writeFileSync(recorded, fingerprint + "\n", { flag: want === null ? "wx" : "w" });
 }
 
 writeFileSync(builtFrom, inputs + "\n");
