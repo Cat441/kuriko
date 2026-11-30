@@ -1,8 +1,8 @@
-import type { ReactNode } from "react";
+import type { ComponentType, ReactNode } from "react";
 import type { Principal } from "@kuriko/access";
 import { AppHeader } from "@/components/app-header.tsx";
 import { KURIKO_COLORS, WriteOn } from "@/components/brand.tsx";
-import { ShieldCheck, buttonClass, cx } from "@/components/ui.tsx";
+import { AppSquare, BarChart, CircleCheck, Database, House, Inbox, KeyRound, ScrollText, Settings, ShieldCheck, Users, buttonClass, cx } from "@/components/ui.tsx";
 import { ADMIN_PAGES, type AdminPath } from "@/lib/admin-pages.ts";
 import { env } from "@/lib/env.ts";
 import { describeVersion } from "@/lib/version.ts";
@@ -17,33 +17,96 @@ export function AdminShell({ p, active, title, intro, children }: { p: Principal
     <div className="relative flex flex-1 flex-col">
       <AppHeader p={p} inAdmin />
       <DropCheck />
-      <main className="mx-auto w-full max-w-5xl flex-1 px-6 pb-24">
-        <nav aria-label="Admin" className="-mx-1 mt-8 flex gap-1 overflow-x-auto border-b">
-          {ADMIN_PAGES.map((page) => (
-            <a
-              key={page.path}
-              href={page.path}
-              aria-current={page.path === active ? "page" : undefined}
-              className={cx(
-                "-mb-px shrink-0 border-b-2 px-3 py-2.5 text-sm transition-colors",
-                page.path === active ? "border-foreground font-medium text-foreground" : "border-transparent text-muted-foreground hover:text-foreground",
-              )}
-            >
-              {page.title}
-            </a>
-          ))}
-        </nav>
-        <header className="mt-10">
-          <WriteOn className="text-3xl">{title}</WriteOn>
-          <div className="mt-2 max-w-2xl text-sm leading-relaxed text-pretty text-muted-foreground">{intro}</div>
-        </header>
-        <div className="mt-8">{children}</div>
-        <p className="mt-16 flex items-center gap-1.5 text-xs text-muted-foreground">
-          <ShieldCheck className="size-3.5 text-emerald-500" />
-          Read-only. Access changes in the install&apos;s policy.yaml, with kuriko policy apply. Your admin access was checked with your SSO just now.
-        </p>
-        <p className="mt-2 text-xs text-muted-foreground">Kuriko {describeVersion(env.version).label}</p>
-      </main>
+      <div className="mx-auto flex w-full max-w-7xl flex-1 gap-10 px-6">
+        {/* Below the top bar, and stays in view while the page scrolls. */}
+        <aside className="sticky top-14 hidden max-h-[calc(100vh-3.5rem)] w-52 shrink-0 flex-col self-start overflow-y-auto py-8 md:flex">
+          <nav aria-label="Admin" className="flex flex-col gap-0.5">
+            {groups().map(({ group, pages }) => (
+              <div key={group ?? "top"} className={cx(group && "mt-5")}>
+                {group && <p className="mb-1.5 px-2.5 text-[11px] font-medium tracking-wide text-muted-foreground/70 uppercase">{group}</p>}
+                {pages.map((page) => {
+                  const Icon = ICONS[page.path];
+                  const here = page.path === active;
+                  return (
+                    <a
+                      key={page.path}
+                      href={page.path}
+                      aria-current={here ? "page" : undefined}
+                      className={cx(
+                        "flex h-9 items-center gap-2.5 rounded-md px-2.5 text-sm transition-colors",
+                        here ? "bg-muted font-medium text-foreground" : "text-muted-foreground hover:bg-muted/60 hover:text-foreground",
+                      )}
+                    >
+                      <Icon className="size-4 shrink-0" />
+                      <span className="truncate">{page.title}</span>
+                    </a>
+                  );
+                })}
+              </div>
+            ))}
+          </nav>
+          <Assurance className="mt-auto pt-10" />
+        </aside>
+
+        <main className="min-w-0 flex-1 pb-24">
+          {/* Phones: the same pages, as a row. */}
+          <nav aria-label="Admin" className="-mx-6 flex gap-1 overflow-x-auto border-b px-4 py-2 md:hidden">
+            {ADMIN_PAGES.map((page) => (
+              <a
+                key={page.path}
+                href={page.path}
+                aria-current={page.path === active ? "page" : undefined}
+                className={cx("shrink-0 rounded-md px-2.5 py-1.5 text-sm", page.path === active ? "bg-muted font-medium text-foreground" : "text-muted-foreground")}
+              >
+                {page.title}
+              </a>
+            ))}
+          </nav>
+          <header className="mt-10">
+            <WriteOn className="text-3xl">{title}</WriteOn>
+            <div className="mt-2 max-w-2xl text-sm leading-relaxed text-pretty text-muted-foreground">{intro}</div>
+          </header>
+          <div className="mt-8">{children}</div>
+          <Assurance className="mt-16 md:hidden" />
+        </main>
+      </div>
+    </div>
+  );
+}
+
+const ICONS: Record<AdminPath, ComponentType<{ className?: string }>> = {
+  "/admin": House,
+  "/admin/people": Users,
+  "/admin/access": KeyRound,
+  "/admin/data": Database,
+  "/admin/requests": Inbox,
+  "/admin/tools": AppSquare,
+  "/admin/reviews": CircleCheck,
+  "/admin/analytics": BarChart,
+  "/admin/install": Settings,
+  "/admin/usage-report": ScrollText,
+};
+
+/** The admin pages in their groups, in order. */
+function groups() {
+  const out: { group: string | null; pages: (typeof ADMIN_PAGES)[number][] }[] = [];
+  for (const page of ADMIN_PAGES) {
+    const last = out.at(-1);
+    if (last && last.group === page.group) last.pages.push(page);
+    else out.push({ group: page.group, pages: [page] });
+  }
+  return out;
+}
+
+/** That admin pages only read, and that this one checked who you are: at the foot of the sidebar. */
+function Assurance({ className }: { className?: string }) {
+  return (
+    <div className={cx("space-y-2 text-xs leading-5 text-muted-foreground", className)}>
+      <p className="flex items-start gap-1.5">
+        <ShieldCheck className="mt-0.5 size-3.5 shrink-0 text-emerald-500" />
+        <span>Read-only. Access changes in the install&apos;s policy.yaml, with kuriko policy apply. Your admin access was checked with your SSO just now.</span>
+      </p>
+      <p className="pl-5">Kuriko {describeVersion(env.version).label}</p>
     </div>
   );
 }
