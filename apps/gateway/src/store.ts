@@ -18,13 +18,15 @@ import { randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { applyMasking, authorize, canEdit, canSee, resolvePrincipal, rowFilter, writeViolation, type Access, type Principal } from "@kuriko/access";
-import { addRecord, allWithDirectoryTeams, countRecords, deleteRecord, getConnector, getRecord, listRecords, loadPolicy, people, recordAudit, updateRecord, type Sql, type Tool, type ToolRecord } from "@kuriko/db";
-import { COLLECTION, FIELD, MAX_RECORD_BYTES, MAX_RECORDS_PER_TOOL, RESERVED, recordProblems } from "./collections.ts";
+import { addRecord, allWithDirectoryTeams, countRecords, deleteRecord, getConnector, getRecord, listRecordPage, loadPolicy, people, recordAudit, updateRecord, type Sql, type Tool, type ToolRecord } from "@kuriko/db";
+import { COLLECTION, FIELD, MAX_RECORD_BYTES, MAX_RECORDS_PER_TOOL, RESERVED, readCursor, recordProblems, writeCursor } from "./collections.ts";
 import { ApiError, BigQueryError, ConnectorError, MAX_ROWS, NotConnectedError, SnowflakeError, type ConnectorReader } from "./connectors.ts";
 import { isKitPath, serveKit } from "./ui-kit.ts";
 
 const RECORD_ID = /^r_[0-9a-f]{12}$/;
 const MAX_LIST = 500;
+/** How many records the SDK's list() reads, page by page, before it stops and says so. */
+const LIST_ALL = 10_000;
 
 class StoreError extends Error {
   readonly status: number;
@@ -152,9 +154,12 @@ export async function handleStore(
         const order = q.get("order") ?? undefined;
         if (order && !FIELD.test(order.replace(/^-/, ""))) throw new StoreError(400, `Can't order by "${order}".`);
         const limit = Math.min(MAX_LIST, Math.max(1, Number(q.get("limit") ?? 100) || 100));
-        const records = await listRecords(sql, tool.id, collection, { where, order, limit });
-        const names = await namesFor(sql, records);
-        return json(res, 200, { records: records.map((r) => flat(r, names)) });
+        // A page at a time: next (when there are more) is passed back as after for the page after.
+        const after = q.has("after") ? readCursor(q.get("after")!, order) : undefined;
+        if (after === null) throw new StoreError(400, "after isn't a next from a list in this order. Leave it out to start from the first page.");
+        const page = await listRecordPage(sql, tool.id, collection, { where, order, limit, after });
+        const names = await namesFor(sql, page.records);
+        return json(res, 200, { records: page.records.map((r) => flat(r, names)), ...(page.next && { next: writeCursor(page.next, order) }) });
       }
       if (req.method === "POST") {
         const data = fitting(fields(await body(req)), tool, collection, "add");
@@ -264,7 +269,7 @@ async function handleData(
 const UI_CSS = readFileSync(new URL("./ui.css", import.meta.url), "utf8");
 
 /** The browser SDK. Served from the tool's own address, so it calls Kuriko with the person's sign-in. */
-const SDK = `// Kuriko's SDK for a tool's pages. Import it relative to the page:
+export const SDK = `// Kuriko's SDK for a tool's pages. Import it relative to the page:
 //   import { kuriko } from "./_kuriko/sdk.js";
 //   kuriko.displayName("jane.doe@acme.com")              // "Jane Doe": for showing people stored by email
 //   const me = await kuriko.me();                       // { email, name, role, canEdit }, name from SSO;
@@ -283,6 +288,8 @@ const SDK = `// Kuriko's SDK for a tool's pages. Import it relative to the page:
 //   const contacts = kuriko.collection("contacts");
 //   const c = await contacts.add({ name: "Ana", status: "contacted" });
 //   await contacts.list({ where: { status: "replied" }, order: "-createdAt", limit: 50 });
+//   // list() gives every matching record (up to 10,000; limit for fewer). For more, page through:
+//   const { records, next } = await contacts.page({ order: "-createdAt", limit: 500 }); // then { ..., after: next }
 //   await contacts.update(c.id, { status: "replied" });  // merges; null removes a field
 //   await contacts.remove(c.id);
 //   const stop = contacts.watch({ order: "-updatedAt" }, (records) => render(records)); // live: others' changes too
@@ -351,16 +358,33 @@ export const kuriko = {
     String(email ?? "").split("@")[0].split(/[._-]+/).filter(Boolean).map((w) => w[0].toUpperCase() + w.slice(1)).join(" "),
   collection(name) {
     const at = (id) => "store/" + name + (id ? "/" + encodeURIComponent(id) : "");
+    const page = ({ where, order, limit, after } = {}) => {
+      const q = new URLSearchParams();
+      if (where) q.set("where", JSON.stringify(where));
+      if (order) q.set("order", order);
+      if (limit) q.set("limit", String(limit));
+      if (after) q.set("after", after);
+      return call(at() + (q.size ? "?" + q : ""));
+    };
     return {
       add: (record) => call(at(), { method: "POST", body: JSON.stringify(record) }),
       get: (id) => call(at(id)),
-      list: ({ where, order, limit } = {}) => {
-        const q = new URLSearchParams();
-        if (where) q.set("where", JSON.stringify(where));
-        if (order) q.set("order", order);
-        if (limit) q.set("limit", String(limit));
-        return call(at() + (q.size ? "?" + q : "")).then((r) => r.records);
+      // Every record that matches (up to ${LIST_ALL}), or the first limit of them: no paging to do.
+      async list({ where, order, limit } = {}) {
+        const want = Math.min(limit || ${LIST_ALL}, ${LIST_ALL});
+        const records = [];
+        let after;
+        do {
+          const r = await page({ where, order, limit: Math.min(${MAX_LIST}, want - records.length), after });
+          records.push(...r.records);
+          after = r.next;
+        } while (after && records.length < want);
+        if (after && !limit) console.warn("Kuriko: " + name + " has more than ${LIST_ALL} matching records; list() gave the first ${LIST_ALL}. Use page() to read the rest.");
+        return records;
       },
+      // One page ({ records, next }, up to ${MAX_LIST} records). Pass next back as after for the page
+      // after it; there's no next on the last page.
+      page,
       update: (id, patch) => call(at(id), { method: "PATCH", body: JSON.stringify(patch) }),
       remove: (id) => call(at(id), { method: "DELETE" }),
       // Calls back with the records now, and again whenever they change (including other people's
