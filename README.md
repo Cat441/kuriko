@@ -91,16 +91,20 @@ npm ci
 npm run try
 ```
 
-That starts everything on your machine. When it's ready:
+That starts Kuriko on your machine with a made-up company to try it with: six people in different teams, a demo database and a Demo CRM full of made-up data, and rules for who sees what. When it's ready:
 
-1. Sign in at http://localhost:3000 as `dan` / `password`.
+1. Open http://localhost:3000, choose **Continue with SSO** and pick **Dan** (sales, builds tools).
 2. Connect Claude Code:
    ```bash
    claude mcp add --transport http kuriko-local http://localhost:3939/mcp
    ```
-3. Ask Claude for a tool, for example: "a revenue forecast from the demo database's deals, with best, base and worst scenarios the team can save and compare". `npm run try` prints the full prompt, and how to see the same tool as people with other access.
+   then run `/mcp` in Claude Code and sign in as Dan.
+3. Ask Claude for a tool, for example: "a revenue forecast from the demo database's deals, with best, base and worst scenarios the team can save and compare". `npm run try` prints the full prompt.
+4. See it as someone else: share it, **Sign out** (top right), **Continue with SSO** and pick another person. Lena (finance) sees customers' emails that Dan sees masked; Priya (support) can't open it at all.
 
 Tools build and run in Docker, as they would in a real install. Ctrl-C stops it; `npm run dev:down` stops the rest.
+
+**[Trying Kuriko locally](docs/local.md)** has the rest: who the people are and what each sees, what's in the data, more tools to try, and how to add people or change their teams in Keycloak's admin console.
 
 > [!NOTE]
 > This is for trying Kuriko and developing it, on your own computer. It isn't how you self-host it (that's `kuriko install`, below). Don't run it on a cloud server that has credentials attached: a tool's build uses that machine's network, and nothing stops it asking the cloud's credential service for them.

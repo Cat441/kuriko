@@ -1,6 +1,7 @@
 {
   "realm": "kuriko",
   "displayName": "Kuriko (local IdP)",
+  "loginTheme": "kuriko-local",
   "enabled": true,
   "sslRequired": "none",
   "groups": [
@@ -57,6 +58,28 @@
       "emailVerified": true,
       "credentials": [{ "type": "password", "value": "password", "temporary": false }],
       "groups": ["/kuriko-admins", "/sales-team", "/marketing-team", "/ops-team", "/finance-team", "/support-team", "/people-ops"]
+    },
+    {
+      "id": "0b7e3c1a-5d2f-4a8e-9c61-1f2d3e4a5b05",
+      "username": "sam",
+      "email": "sam@kuriko.test",
+      "firstName": "Sam",
+      "lastName": "Rep",
+      "enabled": true,
+      "emailVerified": true,
+      "credentials": [{ "type": "password", "value": "password", "temporary": false }],
+      "groups": ["/sales-team"]
+    },
+    {
+      "id": "0b7e3c1a-5d2f-4a8e-9c61-1f2d3e4a5b06",
+      "username": "lena",
+      "email": "lena@kuriko.test",
+      "firstName": "Lena",
+      "lastName": "Finance",
+      "enabled": true,
+      "emailVerified": true,
+      "credentials": [{ "type": "password", "value": "password", "temporary": false }],
+      "groups": ["/finance-team"]
     }
   ],
   "clients": [

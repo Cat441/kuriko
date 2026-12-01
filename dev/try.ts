@@ -1,7 +1,8 @@
-// `npm run try`: Kuriko on this machine from a fresh checkout, in one command. Starts Keycloak and
-// Postgres (docker compose), prepares the database and .env files (dev:seed), then runs kuriko-web and
-// the gateway until Ctrl-C, and says how to sign in, connect Claude and build a first tool. It sends
-// Kuriko an anonymous report of how far the session got, unless that's turned off (local-usage.ts).
+// `npm run try`: Kuriko on this machine from a fresh checkout, in one command. Starts Keycloak,
+// Postgres and the Demo CRM (docker compose), prepares the database and .env files (dev:seed), then
+// runs kuriko-web and the gateway until Ctrl-C, and says how to sign in, connect Claude and build a
+// first tool. It sends Kuriko an anonymous report of how far the session got, unless that's turned
+// off (local-usage.ts).
 import { execFile, execFileSync, spawn, type ChildProcess } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { connect } from "node:net";
@@ -59,7 +60,7 @@ const installed = (() => {
 if (installed) await fail(`${installed}. Run \`npm ci\`, then \`npm run try\` again.`, "dependencies");
 
 const dockerUp = await new Promise<boolean>((r) => execFile("docker", ["info", "--format", "{{.ServerVersion}}"], { timeout: 15_000 }, (e) => r(!e)));
-if (!dockerUp) await fail("Docker isn't running. Kuriko's dev stack (Keycloak, Postgres) and the tools you build run in Docker: start Docker Desktop (or the docker daemon) and run `npm run try` again.", "docker");
+if (!dockerUp) await fail("Docker isn't running. Kuriko's dev stack (Keycloak, Postgres, the Demo CRM) and the tools you build run in Docker: start Docker Desktop (or the docker daemon) and run `npm run try` again.", "docker");
 
 const taken = (port: number) =>
   new Promise<boolean>((r) => {
@@ -82,7 +83,7 @@ const step = async (label: string, args: string[]) => {
     await fail(`\`npm ${args.join(" ")}\` failed (see above).`, "setup");
   }
 };
-await step("Keycloak and Postgres", ["run", "--silent", "dev:up"]);
+await step("Keycloak, Postgres and the Demo CRM", ["run", "--silent", "dev:up"]);
 await step("Database, dev policy and .env files", ["run", "--silent", "dev:seed"]);
 // Before kuriko-web starts: its dev server watches the whole repository, and refreshes every open page
 // when anything in it changes (the gateway builds the kit too, but finds it up to date).
@@ -132,14 +133,15 @@ if (usage.setting !== "off") {
 
 console.log(`
 ──────────────────────────────────────────────────────────────────────────────
-Kuriko is running on this machine.
+Kuriko is running on this machine, with a made-up company to try it with: six
+people, a demo database and a Demo CRM. What's in it: docs/local.md
 
-  1. Open ${WEB} and sign in as dan / password.
-     (dan builds tools; tariq / password is an admin. More users in README.md.)
+  1. Open ${WEB}, choose Continue with SSO and pick Dan.
+     (Dan is in sales and builds tools. Every password is "password".)
 
   2. Connect Claude Code to Kuriko:
        claude mcp add --transport http kuriko-local ${GATEWAY}/mcp
-     then run /mcp in Claude Code and sign in as dan.
+     then run /mcp in Claude Code and sign in as Dan.
 
   3. Ask Claude:
        "Make me a Kuriko tool: a revenue forecast from the deals in the demo database. Chart
@@ -148,12 +150,15 @@ Kuriko is running on this machine.
        by changing those win rates and how many months deals slip, save them for the team,
        and compare two side by side, with the deals behind each month."
      It deploys a preview; ask for changes, then ask it to publish and open it from ${WEB}.
+     Or try the Demo CRM: "a tool to work through my CRM contacts and update their stage".
 
-  4. See it as other people. Ask Claude to share it with everyone, sign out, and sign in as:
-       tariq: finance too, so the deals behind each month show contact emails, not •••
-       priya: support, whose grants don't cover deals, so she can't open it at all
+  4. See it as other people. Ask Claude to share it with everyone, then Sign out (top
+     right), Continue with SSO, and pick someone else:
+       Lena (finance): sees the customers' emails that Dan sees as •••
+       Priya (support): her grants don't cover deals, so she can't open it at all
 
+Add people or change their teams in Keycloak: http://localhost:8080/admin (admin / admin).
 Tools build and run in Docker (the first build pulls node:24-slim, so it takes a minute).
-Ctrl-C stops Kuriko. \`npm run dev:down\` also stops Keycloak and Postgres.
+Ctrl-C stops Kuriko. \`npm run dev:down\` also stops Keycloak, Postgres and the Demo CRM.
 ──────────────────────────────────────────────────────────────────────────────
 `);
