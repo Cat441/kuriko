@@ -13,14 +13,30 @@ updates:
     cooldown:
       default-days: 5
       semver-major-days: 14
-    # A shipped UI kit version never changes, and its dependencies are bundled into it, so they move
-    # only when a new kit version is made (packages/ui-kit/README.md, #26).
-    exclude-paths:
-      - packages/ui-kit/**
     ignore:
       # Types follow the Node version we run (engines, CI), not the newest Node.
       - dependency-name: "@types/node"
-        update-types: [version-update:semver-major]
+        update-types: ["version-update:semver-major"]
+      # A shipped UI kit version never changes, and its dependencies are bundled into it, so they
+      # move only when a new kit version is made (packages/ui-kit/README.md, #26). Ignored by name,
+      # not by path: excluding packages/ui-kit drops its packages from the shared lockfile. React and
+      # esbuild are shared with apps/web and apps/cli, so those move by hand for now.
+      - dependency-name: "@tailwindcss/browser"
+      - dependency-name: "@types/react"
+      - dependency-name: "@types/react-dom"
+      - dependency-name: class-variance-authority
+      - dependency-name: clsx
+      - dependency-name: cmdk
+      - dependency-name: esbuild
+      - dependency-name: htm
+      - dependency-name: lucide-react
+      - dependency-name: radix-ui
+      - dependency-name: react
+      - dependency-name: react-dom
+      - dependency-name: recharts
+      - dependency-name: sonner
+      - dependency-name: tailwind-merge
+      - dependency-name: tw-animate-css
     groups:
       npm-minor-and-patch:
         update-types: [minor, patch]
