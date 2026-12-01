@@ -1,5 +1,8 @@
 # Dependency updates as pull requests, grouped so there are few of them. CI checks each one like any
 # other change; nothing merges on its own.
+#
+# New releases wait a few days before Dependabot offers them (cooldown), so a broken or compromised
+# release has time to be noticed and pulled first. Security updates aren't delayed.
 version: 2
 updates:
   - package-ecosystem: npm
@@ -7,6 +10,17 @@ updates:
     schedule:
       interval: weekly
     open-pull-requests-limit: 5
+    cooldown:
+      default-days: 5
+      semver-major-days: 14
+    # A shipped UI kit version never changes, and its dependencies are bundled into it, so they move
+    # only when a new kit version is made (packages/ui-kit/README.md, #26).
+    exclude-paths:
+      - packages/ui-kit/**
+    ignore:
+      # Types follow the Node version we run (engines, CI), not the newest Node.
+      - dependency-name: "@types/node"
+        update-types: [version-update:semver-major]
     groups:
       npm-minor-and-patch:
         update-types: [minor, patch]
@@ -14,6 +28,8 @@ updates:
     directory: /
     schedule:
       interval: weekly
+    cooldown:
+      default-days: 5
     groups:
       actions:
         patterns: ["*"]
