@@ -28,7 +28,7 @@ npm install
 npm test               # unit tests, adapter contract, and the CLI against a fake cloud (test/cli)
 npm run typecheck
 
-npm run dev:up         # Keycloak on :8080, Postgres on :54329 (waits until both are ready)
+npm run dev:up         # Keycloak on :8080, Postgres on :54329, the Demo CRM on :4100 (waits until all are ready)
 npm run dev:seed       # the apps' .env files if missing, Kuriko + sign-in schema, dev policy
 npm run test:integration
 npm run dev:gateway    # MCP gateway on :3939, tools on :4000 (see apps/gateway/README.md)
@@ -37,7 +37,7 @@ npm run test:e2e       # sign-in, Claude's MCP sign-in, and a first tool built a
 npm run dev:down
 ```
 
-`npm run try` is `dev:up`, `dev:seed`, `dev:web` and `dev:gateway` in one command. It also sends Kuriko an anonymous report of how far the session got ([telemetry.md](telemetry.md#trying-kuriko-locally-npm-run-try)); `KURIKO_TELEMETRY=off` turns that off, `KURIKO_TELEMETRY=debug` prints it instead, and `KURIKO_TELEMETRY_URL` sends it somewhere else. The separate `dev:*` scripts never send it.
+`npm run try` is `dev:up`, `dev:seed`, `dev:web` and `dev:gateway` in one command. What someone trying Kuriko gets (the people, the data, switching between them) is in [local.md](local.md); keep it in step when you change the realm, the dev policy or the demo data. It also sends Kuriko an anonymous report of how far the session got ([telemetry.md](telemetry.md#trying-kuriko-locally-npm-run-try)); `KURIKO_TELEMETRY=off` turns that off, `KURIKO_TELEMETRY=debug` prints it instead, and `KURIKO_TELEMETRY_URL` sends it somewhere else. The separate `dev:*` scripts never send it.
 
 With `KURIKO_CLOUD=local` (the dev default) the gateway is its own small cloud: tools build with `docker build`, each revision runs in its own container (published on 127.0.0.1 only), and their addresses answer on `KURIKO_LOCAL_TOOLS_PORT` (4000) to the gateway alone. What's deployed is kept in `~/.kuriko/local-cloud/<checkout>`, so tools keep working when the gateway restarts. It's outside the repository on purpose: kuriko-web's dev server watches the whole repository, and refreshes every open page when anything in it changes. `npm test` runs the adapter contract against it, so it needs Docker; without Docker those tests are skipped and say why.
 
@@ -68,10 +68,20 @@ Keycloak stands in for a customer's IdP in dev and CI, seeded from `dev/keycloak
 | `dan` | `password` | kuriko-builders, sales |
 | `priya` | `password` | support (viewer) |
 | `tariq` | `password` | kuriko-admins + every team |
+| `sam` | `password` | sales (viewer) |
+| `lena` | `password` | finance (viewer) |
 
 - OIDC client `kuriko-local` (issuer `http://localhost:8080/realms/kuriko`), groups in the `groups` claim.
 - SAML client `kuriko-local-saml`, metadata at `http://localhost:8080/realms/kuriko/protocol/saml/descriptor`, groups in the `groups` attribute.
-- Admin console: http://localhost:8080 (`admin` / `admin`).
+- Admin console: http://localhost:8080/admin (`admin` / `admin`), realm `kuriko`. Changes made there last until the container is replaced (`dev:down`, `dev:reset`); the realm file is imported into each new one.
+- The realm's sign-in page uses the theme in `dev/keycloak-theme/kuriko-local`: Keycloak's own page, plus one-click sign-in as each user (it fills in and sends Keycloak's form). Signing out of Kuriko asks Keycloak for its sign-in page next time (`prompt=login`), which is how someone switches person. Kuriko's own code has nothing local-only for this.
 
 Real IdPs (Okta, Entra) are checked by hand and before releases. Their quirks (Entra sends group IDs, not names) don't show up here.
 
+## Demo data sources
+
+- **Demo database** (`demo-db`): the `demo` database in the dev Postgres, from `dev/postgres/01-demo-db.sql`, which runs when the container is first created. Kuriko reads it as `demo_reader`, which can only `select`. Its made-up rows are generated with `setseed`, so they're the same every time, and dates are relative to the day it was created.
+- **Demo CRM** (`crm`): `dev/demo-crm.ts`, a small HTTP API like HubSpot's (values nested under `properties`, cursor paging, add, change and remove), run by docker compose on 127.0.0.1:4100 with its data in memory. The dev policy names it `https://crm.demo.kuriko.test/v1`, so it goes through the same rules as any API source (https, a public hostname, the credential only ever sent there). Only the local cloud's gateway sends that one name to `KURIKO_DEMO_CRM_URL` (default `http://localhost:4100`) instead: `apps/gateway/src/demo-crm.ts`. `.test` is reserved, so no real host has it. Its API key is in `dev/secrets.*.json`, like the demo database's password.
+- **GitHub** (`github`): a per-person source, with a placeholder OAuth client until you make your own (see `dev/seed.sql`).
+
+Grants for all three, and the row rule on CRM contacts, are in `dev/seed.sql`.

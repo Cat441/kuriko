@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 
 // The gateway reads its settings from env; on GCP, Terraform sets them. A setting the code reads but
 // the module never passes fails quietly (a fallback, or a feature switched off), so check they match.
-const OPTIONAL_HERE = new Set(["PORT", "OIDC_JWKS_URL", "KURIKO_LOCAL_SECRETS_FILE", "KURIKO_LOCAL_TOOLS_PORT", "KURIKO_LOCAL_DATA_DIR"]);
+const OPTIONAL_HERE = new Set(["PORT", "OIDC_JWKS_URL", "KURIKO_LOCAL_SECRETS_FILE", "KURIKO_LOCAL_TOOLS_PORT", "KURIKO_LOCAL_DATA_DIR", "KURIKO_DEMO_CRM_URL"]);
 
 test("every setting the gateway reads is set by the GCP module", () => {
   const code = readFileSync(new URL("./main.ts", import.meta.url), "utf8");

@@ -1,0 +1,61 @@
+/* The one-click people on the local Keycloak's sign-in page (js/personas.js). */
+.kuriko-personas {
+  margin-bottom: 1.5rem;
+}
+.kuriko-personas h2 {
+  font-size: 1rem;
+  font-weight: 600;
+  margin: 0 0 0.25rem;
+}
+.kuriko-personas-note {
+  font-size: 0.875rem;
+  opacity: 0.75;
+  margin: 0 0 0.75rem;
+}
+.kuriko-personas ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 0.5rem;
+}
+.kuriko-personas button {
+  width: 100%;
+  display: grid;
+  grid-template-columns: auto 1fr;
+  column-gap: 0.5rem;
+  align-items: baseline;
+  text-align: left;
+  padding: 0.6rem 0.75rem;
+  border: 1px solid rgba(128, 128, 128, 0.35);
+  border-radius: 8px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+.kuriko-personas button:hover,
+.kuriko-personas button:focus-visible {
+  border-color: #0066cc;
+  background: rgba(0, 102, 204, 0.06);
+  outline: none;
+}
+.kuriko-persona-name {
+  font-weight: 600;
+}
+.kuriko-persona-role {
+  font-size: 0.8125rem;
+  opacity: 0.75;
+}
+.kuriko-persona-sees {
+  grid-column: 1 / -1;
+  font-size: 0.8125rem;
+  opacity: 0.85;
+  margin-top: 0.125rem;
+}
+.kuriko-personas-or {
+  margin: 1.25rem 0 0;
+  font-size: 0.8125rem;
+  opacity: 0.6;
+  text-align: center;
+}

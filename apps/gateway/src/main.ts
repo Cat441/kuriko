@@ -7,6 +7,7 @@ import { connect, migrate } from "@kuriko/db";
 import { createVerifier } from "./auth.ts";
 import { createConnectorReader } from "./connectors.ts";
 import { createConnections } from "./connections.ts";
+import { demoCrmFetch } from "./demo-crm.ts";
 import { startGateway } from "./app.ts";
 import { createActivity } from "./activity.ts";
 import { fileURLToPath } from "node:url";
@@ -76,6 +77,8 @@ const connectors = createConnectorReader(adapter.secrets, {
   connections,
   // BigQuery is read as the gateway's own Google identity, so it only works on Google Cloud.
   ...(adapter.name === "gcp" ? { googleFetch: createAuthedFetch(), project: env("KURIKO_GCP_PROJECT") } : {}),
+  // The local cloud only: the Demo CRM that `npm run try` runs answers for https://crm.demo.kuriko.test.
+  ...(adapter.name === "local" ? { apiFetch: demoCrmFetch(process.env.KURIKO_DEMO_CRM_URL || "http://localhost:4100") } : {}),
 });
 // How tools are used, for their Analytics pages: counted in memory, written every few seconds.
 const activity = createActivity(sql);

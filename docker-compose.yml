@@ -1,5 +1,5 @@
 # Local dev and CI. Everything here is dev-only.
-#   npm run dev:up     Keycloak + Postgres (run the web app and gateway on the host)
+#   npm run dev:up     Keycloak, Postgres and the Demo CRM (run the web app and gateway on the host)
 #   npm run stack:up   the same, plus the web app and gateway as containers (profile `app`):
 #                      the images a cloud install runs.
 #
@@ -39,6 +39,8 @@ services:
       - "8080:8080"
     volumes:
       - ./dev/keycloak:/opt/keycloak/data/import:ro
+      # The realm's sign-in page: Keycloak's own, with one-click sign-in as each made-up person.
+      - ./dev/keycloak-theme/kuriko-local:/opt/keycloak/themes/kuriko-local:ro
     # Ready once the realm is imported and it answers, so `docker compose up --wait` waits for it.
     # The image has no curl: bash's /dev/tcp asks the management port's /health/ready.
     healthcheck:
@@ -62,6 +64,25 @@ services:
       - ./dev/postgres:/docker-entrypoint-initdb.d:ro
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U kuriko -d demo"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  demo-crm:
+    # A stand-in for a SaaS API (contacts and companies, as HubSpot answers): the dev policy's "Demo CRM"
+    # data source. The gateway reaches it as https://crm.demo.kuriko.test, a name only the local cloud
+    # sends here (apps/gateway/src/demo-crm.ts). Its data is in memory: a new container starts afresh.
+    image: node:24-slim
+    command: ["node", "/app/demo-crm.ts"]
+    environment:
+      PORT: "4100"
+      DEMO_CRM_KEY: demo-crm-dev-only-key
+    ports:
+      - "127.0.0.1:4100:4100"
+    volumes:
+      - ./dev/demo-crm.ts:/app/demo-crm.ts:ro
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://localhost:4100/healthz').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"]
       interval: 2s
       timeout: 3s
       retries: 30
@@ -105,6 +126,7 @@ services:
       OIDC_REQUIRE_TYP: at+jwt
       KURIKO_CLOUD: local
       KURIKO_LOCAL_SECRETS_FILE: /run/kuriko/secrets.json
+      KURIKO_DEMO_CRM_URL: http://demo-crm:4100
     ports:
       - "3939:3939"
     volumes:
@@ -112,6 +134,7 @@ services:
     depends_on:
       postgres: { condition: service_healthy }
       web: { condition: service_healthy }
+      demo-crm: { condition: service_healthy }
     healthcheck:
       test: ["CMD", "node", "-e", "fetch('http://localhost:3939/healthz').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"]
       interval: 2s

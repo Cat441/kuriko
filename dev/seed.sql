@@ -30,19 +30,63 @@ insert into connectors (id, name, kind, credential_mode, secret_ref, config) val
       "client_id": "kuriko-dev-placeholder",
       "scopes": ["repo"]
     }
+  }'),
+  -- An API source that works with no account: the Demo CRM (dev/demo-crm.ts), which docker compose
+  -- runs. Named as a real API is; only the local cloud's gateway sends that name to this machine
+  -- (apps/gateway/src/demo-crm.ts). Contacts' values are nested under properties, as HubSpot's are:
+  -- fields gives them plain names, and tools can add, change and remove contacts.
+  ('crm', 'Demo CRM', 'api', 'service', 'connectors/demo-crm', '{
+    "base_url": "https://crm.demo.kuriko.test/v1",
+    "resources": {
+      "contacts": {
+        "path": "/contacts?limit=100",
+        "rows": "results",
+        "next": { "cursor": "paging.next.after", "param": "after" },
+        "fields": {
+          "id": "id", "first_name": "properties.firstname", "last_name": "properties.lastname",
+          "email": "properties.email", "phone": "properties.phone", "job_title": "properties.jobtitle",
+          "company": "properties.company", "stage": "properties.lifecycle_stage", "owner": "properties.owner",
+          "last_contacted": "properties.last_contacted", "updated_at": "updatedAt"
+        },
+        "add": { "path": "/contacts", "body": { "properties": {
+          "firstname": "$row.first_name", "lastname": "$row.last_name", "email": "$row.email", "phone": "$row.phone",
+          "jobtitle": "$row.job_title", "company": "$row.company", "lifecycle_stage": "$row.stage",
+          "owner": "$row.owner", "last_contacted": "$row.last_contacted"
+        } } },
+        "item": { "path": "/contacts/{id}" },
+        "update": { "path": "/contacts/{id}", "body": { "properties": {
+          "firstname": "$row.first_name", "lastname": "$row.last_name", "email": "$row.email", "phone": "$row.phone",
+          "jobtitle": "$row.job_title", "company": "$row.company", "lifecycle_stage": "$row.stage",
+          "owner": "$row.owner", "last_contacted": "$row.last_contacted"
+        } } },
+        "remove": { "path": "/contacts/{id}" },
+        "params": { "id": "[0-9]{1,10}" }
+      },
+      "companies": {
+        "path": "/companies?limit=100",
+        "rows": "results",
+        "next": { "cursor": "paging.next.after", "param": "after" },
+        "fields": {
+          "id": "id", "name": "properties.name", "domain": "properties.domain", "industry": "properties.industry",
+          "city": "properties.city", "employees": "properties.employees"
+        }
+      }
+    }
   }');
 
 insert into access_groups (id, name) values
   ('sales', 'data:sales:read'),
   ('support', 'data:support:read'),
   ('finance', 'data:finance:read'),
-  ('ops', 'data:ops:write');
+  ('ops', 'data:ops:write'),
+  ('marketing', 'data:marketing:read');
 
 insert into idp_group_links (access_group_id, idp_group, display_name) values
   ('sales', 'sales-team', 'Sales team'),
   ('support', 'support-team', 'Support team'),
   ('finance', 'finance-team', 'Finance team'),
-  ('ops', 'ops-team', 'Ops team');
+  ('ops', 'ops-team', 'Ops team'),
+  ('marketing', 'marketing-team', 'Marketing team');
 
 insert into grants (access_group_id, connector_id, resources, access, mask) values
   ('sales', 'demo-db', '{deals}', 'read', '{contact_email}'),
@@ -52,5 +96,17 @@ insert into grants (access_group_id, connector_id, resources, access, mask) valu
   -- Ops reads repos and reads and files issues; support only reads issues.
   ('ops', 'github', '{repos}', 'read', '{}'),
   ('ops', 'github', '{issues}', 'write', '{}'),
-  ('support', 'github', '{issues}', 'read', '{}');
+  ('support', 'github', '{issues}', 'read', '{}'),
+  ('marketing', 'demo-db', '{campaigns}', 'read', '{}'),
+  -- The Demo CRM: sales and support read every contact; finance reads companies only.
+  ('sales', 'crm', '{contacts,companies}', 'read', '{}'),
+  ('support', 'crm', '{contacts,companies}', 'read', '{}'),
+  ('finance', 'crm', '{companies}', 'read', '{}'),
+  -- Ops may change any contact.
+  ('ops', 'crm', '{contacts}', 'write', '{}');
+
+-- A row rule: sales people add, change and remove only contacts they own (dan and sam edit their own;
+-- maya, in ops too, may change anyone''s). Kuriko reads the contact first and checks it, before and after.
+insert into grants (access_group_id, connector_id, resources, access, mask, rows) values
+  ('sales', 'crm', '{contacts}', 'write', '{}', '{"owner": "$me"}');
 

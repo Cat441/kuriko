@@ -59,23 +59,133 @@ insert into deals values
   (39, 'Litware', 'negotiation', 18000, 'sam@litware.test', 'dan@kuriko.test', current_date + 132, current_date - 1),
   (40, 'Proseware', 'negotiation', 9500, 'pat@proseware.test', 'sam@kuriko.test', current_date + 68, current_date - 22);
 
+-- And 200 more, made up the same way every time (setseed): 20 kinds of company in 10 lines of business,
+-- owned by dan, maya and sam, about a third won, a fifth lost and the rest open.
+select setseed(0.42);
+insert into deals
+select
+  i,
+  p.name || ' ' || s.name,
+  stage,
+  (round((5000 + random() ^ 2 * 95000) / 500) * 500)::int,
+  (array['alex', 'jo', 'kim', 'lee', 'max', 'pat', 'rae', 'sam', 'tay', 'ash'])[1 + (i % 10)] || '@' || lower(p.name || s.name) || '.test',
+  (array['dan@kuriko.test', 'maya@kuriko.test', 'sam@kuriko.test'])[1 + (i % 3)],
+  close_date,
+  -- Never after today, even for a deal that's still open.
+  least(close_date - (20 + (random() * 160)::int), current_date - 1)
+from (
+  select i, stage,
+    case when stage in ('won', 'lost') then current_date - (5 + (random() * 355)::int) else current_date + (-15 + (random() * 195)::int) end as close_date
+  from (
+    select i, case
+      when r < 0.33 then 'won' when r < 0.53 then 'lost' when r < 0.68 then 'discovery'
+      when r < 0.80 then 'demo' when r < 0.91 then 'proposal' else 'negotiation' end as stage
+    from (select i, random() as r from generate_series(41, 240) i) x
+  ) y
+) d
+join lateral (select (array['Blue', 'North', 'Bright', 'Silver', 'Red', 'Iron', 'Oak', 'Summit', 'River', 'Pine',
+  'Golden', 'Clear', 'Swift', 'Cedar', 'Harbor', 'Maple', 'Stone', 'Copper', 'Atlas', 'Nova'])[1 + ((i - 41) % 20)] as name) p on true
+join lateral (select (array['Labs', 'Logistics', 'Health', 'Foods', 'Systems', 'Media', 'Energy', 'Retail', 'Analytics', 'Robotics'])[1 + ((i - 41) / 20)] as name) s on true;
+
 create table tickets (
   id int primary key,
   subject text not null,
-  status text not null,
-  customer_email text not null
+  status text not null, -- open, pending, solved
+  customer_email text not null,
+  priority text not null default 'normal', -- low, normal, high, urgent
+  area text not null default 'other', -- billing, sign-in, exports, integrations, performance, other
+  assignee_email text,
+  opened_at timestamptz not null default now(),
+  solved_at timestamptz
 );
-insert into tickets values
-  (101, 'Export is slow', 'open', 'ana@northwind.test'),
-  (102, 'SSO login loop', 'pending', 'hank@globex.test');
+insert into tickets (id, subject, status, customer_email, priority, area, assignee_email, opened_at) values
+  (101, 'Export is slow', 'open', 'ana@northwind.test', 'high', 'exports', 'priya@kuriko.test', now() - interval '2 days'),
+  (102, 'SSO login loop', 'pending', 'hank@globex.test', 'urgent', 'sign-in', 'priya@kuriko.test', now() - interval '1 day');
+
+-- 180 more over the last 90 days, from the deals' contacts: most solved, the newest still open.
+select setseed(0.17);
+insert into tickets (id, subject, status, customer_email, priority, area, assignee_email, opened_at, solved_at)
+select
+  i,
+  t.subject,
+  case when age < interval '3 days' then 'open' when age < interval '8 days' and random() < 0.5 then 'pending' when random() < 0.9 then 'solved' else 'open' end,
+  (select contact_email from deals where id = 1 + (i * 7) % 240),
+  (array['low', 'normal', 'normal', 'normal', 'high', 'high', 'urgent'])[1 + (random() * 6)::int],
+  t.area,
+  (array['priya@kuriko.test', 'omar@kuriko.test', null])[1 + (i % 3)],
+  now() - age,
+  null
+from (select i, (random() * 90 * interval '1 day') as age from generate_series(103, 282) i) g
+join lateral (select * from (values
+  ('Invoice shows the wrong amount', 'billing'), ('Can''t download last month''s invoice', 'billing'), ('Charged twice', 'billing'),
+  ('SSO login loop', 'sign-in'), ('New starter can''t sign in', 'sign-in'), ('Locked out after password reset', 'sign-in'),
+  ('Export is slow', 'exports'), ('CSV export missing columns', 'exports'), ('Scheduled export didn''t arrive', 'exports'),
+  ('Salesforce sync stopped', 'integrations'), ('Slack alerts not posting', 'integrations'), ('Webhook returns 500', 'integrations'),
+  ('Dashboard takes a minute to load', 'performance'), ('Search times out', 'performance'),
+  ('How do I add a teammate?', 'other'), ('Feature request: dark mode', 'other')
+) v(subject, area) offset (i * 13) % 16 limit 1) t on true;
+-- Solved tickets were solved within a few days of being opened.
+update tickets set solved_at = least(now(), opened_at + (1 + (id % 5)) * interval '17 hours') where status = 'solved';
 
 create table invoices (
   id int primary key,
   customer text not null,
   amount int not null,
-  paid boolean not null
+  paid boolean not null,
+  deal_id int references deals(id),
+  issued_on date,
+  due_on date,
+  paid_on date
 );
-insert into invoices values (9001, 'Globex', 18000, true), (9002, 'Northwind', 21000, false);
+insert into invoices (id, customer, amount, paid, deal_id, issued_on, due_on, paid_on) values
+  (9001, 'Globex', 18000, true, 2, current_date - 33, current_date - 3, current_date - 10),
+  (9002, 'Northwind', 21000, false, null, current_date - 40, current_date - 10, null);
+
+-- Every other won deal is billed: in two halves for big ones (25,000 and up), or all at once. Net 30;
+-- most invoices are paid, some late, and a few recent ones are still open or overdue.
+select setseed(0.73);
+insert into invoices (id, customer, amount, paid, deal_id, issued_on, due_on, paid_on)
+select 9002 + row_number() over (order by d.id, part), d.company, d.amount / parts, false, d.id,
+  d.close_date + (part - 1) * 90 + 2, d.close_date + (part - 1) * 90 + 32, null
+from deals d
+cross join lateral (select case when d.amount >= 25000 then 2 else 1 end as parts) n
+cross join lateral generate_series(1, n.parts) part
+where d.stage = 'won' and d.id not in (2) and d.close_date + (part - 1) * 90 + 2 <= current_date;
+update invoices set paid = true, paid_on = least(current_date, due_on + (-20 + (random() * 35)::int))
+where id > 9002 and (due_on < current_date - 20 or random() < 0.5);
+
+create table campaigns (
+  id int primary key,
+  name text not null,
+  channel text not null, -- email, paid search, social, events, webinar, content
+  status text not null, -- planned, live, ended
+  starts_on date not null,
+  ends_on date not null,
+  budget int not null,
+  spend int not null,
+  leads int not null,
+  owner_email text not null
+);
+-- Two a month for the last year and the next quarter.
+select setseed(0.31);
+insert into campaigns
+select i,
+  (array['Spring launch', 'Webinar: internal tools', 'Retargeting', 'Customer stories', 'Partner day', 'Year-end offer',
+    'Analyst report', 'Product tour', 'Ops summit booth', 'Newsletter push'])[1 + i % 10] || ' ' || to_char(starts_on, 'Mon YYYY'),
+  (array['email', 'paid search', 'social', 'events', 'webinar', 'content'])[1 + (i * 7) % 6],
+  case when starts_on > current_date then 'planned' when starts_on + length_days >= current_date then 'live' else 'ended' end,
+  starts_on, starts_on + length_days, budget,
+  case when starts_on > current_date then 0
+    else (budget * least(1.0, (current_date - starts_on)::numeric / length_days) * (0.7 + random() * 0.45))::int end,
+  case when starts_on > current_date then 0
+    else (budget / (40 + random() * 160) * least(1.0, (current_date - starts_on)::numeric / length_days))::int end,
+  (array['maya@kuriko.test', 'tariq@kuriko.test'])[1 + i % 2]
+from (
+  select i, (date_trunc('month', current_date) - interval '12 months' + ((i - 1) / 2) * interval '1 month' + ((i - 1) % 2) * interval '14 days')::date as starts_on,
+    (14 + (random() * 30)::int) as length_days,
+    (round((2000 + random() * 28000) / 500) * 500)::int as budget
+  from generate_series(1, 30) i
+) c;
 
 grant connect on database demo to demo_reader;
 grant usage on schema public to demo_reader;

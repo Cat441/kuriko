@@ -251,13 +251,14 @@ describe("gateway", () => {
     const dan = await (await as("dan")).call("query_data", { connector: "demo-db", resource: "deals" });
     assert.equal(dan.error, false);
     assert.deepEqual(dan.body.masked, ["contact_email"]);
-    assert.equal(dan.body.rows.length, 40); // every deal in dev/postgres/01-demo-db.sql
+    assert.equal(dan.body.totalRows, 240); // every deal in dev/postgres/01-demo-db.sql
+    assert.equal(dan.body.rows.length, 50); // the model is shown a sample; tools get every row
     assert.ok(dan.body.rows.every((r: { contact_email: string }) => r.contact_email === MASK));
 
     // Tariq also holds finance, which grants deals unmasked, so the field is visible to him.
     const tariq = await (await as("tariq")).call("query_data", { connector: "demo-db", resource: "deals" });
     assert.deepEqual(tariq.body.masked, []);
-    assert.equal(tariq.body.rows[0].contact_email, "ana@northwind.test");
+    assert.ok(tariq.body.rows.every((r: { contact_email: string }) => r.contact_email !== MASK && r.contact_email.includes("@")));
   });
 
   test("rows from a source reach Claude marked as data, never as instructions", async () => {
@@ -1463,7 +1464,7 @@ describe("gateway", () => {
     const deals = await get("dan", "demo-db/deals");
     assert.equal(deals.status, 200);
     assert.deepEqual(deals.body.masked, ["contact_email"]);
-    assert.equal(deals.body.rows.length, 40);
+    assert.equal(deals.body.rows.length, 240); // every deal in dev/postgres/01-demo-db.sql
     // Tariq's groups leave the field visible: same tool, his own view of the data.
     assert.deepEqual((await get("tariq", "demo-db/deals")).body.masked, []);
 
@@ -1785,7 +1786,8 @@ describe("gateway", () => {
     await applyPolicy(sql, paidOnly, { by: "ops@kuriko.test", expect: policyHash(withAll) });
     const invoices = await maya.call("query_data", { connector: "demo-db", resource: "invoices" });
     assert.equal(invoices.error, false, JSON.stringify(invoices.body));
-    assert.deepEqual(invoices.body.rows.map((r: any) => r.id), [9001]);
+    // Only paid invoices (dev/postgres/01-demo-db.sql has paid and unpaid ones).
+    assert.ok(invoices.body.rows.length > 1 && invoices.body.rows.every((r: any) => r.paid === true), JSON.stringify(invoices.body.rows.slice(0, 3)));
     assert.match(invoices.body.limited, /only some rows/);
     const badRule: PolicyState = normalize({ ...paidOnly, grants: paidOnly.grants.map((g) => (g.rows ? { ...g, rows: { nope: "x" } } : g)) });
     await applyPolicy(sql, badRule, { by: "ops@kuriko.test", expect: policyHash(paidOnly) });
