@@ -136,8 +136,9 @@ console.log(`
 Kuriko is running on this machine, with a made-up company to try it with: six
 people, a demo database and a Demo CRM. What's in it: docs/local.md
 
-  1. Open ${WEB}, choose Continue with SSO and pick Dan.
-     (Dan is in sales and builds tools. Every password is "password".)
+  1. Open ${WEB} and choose Continue with SSO. On "Your company IdP" (Keycloak,
+     standing in for your company's sign-in), pick Dan: he's in sales and builds
+     tools. Every password is "password".
 
   2. Connect Claude Code to Kuriko:
        claude mcp add --transport http kuriko-local ${GATEWAY}/mcp
@@ -153,11 +154,12 @@ people, a demo database and a Demo CRM. What's in it: docs/local.md
      Or try the Demo CRM: "a tool to work through my CRM contacts and update their stage".
 
   4. See it as other people. Ask Claude to share it with everyone, then Sign out (top
-     right), Continue with SSO, and pick someone else:
+     right), Continue with SSO, and pick someone else on "Your company IdP":
        Lena (finance): sees the customers' emails that Dan sees as •••
        Priya (support): her grants don't cover deals, so she can't open it at all
 
-Add people or change their teams in Keycloak: http://localhost:8080/admin (admin / admin).
+Add people or change their teams: http://localhost:8080/admin (admin / admin), realm
+"Your company IdP".
 Tools build and run in Docker (the first build pulls node:24-slim, so it takes a minute).
 Ctrl-C stops Kuriko. \`npm run dev:down\` also stops Keycloak, Postgres and the Demo CRM.
 ──────────────────────────────────────────────────────────────────────────────
