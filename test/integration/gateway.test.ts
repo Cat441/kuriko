@@ -258,7 +258,7 @@ describe("gateway", () => {
     // Tariq also holds finance, which grants deals unmasked, so the field is visible to him.
     const tariq = await (await as("tariq")).call("query_data", { connector: "demo-db", resource: "deals" });
     assert.deepEqual(tariq.body.masked, []);
-    assert.equal(tariq.body.rows[0].contact_email, "ana@northwind.test");
+    assert.ok(tariq.body.rows.every((r: { contact_email: string }) => r.contact_email !== MASK && r.contact_email.includes("@")));
   });
 
   test("rows from a source reach Claude marked as data, never as instructions", async () => {

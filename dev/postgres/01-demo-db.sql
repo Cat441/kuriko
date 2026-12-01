@@ -71,7 +71,8 @@ select
   (array['alex', 'jo', 'kim', 'lee', 'max', 'pat', 'rae', 'sam', 'tay', 'ash'])[1 + (i % 10)] || '@' || lower(p.name || s.name) || '.test',
   (array['dan@kuriko.test', 'maya@kuriko.test', 'sam@kuriko.test'])[1 + (i % 3)],
   close_date,
-  close_date - (20 + (random() * 160)::int)
+  -- Never after today, even for a deal that's still open.
+  least(close_date - (20 + (random() * 160)::int), current_date - 1)
 from (
   select i, stage,
     case when stage in ('won', 'lost') then current_date - (5 + (random() * 355)::int) else current_date + (-15 + (random() * 195)::int) end as close_date
@@ -85,8 +86,6 @@ from (
 join lateral (select (array['Blue', 'North', 'Bright', 'Silver', 'Red', 'Iron', 'Oak', 'Summit', 'River', 'Pine',
   'Golden', 'Clear', 'Swift', 'Cedar', 'Harbor', 'Maple', 'Stone', 'Copper', 'Atlas', 'Nova'])[1 + ((i - 41) % 20)] as name) p on true
 join lateral (select (array['Labs', 'Logistics', 'Health', 'Foods', 'Systems', 'Media', 'Energy', 'Retail', 'Analytics', 'Robotics'])[1 + ((i - 41) / 20)] as name) s on true;
--- A created date is never after today, even for a deal that's still open.
-update deals set created_on = least(created_on, current_date - 1);
 
 create table tickets (
   id int primary key,
