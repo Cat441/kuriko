@@ -29,7 +29,7 @@ npm test               # unit tests, adapter contract, and the CLI against a fak
 npm run typecheck
 
 npm run dev:up         # Keycloak on :8080, Postgres on :54329, the Demo CRM on :4100 (waits until all are ready)
-npm run dev:seed       # the apps' .env files if missing, Kuriko + sign-in schema, dev policy
+npm run dev:seed       # the apps' .env files if missing, Kuriko + sign-in schema, dev policy if none yet
 npm run test:integration
 npm run dev:gateway    # MCP gateway on :3939, tools on :4000 (see apps/gateway/README.md)
 npm run dev:web        # web app on :3000 (see apps/web/README.md)
@@ -37,7 +37,7 @@ npm run test:e2e       # sign-in, Claude's MCP sign-in, and a first tool built a
 npm run dev:down
 ```
 
-`npm run try` is `dev:up`, `dev:seed`, `dev:web` and `dev:gateway` in one command. What someone trying Kuriko gets (the people, the data, switching between them) is in [local.md](local.md); keep it in step when you change the realm, the dev policy or the demo data. It also sends Kuriko an anonymous report of how far the session got ([telemetry.md](telemetry.md#trying-kuriko-locally-npm-run-try)); `KURIKO_TELEMETRY=off` turns that off, `KURIKO_TELEMETRY=debug` prints it instead, and `KURIKO_TELEMETRY_URL` sends it somewhere else. The separate `dev:*` scripts never send it.
+`npm run try` is `dev:up`, `dev:seed`, `dev:web` and `dev:gateway` in one command. What someone trying Kuriko gets (the people, the data, switching between them) is in [local.md](local.md); keep it in step when you change the realm, the dev policy or the demo data. `dev:seed` leaves a database that already has the dev policy alone, so tools built in one `try` are still there in the next; after changing `dev/seed.sql`, run `npm run dev:seed -- --reset` (it deletes every tool and grant). It also sends Kuriko an anonymous report of how far the session got ([telemetry.md](telemetry.md#trying-kuriko-locally-npm-run-try)); `KURIKO_TELEMETRY=off` turns that off, `KURIKO_TELEMETRY=debug` prints it instead, and `KURIKO_TELEMETRY_URL` sends it somewhere else. The separate `dev:*` scripts never send it.
 
 With `KURIKO_CLOUD=local` (the dev default) the gateway is its own small cloud: tools build with `docker build`, each revision runs in its own container (published on 127.0.0.1 only), and their addresses answer on `KURIKO_LOCAL_TOOLS_PORT` (4000) to the gateway alone. What's deployed is kept in `~/.kuriko/local-cloud/<checkout>`, so tools keep working when the gateway restarts. It's outside the repository on purpose: kuriko-web's dev server watches the whole repository, and refreshes every open page when anything in it changes. `npm test` runs the adapter contract against it, so it needs Docker; without Docker those tests are skipped and say why.
 
