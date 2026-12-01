@@ -1,6 +1,8 @@
 // Gets a checkout ready to run against the dev stack (`npm run dev:up`): the apps' .env files (from
 // their .env.example, only if missing), the database (Kuriko's schema, kuriko-web's sign-in tables),
-// and dev policy matching the Keycloak realm. Safe to run again at any time.
+// and dev policy matching the Keycloak realm. Safe to run again at any time: the dev policy goes in
+// only on a database without one, so the tools people built survive a restart of `npm run try` (#173).
+// `npm run dev:seed -- --reset` puts it back, deleting every tool and grant.
 import { execFileSync } from "node:child_process";
 import { constants, copyFileSync, readFileSync, writeFileSync } from "node:fs";
 import { readFile } from "node:fs/promises";
@@ -36,9 +38,14 @@ const sql = connect(url, { max: 1 });
 try {
   const applied = await migrate(sql);
   console.log(applied.length ? `applied: ${applied.join(", ")}` : "schema up to date");
-  const seed = await readFile(new URL("./seed.sql", import.meta.url), "utf8");
-  await sql.begin((tx) => tx.unsafe(seed));
-  console.log("seeded dev policy");
+  const [row] = await sql<{ seeded: boolean }[]>`select exists (select from role_rules) as seeded`;
+  if (row?.seeded && !process.argv.includes("--reset")) {
+    console.log("dev policy already in place, tools kept (`npm run dev:seed -- --reset` starts again from dev/seed.sql)");
+  } else {
+    const seed = await readFile(new URL("./seed.sql", import.meta.url), "utf8");
+    await sql.begin((tx) => tx.unsafe(seed));
+    console.log("seeded dev policy");
+  }
 } finally {
   await sql.end();
 }
