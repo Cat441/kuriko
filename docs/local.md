@@ -126,6 +126,8 @@ People you add in the console don't appear on the one-click list; type their use
 
 Tools you've deployed are kept in `~/.kuriko/local-cloud`, and their containers keep running until `dev:down`.
 
+**After pulling a newer Kuriko**, run `npm run dev:reset` once. Keycloak and Postgres load their people and data only when their containers are created, so a stack that's still running keeps the old ones.
+
 ## Something not working?
 
 - **"Something is already listening on :3000"**: another copy of Kuriko (or something else) is using the port. Stop it, or Ctrl-C the other `npm run try`.
