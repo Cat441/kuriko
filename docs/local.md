@@ -106,7 +106,7 @@ Changes to the CRM last until its container is replaced (see [Starting again](#s
 The people and teams live in Keycloak, which stands in for your company's identity provider (Google Workspace, Okta, Entra ID).
 
 1. Open http://localhost:8080/admin and sign in as `admin` / `admin`.
-2. Top left, switch the realm from **Keycloak** (`master`) to **Kuriko (local IdP)** (`kuriko`).
+2. Top left, switch the realm from **Keycloak** (`master`) to **Your company IdP** (`kuriko`).
 3. **Users → Add user**: give them a username and an email ending in `@kuriko.test`, and set **Email verified** on. Under **Join groups**, pick their teams from [the table above](#the-people).
 4. In the user's **Credentials** tab, **Set password**, with **Temporary** off.
 5. To change someone's teams, open them and use the **Groups** tab.

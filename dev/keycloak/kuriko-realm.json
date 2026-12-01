@@ -1,6 +1,6 @@
 {
   "realm": "kuriko",
-  "displayName": "Kuriko (local IdP)",
+  "displayName": "Your company IdP",
   "loginTheme": "kuriko-local",
   "enabled": true,
   "sslRequired": "none",
