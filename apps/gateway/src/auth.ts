@@ -29,6 +29,8 @@ export class AuthError extends Error {
 
 const SKEW_S = 60;
 const MIN_REFRESH_MS = 30_000;
+/** How soon after a failed fetch of the keys another may be tried. */
+const RETRY_MS = 1_000;
 const b64url = (s: string) => Buffer.from(s, "base64url");
 
 type Payload = Record<string, unknown> & { iss?: unknown; aud?: unknown; exp?: unknown; nbf?: unknown };
@@ -40,18 +42,36 @@ type Payload = Record<string, unknown> & { iss?: unknown; aud?: unknown; exp?: u
 export function createVerifier(cfg: OidcConfig) {
   let jwksUri: string | undefined = cfg.jwksUrl;
   let keys = new Map<string, KeyObject>();
-  let lastFetch = 0;
+  let nextFetch = 0;
+  let fetching: Promise<void> | null = null;
 
-  async function refreshKeys() {
+  /** One fetch at a time: requests that arrive meanwhile wait for it, rather than being refused for want of keys. */
+  function refreshKeys(): Promise<void> {
+    if (fetching) return fetching;
     // Rate-limited so tokens with made-up key IDs can't make us hammer the IdP.
-    if (Date.now() - lastFetch < MIN_REFRESH_MS) return;
-    lastFetch = Date.now();
+    if (Date.now() < nextFetch) return Promise.resolve();
+    fetching = fetchKeys()
+      .then(
+        () => void (nextFetch = Date.now() + MIN_REFRESH_MS),
+        (e) => {
+          // Sooner after a failure, so a blip at the IdP doesn't refuse everyone for long; still limited.
+          nextFetch = Date.now() + RETRY_MS;
+          throw e;
+        },
+      )
+      .finally(() => void (fetching = null));
+    return fetching;
+  }
+
+  async function fetchKeys() {
     if (!jwksUri) {
       const doc = (await (await fetch(`${cfg.issuer}/.well-known/openid-configuration`)).json()) as { issuer: string; jwks_uri: string };
       if (doc.issuer !== cfg.issuer) throw new Error(`IdP reports issuer ${doc.issuer}, expected ${cfg.issuer}`);
       jwksUri = doc.jwks_uri;
     }
-    const { keys: jwks } = (await (await fetch(jwksUri)).json()) as { keys: (JsonWebKey & { kid?: string; use?: string; kty?: string })[] };
+    const res = await fetch(jwksUri);
+    if (!res.ok) throw new Error(`IdP's signing keys answered ${res.status}`);
+    const { keys: jwks } = (await res.json()) as { keys: (JsonWebKey & { kid?: string; use?: string; kty?: string })[] };
     keys = new Map(
       jwks.filter((k) => k.kid && k.kty === "RSA" && (k.use ?? "sig") === "sig").map((k) => [k.kid!, createPublicKey({ key: k, format: "jwk" })]),
     );

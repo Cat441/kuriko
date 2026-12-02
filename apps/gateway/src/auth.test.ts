@@ -16,6 +16,8 @@ let issuer: string;
 let fetches = { discovery: 0, jwks: 0 };
 let discoveryIssuer: string | undefined;
 let jwks: unknown[] = [];
+let jwksDelayMs = 0;
+let jwksStatus = 200;
 
 before(async () => {
   server = createServer((req, res) => {
@@ -25,7 +27,9 @@ before(async () => {
       res.end(JSON.stringify({ issuer: discoveryIssuer ?? issuer, jwks_uri: `${issuer}/jwks` }));
     } else if (req.url === "/jwks") {
       fetches.jwks++;
-      res.end(JSON.stringify({ keys: jwks }));
+      res.statusCode = jwksStatus;
+      const body = JSON.stringify({ keys: jwks });
+      setTimeout(() => res.end(body), jwksDelayMs);
     } else res.writeHead(404).end();
   });
   await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
@@ -37,6 +41,8 @@ after(() => server.close());
 function verifier(cfg: Partial<OidcConfig> = {}) {
   fetches = { discovery: 0, jwks: 0 };
   discoveryIssuer = undefined;
+  jwksDelayMs = 0;
+  jwksStatus = 200;
   jwks = [jwk(idpKey.publicKey, { kid: "k1", use: "sig", alg: "RS256" })];
   return createVerifier({ issuer, audience: "kuriko-gateway", groupsClaim: "groups", ...cfg });
 }
@@ -158,4 +164,29 @@ test("made-up key ids can't make the gateway hammer the IdP: at most one fetch e
   for (let i = 0; i < 5; i++) await refused(v(token({}, { kid: `made-up-${i}` })), "bad signature");
   assert.ok(await v(token()), "known keys keep working");
   assert.deepEqual(fetches, { discovery: 1, jwks: 1 });
+});
+
+test("requests that arrive while the keys are being fetched wait for them, on one fetch", async () => {
+  const v = verifier();
+  jwksDelayMs = 100;
+  const people = await Promise.all(Array.from({ length: 5 }, () => v(token())));
+  assert.deepEqual(people.map((p) => p.email), Array(5).fill("ana@acme.com"));
+  assert.deepEqual(fetches, { discovery: 1, jwks: 1 });
+});
+
+test("a failed fetch of the keys is tried again soon, not on every request", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+  const v = verifier();
+  jwksStatus = 503;
+  await assert.rejects(v(token()), /signing keys answered 503/);
+  jwksStatus = 200;
+  await refused(v(token()), "bad signature");
+  assert.equal(fetches.jwks, 1, "still limited just after a failure");
+  t.mock.timers.tick(1_000);
+  assert.equal((await v(token())).email, "ana@acme.com");
+  assert.equal(fetches.jwks, 2);
+  // Once the keys are here, made-up key ids still wait the full time.
+  t.mock.timers.tick(29_000);
+  await refused(v(token({}, { kid: "made-up" })), "bad signature");
+  assert.equal(fetches.jwks, 2);
 });
