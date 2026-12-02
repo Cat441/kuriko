@@ -209,7 +209,7 @@ On Google Workspace, kuriko-web reads each shared team's members from the direct
 
 ## Rules that don't bend
 
-1. **Only the gateway can read credentials.** The cloud's IAM enforces this, not convention. Tools and the web app run under roles with no secret access.
+1. **Only the gateway can read credentials.** The cloud's IAM enforces this, not convention. Tools and the web app run under roles with no access to data source credentials.
 2. **Credentials are referenced, never stored.** Service keys live in the customer's secret manager; Kuriko stores the reference. Per-user OAuth tokens are encrypted with the customer's KMS key.
 3. **Identity only comes from a verified token.** No tool or API takes the caller's user, group or role as an argument. Sharing a tool names who else may open it; it never changes who the caller is.
 4. **Deny by default.** A tool can't declare data its builder isn't granted; viewers see data through their own grants and masking.
