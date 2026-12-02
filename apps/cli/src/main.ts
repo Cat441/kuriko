@@ -11,6 +11,7 @@ import { groups } from "./groups.ts";
 import { person } from "./person.ts";
 import { tools } from "./tools.ts";
 import { secret } from "./secret.ts";
+import { migrate } from "./migrate.ts";
 import { secrets } from "./secrets.ts";
 import { keys } from "./keys.ts";
 import { RELEASE } from "./release.ts";
@@ -70,6 +71,24 @@ const COMMANDS: Record<string, Command> = {
       "  --db-instance <name> The module's db_instance_name (default kuriko); the secrets name it",
     ],
     run: (v) => secrets({ project: v.project, region: v.region, dbInstance: v["db-instance"] }),
+  },
+  migrate: {
+    usage: "migrate --project <project-id> [--region <region>]",
+    summary: "Run an install's database migration and wait for it, for a pipeline that applies the Terraform module itself",
+    details: [
+      "Kuriko itself can't change its database's structure, on purpose: only the migrate job can. kuriko install",
+      "and kuriko upgrade run it for you; with Terraform only, your pipeline runs this after each upgrade.",
+      "Safe to run again. Exits non-zero, with the job's last log lines, if the migration fails.",
+      "",
+      "Upgrade in this order, so the version still serving never meets a schema it can't use:",
+      "  1. apply with the new images.migrate (leave images.web and images.gateway on the old version)",
+      "  2. kuriko migrate --project <id>",
+      "  3. apply again with the new images.web and images.gateway",
+      "",
+      "  --project <id>     The Google Cloud project that holds this install",
+      "  --region <region>  The module's region (default europe-west2)",
+    ],
+    run: (v) => migrate({ project: v.project, region: v.region }),
   },
   list: {
     usage: "list",
