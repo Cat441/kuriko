@@ -10,12 +10,15 @@ import { Pool } from "pg";
 import { inEmailDomains, parseEmailDomains } from "@kuriko/access";
 import { env } from "./env.ts";
 import { cookieSettings } from "./host-cookies.ts";
+import { saysUnverified } from "./email-verified.ts";
 import { IDP_RECHECK_S, signedInRecently } from "./idp-recheck.ts";
 import { GOOGLE_OIDC_ORIGINS, googleWorkspaceGroups } from "./google-groups.ts";
 import { CLIENT_PATHS, NOT_ALLOWED, isClientAllowed, requestClientId } from "./mcp-clients.ts";
 
 /** The sign-in error for someone the IdP let in who isn't at one of the install's email domains. */
 export const NOT_COMPANY_ACCOUNT = "not_company_account";
+/** The sign-in error for someone whose email the IdP says isn't verified. */
+export const EMAIL_NOT_VERIFIED = "email_not_verified";
 
 export { IDP_RECHECK_S };
 
@@ -102,8 +105,12 @@ function createAuth() {
     },
     user: {
       // Runs with the IdP's fresh email on every SSO sign-in, not only the first.
-      validateUserInfo: ({ user }) =>
-        typeof user.email === "string" && inEmailDomains(user.email, domains) ? undefined : { error: NOT_COMPANY_ACCOUNT },
+      // The claim is read as the IdP sent it: Better Auth's own emailVerified is false both when the IdP
+      // says so and when it sends nothing.
+      validateUserInfo: ({ user, source }) =>
+        saysUnverified(source.sso?.profile?.email_verified) ? { error: EMAIL_NOT_VERIFIED }
+        : typeof user.email === "string" && inEmailDomains(user.email, domains) ? undefined
+        : { error: NOT_COMPANY_ACCOUNT },
       additionalFields: {
         // Exactly what the IdP sent (names for Okta/Keycloak, object IDs for Entra). Never user input.
         idpGroups: { type: "string[]", required: false, input: false, defaultValue: [] },
@@ -124,7 +131,6 @@ function createAuth() {
               clientSecret: idp.clientSecret,
               pkce: true,
               scopes: ["openid", "email", "profile"],
-              // Only the install's own IdP is configured, so its email_verified claim is trusted.
               mapping: { email: "email", emailVerified: "email_verified", name: "name", image: "picture", extraFields: { idpGroups: idp.groupsClaim } },
             },
           },

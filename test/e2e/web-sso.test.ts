@@ -64,6 +64,35 @@ describe("web sign-in via SSO", () => {
     }
   });
 
+  test("someone whose email the provider says isn't verified is refused, at a first sign-in and at a later one", async () => {
+    const kc = await kcAdmin();
+    const username = `unverified-${Date.now().toString(36)}`;
+    const made = await kc.api("/users", {
+      method: "POST",
+      body: JSON.stringify({
+        username, email: `${username}@kuriko.test`, firstName: "Not", lastName: "Verified", enabled: true, emailVerified: false,
+        credentials: [{ type: "password", value: "password", temporary: false }],
+      }),
+    });
+    assert.equal(made.status, 201, await made.text());
+    const refused = async () => {
+      const { jar } = await signIn(username);
+      const r = await home(jar);
+      assert.ok(r.status >= 300 && r.location?.includes("/sign-in"));
+    };
+    try {
+      await refused();
+      const id = await kc.id("users", username);
+      const verified = (emailVerified: boolean) => kc.api(`/users/${id}`, { method: "PUT", body: JSON.stringify({ emailVerified }) });
+      await verified(true);
+      assert.equal((await home((await signIn(username)).jar)).status, 200);
+      await verified(false);
+      await refused();
+    } finally {
+      await kc.api(`/users/${await kc.id("users", username)}`, { method: "DELETE" });
+    }
+  });
+
   test("wrong password never creates a session", async () => {
     const { jar } = await signIn("dan", "wrong");
     const r = await home(jar);
