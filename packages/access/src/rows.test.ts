@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { MASK, applyMasking, changeRule, changeViolation, rowFilter, writeViolation } from "./policy.ts";
+import { MASK, afterWrite, applyMasking, changeRule, changeViolation, rowFilter, writeViolation } from "./policy.ts";
 import { checkRule, describeRule, resolveRule, rowMatches } from "./rows.ts";
 import { describeChange, diffPolicy, parsePolicy } from "./policy-file.ts";
 import type { Grant, Principal } from "./types.ts";
@@ -194,4 +194,23 @@ test("changing or removing a row: free without a row rule, else the row must fit
   const two = changeRule(as("ana@acme.com", [{ connector: "crm", resources: ["deals"], access: "write", rows: { rep_email: "$me" } }], [{ connector: "crm", resources: ["deals"], access: "write", rows: { stage: "open" } }]), "crm", "deals") as { rules: Parameters<typeof changeViolation>[0] };
   assert.equal(changeViolation(two.rules, "crm", "deals", bens, { ...bens, stage: "open", amount: 5 }), null, "open stays open: the stage rule allows both");
   assert.ok(changeViolation(two.rules, "crm", "deals", bens, { ...bens, stage: "won", rep_email: "ana@acme.com" }), "open → won only fits the stage rule before and the rep rule after");
+});
+
+test("the answer to a change is shown as a read would show it, else only what was sent", () => {
+  const row = { id: "d1", name: "Northwind", salary: 90, owner: "ana@acme.com" };
+  // A write grant also reads, so its own mask and row rule decide what comes back.
+  const see = (g: Partial<Grant>, r: Record<string, unknown> | null = row, id?: string) =>
+    afterWrite(as("ana@acme.com", [{ connector: "crm", resources: ["deals"], access: "write", ...g }]), "crm", "deals", { name: "Northwind" }, r, id);
+  assert.deepEqual(see({}), { row, masked: [] });
+  assert.deepEqual(see({ mask: ["salary"] }), { row: { ...row, salary: MASK }, masked: ["salary"] });
+  assert.deepEqual(see({ rows: { owner: "ana@acme.com" }, mask: ["salary"] }).row, { ...row, salary: MASK });
+  // Outside their rows, or no grant at all: nothing more than they sent.
+  assert.deepEqual(see({ rows: { owner: "ben@acme.com" } }), { row: { name: "Northwind", id: "d1" }, masked: [] });
+  assert.deepEqual(afterWrite(as("x@acme.com"), "crm", "deals", { name: "Northwind" }, row).row, { name: "Northwind", id: "d1" });
+  // A mask naming a field this answer lacks can't be shown to work, so the answer isn't shown.
+  assert.deepEqual(see({ mask: ["salary"] }, { id: "d1", pay: { salary: 90 } }).row, { name: "Northwind", id: "d1" });
+  assert.deepEqual(see({ mask: ["ID", "gone"] }).row, { name: "Northwind" }, "a hidden id isn't shown");
+  // The source sent nothing back: what they sent, under the id they named.
+  assert.deepEqual(see({}, null, "d7").row, { name: "Northwind", id: "d7" });
+  assert.deepEqual(see({ mask: ["id"] }, null, "d7").row, { name: "Northwind", id: "d7" }, "an id they named themselves");
 });

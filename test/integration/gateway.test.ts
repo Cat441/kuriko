@@ -1603,6 +1603,13 @@ describe("gateway", () => {
       assert.equal(won.status, 200, JSON.stringify(won.body));
       assert.deepEqual(won.body, { id: "d1", owner: "Dan@kuriko.test", stage: "won" });
       assert.deepEqual(crmCalls.map((c) => c.path), ["GET /deals/d1", "PATCH /deals/d1"]);
+      // A masked field is masked in the answer too, as a read would show it.
+      await sql`update grants set mask = '{stage}' where connector_id = 'crm-shared'`;
+      const hidden = await send("PATCH", "d1", { stage: "open" });
+      await sql`update grants set mask = '{}' where connector_id = 'crm-shared'`;
+      assert.equal(hidden.status, 200, JSON.stringify(hidden.body));
+      assert.equal(hidden.body.owner, "Dan@kuriko.test");
+      assert.notEqual(hidden.body.stage, "open");
       // Someone else's, by naming its id: read, refused, never changed.
       crmCalls.length = 0;
       const theirs = await send("PATCH", "d2", { stage: "lost" });
