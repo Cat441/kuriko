@@ -273,13 +273,13 @@ function maskFields(v: object, at: string, hidden: (path: string) => boolean, ma
 }
 
 /**
- * Whether someone may add this row: allowed if some write grant has no row rule, or the row meets
+ * Whether someone may add this row (every reading of it: writtenRows): allowed if some write grant has no row rule, or the row meets
  * one write grant's rule (a rep adds deals only as themselves). Null when allowed, else why not.
  */
-export function writeViolation(p: Principal, connector: string, resource: string, values: Row): string | null {
+export function writeViolation(p: Principal, connector: string, resource: string, values: readonly Row[]): string | null {
   const d = authorize(p, { connector, resource, access: "write" });
   if (!d.allowed) return d.reason;
-  if (d.grants.some((g) => !g.grant.rows) || d.grants.some((g) => rowMatches(values, resolveRule(g.grant.rows!, p.email)))) return null;
+  if (d.grants.some((g) => !g.grant.rows) || d.grants.some((g) => values.every((row) => rowMatches(row, resolveRule(g.grant.rows!, p.email))))) return null;
   return `You can only add rows to ${connector}/${resource} where ${[...new Set(d.grants.map((g) => describeRule(g.grant.rows!)))].join(", or where ")}.`;
 }
 
@@ -298,10 +298,11 @@ export function changeRule(p: Principal, connector: string, resource: string): {
 
 /**
  * Whether a checked change may go ahead: some one rule must allow the row as it is (`before`), and
- * the row as it would be (`after`; null for removing it). Null when allowed, else why not.
+ * the row as it would be (`after`, every reading of it: writtenRows; null for removing it). Null when
+ * allowed, else why not.
  */
-export function changeViolation(rules: { rule: RowCondition; says: string }[], connector: string, resource: string, before: Row, after: Row | null): string | null {
-  if (rules.some(({ rule }) => rowMatches(before, rule) && (after === null || rowMatches(after, rule)))) return null;
+export function changeViolation(rules: { rule: RowCondition; says: string }[], connector: string, resource: string, before: Row, after: readonly Row[] | null): string | null {
+  if (rules.some(({ rule }) => rowMatches(before, rule) && (after === null || after.every((row) => rowMatches(row, rule))))) return null;
   const where = [...new Set(rules.map((r) => r.says))].join(", or where ");
   return rules.some(({ rule }) => rowMatches(before, rule))
     ? `That change would take the row outside what you can change in ${connector}/${resource}: rows where ${where}.`

@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { MASK, afterWrite, applyMasking, changeRule, changeViolation, rowFilter, writeViolation } from "./policy.ts";
+import { writtenRows } from "./api-source.ts";
 import { checkRule, describeRule, resolveRule, rowMatches } from "./rows.ts";
 import { describeChange, diffPolicy, parsePolicy } from "./policy-file.ts";
 import type { Grant, Principal } from "./types.ts";
@@ -59,11 +60,11 @@ test("the row filter a connector queries by: none when any grant is unrestricted
 
 test("writes must fit a write grant's row rule: a rep adds deals only as themselves", () => {
   const p = as("ana@acme.com", [{ connector: "crm", resources: ["deals"], access: "write", rows: { rep_email: "$me" } }]);
-  assert.equal(writeViolation(p, "crm", "deals", { rep_email: "ana@acme.com", amount: 1 }), null);
-  assert.match(writeViolation(p, "crm", "deals", { rep_email: "ben@acme.com" })!, /only add rows to crm\/deals where rep_email is you/);
-  assert.match(writeViolation(p, "crm", "deals", { amount: 1 })!, /rep_email is you/);
+  assert.equal(writeViolation(p, "crm", "deals", [{ rep_email: "ana@acme.com", amount: 1 }]), null);
+  assert.match(writeViolation(p, "crm", "deals", [{ rep_email: "ben@acme.com" }])!, /only add rows to crm\/deals where rep_email is you/);
+  assert.match(writeViolation(p, "crm", "deals", [{ amount: 1 }])!, /rep_email is you/);
   const free = as("ops@acme.com", [{ connector: "crm", resources: ["deals"], access: "write" }]);
-  assert.equal(writeViolation(free, "crm", "deals", { rep_email: "anyone@acme.com" }), null);
+  assert.equal(writeViolation(free, "crm", "deals", [{ rep_email: "anyone@acme.com" }]), null);
 });
 
 test("rules read as words in plans", () => {
@@ -105,15 +106,15 @@ test("with several write grants, a row can be added if any one of them allows it
   const rep: Grant = { connector: "crm", resources: ["deals"], access: "write", rows: { rep_email: "$me" } };
   const emea: Grant = { connector: "crm", resources: ["deals"], access: "write", rows: { region: "emea" } };
   const p = as("ana@acme.com", [rep], [emea]);
-  assert.equal(writeViolation(p, "crm", "deals", { rep_email: "ana@acme.com", region: "apac" }), null, "her own deal, anywhere");
-  assert.equal(writeViolation(p, "crm", "deals", { rep_email: "ben@acme.com", region: "emea" }), null, "anyone's deal in emea");
+  assert.equal(writeViolation(p, "crm", "deals", [{ rep_email: "ana@acme.com", region: "apac" }]), null, "her own deal, anywhere");
+  assert.equal(writeViolation(p, "crm", "deals", [{ rep_email: "ben@acme.com", region: "emea" }]), null, "anyone's deal in emea");
   assert.equal(
-    writeViolation(p, "crm", "deals", { rep_email: "ben@acme.com", region: "apac" }),
+    writeViolation(p, "crm", "deals", [{ rep_email: "ben@acme.com", region: "apac" }]),
     "You can only add rows to crm/deals where rep_email is you, or where region is emea.",
   );
   // A write grant with no row rule allows any row, whatever the other grants say.
   const free = as("ana@acme.com", [rep], [{ connector: "crm", resources: ["deals"], access: "write" }]);
-  assert.equal(writeViolation(free, "crm", "deals", { rep_email: "ben@acme.com" }), null);
+  assert.equal(writeViolation(free, "crm", "deals", [{ rep_email: "ben@acme.com" }]), null);
 });
 
 test("rows are limited only when every grant that lets someone read has a row rule", () => {
@@ -177,13 +178,13 @@ test("changing or removing a row: free without a row rule, else the row must fit
   const mine = { id: 1, rep_email: "Ana@acme.com", stage: "open" };
   const bens = { id: 2, rep_email: "ben@acme.com", stage: "open" };
   // Her own deal: she can change it, and remove it.
-  assert.equal(changeViolation(rules, "crm", "deals", mine, { ...mine, stage: "won" }), null);
+  assert.equal(changeViolation(rules, "crm", "deals", mine, [{ ...mine, stage: "won" }]), null);
   assert.equal(changeViolation(rules, "crm", "deals", mine, null), null);
   // Someone else's, by naming its id: refused, whatever the change.
-  assert.match(changeViolation(rules, "crm", "deals", bens, { ...bens, rep_email: "ana@acme.com" })!, /only change rows in crm\/deals where rep_email is you/);
+  assert.match(changeViolation(rules, "crm", "deals", bens, [{ ...bens, rep_email: "ana@acme.com" }])!, /only change rows in crm\/deals where rep_email is you/);
   assert.match(changeViolation(rules, "crm", "deals", bens, null)!, /only remove rows in crm\/deals where rep_email is you/);
   // Handing her own deal to someone else takes it outside what she can change.
-  assert.match(changeViolation(rules, "crm", "deals", mine, { ...mine, rep_email: "ben@acme.com" })!, /take the row outside what you can change/);
+  assert.match(changeViolation(rules, "crm", "deals", mine, [{ ...mine, rep_email: "ben@acme.com" }])!, /take the row outside what you can change/);
 
   // Any write grant without a row rule: any row, nothing to read first.
   assert.deepEqual(changeRule(as("ops@acme.com", [{ connector: "crm", resources: ["deals"], access: "write" }], [{ connector: "crm", resources: ["deals"], access: "write", rows: { rep_email: "$me" } }]), "crm", "deals"), { free: true });
@@ -192,8 +193,44 @@ test("changing or removing a row: free without a row rule, else the row must fit
 
   // Two rules: the same one must allow the row before and after (not one each).
   const two = changeRule(as("ana@acme.com", [{ connector: "crm", resources: ["deals"], access: "write", rows: { rep_email: "$me" } }], [{ connector: "crm", resources: ["deals"], access: "write", rows: { stage: "open" } }]), "crm", "deals") as { rules: Parameters<typeof changeViolation>[0] };
-  assert.equal(changeViolation(two.rules, "crm", "deals", bens, { ...bens, stage: "open", amount: 5 }), null, "open stays open: the stage rule allows both");
-  assert.ok(changeViolation(two.rules, "crm", "deals", bens, { ...bens, stage: "won", rep_email: "ana@acme.com" }), "open → won only fits the stage rule before and the rep rule after");
+  assert.equal(changeViolation(two.rules, "crm", "deals", bens, [{ ...bens, stage: "open", amount: 5 }]), null, "open stays open: the stage rule allows both");
+  assert.ok(changeViolation(two.rules, "crm", "deals", bens, [{ ...bens, stage: "won", rep_email: "ana@acme.com" }]), "open → won only fits the stage rule before and the rep rule after");
+});
+
+test("a change is checked against what's sent, by every name it goes by", () => {
+  const me = resolveRule({ owner: "$me" }, "ana@acme.com");
+  const rules = [{ rule: me, says: "owner is you" }];
+  const fields = { id: "id", owner: "properties.hubspot_owner_email", stage: "properties.stage" };
+  const mine = { id: "1", owner: "ana@acme.com", stage: "open" };
+  const whole = { update: { path: "/x/{id}", body: { properties: "$row" } }, add: { path: "/x", body: { properties: "$row" } }, fields };
+  // The source's own name for owner: the rule can't see it, so it isn't sent.
+  const sly = writtenRows(whole, mine, { hubspot_owner_email: "ben@acme.com" });
+  assert.match("refused" in sly ? sly.refused : "", /"hubspot_owner_email"/);
+  assert.match((writtenRows(whole, null, { owner: "ana@acme.com", hubspot_owner_email: "ben@acme.com" }) as { refused: string }).refused, /hubspot_owner_email/);
+  const ok = writtenRows(whole, mine, { stage: "won" });
+  assert.ok("rows" in ok && changeViolation(rules, "crm", "deals", mine, ok.rows) === null);
+  // Each value placed by name: what the template sends for owner counts, whichever of the tool's values it is.
+  const placed = { update: { path: "/x/{id}", body: { properties: { hubspot_owner_email: "$row.rep", stage: "$row.stage" } } }, fields };
+  const rows = (v: Record<string, unknown>) => (writtenRows(placed, mine, v) as { rows: Record<string, unknown>[] }).rows;
+  assert.equal(changeViolation(rules, "crm", "deals", mine, rows({ stage: "won" })), null);
+  assert.ok(changeViolation(rules, "crm", "deals", mine, rows({ rep: "ben@acme.com" })));
+  // Without fields, a nested value the body writes is the row's.
+  const nested = [{ rule: resolveRule({ "properties.owner": "$me" }, "ana@acme.com"), says: "" }];
+  const raw = { id: "1", properties: { owner: "ana@acme.com", stage: "open" } };
+  const bare = { update: { path: "/x/{id}", body: { properties: "$row" } } };
+  const rawRows = (v: Record<string, unknown>) => (writtenRows(bare, raw, v) as { rows: Record<string, unknown>[] }).rows;
+  assert.equal(changeViolation(nested, "crm", "deals", raw, rawRows({ stage: "won" })), null);
+  assert.ok(changeViolation(nested, "crm", "deals", raw, rawRows({ owner: "ben@acme.com" })));
+});
+
+test("a key with a dot in it can't stand in for the nested value a rule is about", () => {
+  const rules = [{ rule: resolveRule({ "user.login": "$me" }, "ana@acme.com"), says: "" }];
+  const before = { id: 1, user: { login: "ana@acme.com" } };
+  const r = writtenRows({ update: { path: "/x/{id}" } }, before, { "user.login": "ana@acme.com", user: { login: "ben@acme.com" } }) as { rows: Record<string, unknown>[] };
+  assert.ok(changeViolation(rules, "crm", "deals", before, r.rows));
+  const real = { id: 1, "user.login": "ana@acme.com" };
+  const r2 = writtenRows({ update: { path: "/x/{id}" } }, real, { name: "x" }) as { rows: Record<string, unknown>[] };
+  assert.equal(changeViolation(rules, "crm", "deals", real, r2.rows), null);
 });
 
 test("the answer to a change is shown as a read would show it, else only what was sent", () => {
