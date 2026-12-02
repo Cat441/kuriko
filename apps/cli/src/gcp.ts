@@ -317,6 +317,10 @@ export async function groupStatus(projectId: string, group: string, member: stri
 export const jobExists = (projectId: string, region: string, name: string) =>
   exists(["run", "jobs", "describe", name, `--project=${projectId}`, `--region=${region}`, "--format=value(name)"]);
 
+/** The gateway's Cloud Run service as Cloud Run describes it (its tags are the tool addresses). */
+export const gatewayService = (projectId: string, region: string) =>
+  runJson<unknown>("gcloud", ["run", "services", "describe", "kuriko-gateway", `--project=${projectId}`, `--region=${region}`, "--format=json"]);
+
 /**
  * Runs the migrate job once (optionally with other arguments) and waits. Returns the task's exit
  * code and its log lines, so a failure can be explained rather than just reported.

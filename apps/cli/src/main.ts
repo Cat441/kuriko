@@ -11,6 +11,7 @@ import { groups } from "./groups.ts";
 import { person } from "./person.ts";
 import { tools } from "./tools.ts";
 import { secret } from "./secret.ts";
+import { addresses } from "./addresses.ts";
 import { migrate } from "./migrate.ts";
 import { secrets } from "./secrets.ts";
 import { keys } from "./keys.ts";
@@ -89,6 +90,20 @@ const COMMANDS: Record<string, Command> = {
       "  --region <region>  The module's region (default europe-west2)",
     ],
     run: (v) => migrate({ project: v.project, region: v.region }),
+  },
+  addresses: {
+    usage: "addresses --project <project-id> [--region <region>]",
+    summary: "How many tool addresses an install has free, and how many tools hold one",
+    details: [
+      "Each tool gets an address of its own, and a new tool can't open once none is free. kuriko install and",
+      "kuriko upgrade keep a supply; with the Terraform module you raise tool_address_count, and this says when.",
+      "Also warns if an address in use isn't on the gateway any more, which happens if tool_address_count is lowered.",
+      "Needs to read the gateway's Cloud Run service and run the install's kuriko-migrate job.",
+      "",
+      "  --project <id>     The Google Cloud project that holds this install",
+      "  --region <region>  The module's region (default europe-west2)",
+    ],
+    run: (v) => addresses({ project: v.project, region: v.region }),
   },
   list: {
     usage: "list",
