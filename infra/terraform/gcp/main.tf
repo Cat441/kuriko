@@ -265,6 +265,26 @@ resource "google_secret_manager_secret_iam_member" "web_database_url" {
   member    = each.value
 }
 
+# The secrets policy.yaml names for data sources: the gateway reads each, and no others (it's the only
+# identity that reads company data). Added one by one, never as the secret's whole policy, so a secret's
+# other readers are left as they are. Without this list, kuriko policy apply grants them with gcloud.
+locals {
+  data_source_secrets = {
+    for s in toset(var.data_source_secrets) : s => {
+      project   = startswith(s, "projects/") ? split("/", s)[1] : var.project_id
+      secret_id = startswith(s, "projects/") ? split("/", s)[3] : s
+    }
+  }
+}
+
+resource "google_secret_manager_secret_iam_member" "data_sources" {
+  for_each  = local.data_source_secrets
+  project   = each.value.project
+  secret_id = each.value.secret_id
+  role      = "roles/secretmanager.secretAccessor"
+  member    = google_service_account.gateway.member
+}
+
 # The migrate job runs Better Auth's migrations, so it reads kuriko-web's settings too.
 resource "google_secret_manager_secret_iam_member" "migrate_auth_secret" {
   secret_id = data.google_secret_manager_secret.auth_secret.id
