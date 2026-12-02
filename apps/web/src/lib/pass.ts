@@ -1,6 +1,7 @@
 import "server-only";
 import { getAuth } from "./auth.ts";
 import { env } from "./env.ts";
+import { isGatewayPath } from "./gateway-path.ts";
 
 export interface SessionUser {
   id: string;
@@ -36,8 +37,9 @@ export async function signPass(user: SessionUser, audience: "/t" | "/api" | "/co
   return token;
 }
 
-/** Calls the gateway's API as this person. */
+/** Calls the gateway's API as this person. A path that isn't one of its tools' is the same answer as a missing tool. */
 export async function gatewayApi(user: SessionUser, path: string, init: { method?: "GET" | "POST"; body?: unknown } = {}) {
+  if (!isGatewayPath(path)) return { ok: false, status: 404, body: { error: "not found" } as Record<string, unknown> };
   const res = await fetch(`${env.gatewayUrl}/api${path}`, {
     method: init.method ?? "GET",
     headers: { authorization: `Bearer ${await signPass(user, "/api", 60)}`, ...(init.body === undefined ? {} : { "content-type": "application/json" }) },
