@@ -18,7 +18,7 @@
 import { randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
 import type { IncomingMessage, ServerResponse } from "node:http";
-import { apiConfig, applyMasking, authorize, canEdit, canSee, changeRule, changeViolation, resolvePrincipal, rowFilter, writeViolation, type Access, type Principal } from "@kuriko/access";
+import { afterWrite, apiConfig, applyMasking, authorize, canEdit, canSee, changeRule, changeViolation, resolvePrincipal, rowFilter, writeViolation, type Access, type Principal } from "@kuriko/access";
 import { addRecord, allWithDirectoryTeams, countRecords, deleteRecord, getConnector, getRecord, listRecordPage, loadPolicy, people, recordAudit, updateRecord, type Connector, type Sql, type Tool, type ToolRecord } from "@kuriko/db";
 import { COLLECTION, FIELD, MAX_RECORD_BYTES, MAX_RECORDS_PER_TOOL, RESERVED, readCursor, recordProblems, writeCursor } from "./collections.ts";
 import { ApiError, BigQueryError, ConnectorError, MAX_ROWS, NotConnectedError, SnowflakeError, type ConnectorReader } from "./connectors.ts";
@@ -265,9 +265,11 @@ async function handleData(
     throw new StoreError(403, refused);
   }
   const row = await ctx.connectors.write(connector, ctx.resource, values, p.email, params);
-  await audit("allowed");
+  // The answer can hold more than they sent: they see it as a read would show it.
+  const shown = afterWrite(p, ctx.connector, ctx.resource, values, row);
+  await audit(shown.masked.length ? "masked" : "allowed");
   ctx.onAction?.();
-  return json(res, 201, row);
+  return json(res, 201, shown.row);
 }
 
 /**
@@ -281,7 +283,7 @@ async function changeRow(
   res: ServerResponse,
   ctx: {
     p: Principal; connectors: ConnectorReader; connector: Connector; resource: string; id: string; op: "update" | "remove";
-    params: Record<string, string>; onAction?: () => void; audit: (result: "allowed" | "denied", why?: string) => Promise<unknown>;
+    params: Record<string, string>; onAction?: () => void; audit: (result: "allowed" | "masked" | "denied", why?: string) => Promise<unknown>;
   },
 ) {
   const { p, connector, resource, id, op } = ctx;
@@ -313,9 +315,10 @@ async function changeRow(
     return json(res, 200, { removed: id });
   }
   const row = await ctx.connectors.update(connector, resource, id, values!, p.email, ctx.params);
-  await ctx.audit("allowed");
+  const shown = afterWrite(p, connector.id, resource, values!, row, id);
+  await ctx.audit(shown.masked.length ? "masked" : "allowed");
   ctx.onAction?.();
-  return json(res, 200, row ?? { ...values, id });
+  return json(res, 200, shown.row);
 }
 
 /** The shared stylesheet (ui.css next to this file), so every tool looks like part of one product. */

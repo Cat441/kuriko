@@ -188,6 +188,22 @@ export function applyMasking(p: Principal, connector: string, resource: string, 
   return { ok: true as const, rows: out, masked: [...masked].sort(), limited };
 }
 
+/**
+ * What someone sees of a row they just added or changed: the row the source sent back, as a read would
+ * show it. Where a read would show nothing (no read grant, outside their row rules, or a mask that
+ * can't be applied to this answer), only what they sent, with the row's id where no mask hides it.
+ * The change is already made, so this never refuses.
+ */
+export function afterWrite(p: Principal, connector: string, resource: string, sent: Row, row: Row | null, id?: string): { row: Row; masked: string[] } {
+  const r = row && applyMasking(p, connector, resource, [row]);
+  if (r && r.ok && r.rows.length) return { row: r.rows[0]!, masked: r.masked };
+  const d = authorize(p, { connector, resource, access: "read" });
+  const hidden = d.allowed && d.grants.some(({ grant }) => (grant.mask ?? []).some((m) => maskKey(m) === "id"));
+  const given = id ?? row?.id;
+  const shown = !hidden && (typeof given === "string" || typeof given === "number") ? { id: given } : id !== undefined ? { id } : {};
+  return { row: { ...sent, ...shown }, masked: [] };
+}
+
 const maskKey = (path: string) => path.toLowerCase();
 /**
  * Whether a grant's masks hide a path: the path itself or anything above it (masking `author` hides
