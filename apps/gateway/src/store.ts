@@ -18,7 +18,7 @@
 import { randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
 import type { IncomingMessage, ServerResponse } from "node:http";
-import { afterWrite, apiConfig, applyMasking, authorize, canEdit, canSee, changeRule, changeViolation, resolvePrincipal, rowFilter, writeViolation, type Access, type Principal } from "@kuriko/access";
+import { afterWrite, apiConfig, applyMasking, authorize, canEdit, canSee, changeRule, changeViolation, resolvePrincipal, rowFilter, writeViolation, writtenRows, type Access, type Principal } from "@kuriko/access";
 import { addRecord, allWithDirectoryTeams, countRecords, deleteRecord, getConnector, getRecord, listRecordPage, loadPolicy, people, recordAudit, updateRecord, type Connector, type Sql, type Tool, type ToolRecord } from "@kuriko/db";
 import { COLLECTION, FIELD, MAX_RECORD_BYTES, MAX_RECORDS_PER_TOOL, RESERVED, readCursor, recordProblems, writeCursor } from "./collections.ts";
 import { ApiError, BigQueryError, ConnectorError, MAX_ROWS, NotConnectedError, SnowflakeError, type ConnectorReader } from "./connectors.ts";
@@ -259,7 +259,10 @@ async function handleData(
   if (op === "update" || op === "remove") return changeRow(req, res, { ...ctx, op, id: ctx.id!, connector, params, audit });
   const values = await body(req);
   // A row rule on a write grant decides which rows someone may add (a rep adds deals only as themselves).
-  const refused = writeViolation(p, ctx.connector, ctx.resource, values);
+  const rule = changeRule(p, ctx.connector, ctx.resource);
+  const described = connector.kind === "api" ? apiConfig(connector.config).resources?.[ctx.resource] : undefined;
+  const written = described && "rules" in rule ? writtenRows(described, null, values) : { rows: [values] };
+  const refused = "refused" in written ? `${written.refused}, and your access to ${target} covers only some rows, so you can't add this` : writeViolation(p, ctx.connector, ctx.resource, written.rows);
   if (refused) {
     await audit("denied", refused);
     throw new StoreError(403, refused);
@@ -302,7 +305,11 @@ async function changeRow(
       throw new StoreError(403, why);
     }
     const before = await ctx.connectors.item(connector, resource, id, p.email, ctx.params);
-    const refused = changeViolation(rule.rules, connector.id, resource, before, values && { ...before, ...values });
+    const written = values && writtenRows(config, before, values);
+    const refused =
+      written && "refused" in written
+        ? `${written.refused}, and your access to ${target} covers only some rows, so you can't make this change`
+        : changeViolation(rule.rules, connector.id, resource, before, written && written.rows);
     if (refused) {
       await ctx.audit("denied", refused);
       throw new StoreError(403, refused);

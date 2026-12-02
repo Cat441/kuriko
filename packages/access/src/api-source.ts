@@ -52,7 +52,8 @@
 // (it needs a pattern under params, like any placeholder). item reads one row: with a row rule on
 // someone's write grant, Kuriko reads the row first and changes it only if the rule allows it, before
 // and after, so nobody changes a row they couldn't add by naming its id. Without item, a write grant
-// with a row rule can only add.
+// with a row rule can only add. Under a row rule, a resource with fields whose body sends $row whole
+// takes only values named the same in both; place each with $row.<field> to use the fields' own names.
 //
 //       contacts:
 //         item: /crm/v3/objects/contacts/{id}
@@ -582,6 +583,53 @@ export function fillRow(template: unknown, row: unknown): unknown {
   };
   const out = fill(template);
   return out === gone ? null : out;
+}
+
+/**
+ * The row as a change or addition would leave it, for checking row rules: every one of these must meet
+ * the rule, because what a tool sends isn't always under the names the rule uses. `before` is the row
+ * as it is (null when adding). Refused where Kuriko can't tell what would be written.
+ */
+export function writtenRows(r: Pick<ApiResource, "add" | "update" | "fields">, before: Record<string, unknown> | null, values: Record<string, unknown>): { rows: Record<string, unknown>[] } | { refused: string } {
+  const template = (before ? r.update : r.add)?.body;
+  const asSent = { ...before, ...values };
+  const sent = fillRow(template, values);
+  // The tool's values go out as they are (no body, or $row in it), so a resource with fields has its
+  // own names for the rule, and the source's names for what's sent. Only a key that is both is checkable.
+  if (r.fields && sendsWhole(template)) {
+    const paths = r.fields;
+    const unclear = Object.keys(values).filter((k) => !Object.hasOwn(paths, k) || paths[k]!.split(".").at(-1) !== k);
+    if (unclear.length) return { refused: `Kuriko can't tell which of its fields ${unclear.map((k) => `"${k}"`).join(", ")} would change` };
+  }
+  const rows = [asSent];
+  // What goes out, read back by the names the rule uses, where it has any of them.
+  if (isObject(sent)) {
+    const out = merged(r.fields ? {} : (before ?? {}), sent);
+    if (!r.fields) rows.push(out);
+    else {
+      const named = Object.fromEntries(Object.entries(r.fields).map(([name, path]) => [name, at(out, path.split("."))] as const).filter(([, v]) => v !== undefined && !(Array.isArray(v) && !v.length)));
+      rows.push({ ...asSent, ...named });
+    }
+  }
+  // A key with a dot in it can stand for a nested value in a rule; where the row really has that
+  // nested value, it's the one that counts.
+  for (const row of [...rows]) {
+    const dotted = Object.keys(row).filter((k) => k.includes(".") && !(before && Object.hasOwn(before, k)) && pick(row, k) !== undefined);
+    if (dotted.length) rows.push(Object.fromEntries(Object.entries(row).filter(([k]) => !dotted.includes(k))));
+  }
+  return { rows };
+}
+
+/** Whether a body sends the tool's values whole: no body, or $row somewhere in it. */
+function sendsWhole(template: unknown): boolean {
+  if (template === undefined || template === ROW) return true;
+  if (Array.isArray(template)) return template.some(sendsWhole);
+  return isObject(template) && Object.values(template).some((v) => v !== undefined && sendsWhole(v));
+}
+
+/** `over` laid on `under`: objects together, anything else replaced. */
+function merged(under: Record<string, unknown>, over: Record<string, unknown>): Record<string, unknown> {
+  return { ...under, ...Object.fromEntries(Object.entries(over).map(([k, v]) => [k, isObject(v) && isObject(under[k]) ? merged(under[k] as Record<string, unknown>, v) : v])) };
 }
 
 /**
