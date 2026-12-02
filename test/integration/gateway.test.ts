@@ -869,6 +869,16 @@ describe("gateway", () => {
 
     // Making it private never waits; showing it to everyone again does.
     assert.equal((await call("/tools/hello/visibility", { visibility: "private" })).body.visibility, "private");
+    // Approving shows everyone the version that was live when it was asked for, not one published since.
+    const stale = await call("/tools/hello/visibility", { visibility: "org" });
+    assert.equal(stale.status, 202);
+    assert.equal((await sql`select deployment_id from publish_reviews where id = ${stale.body.review}`)[0]!.deployment_id, (await sql`select id from deployments where revision_id = ${first}`)[0]!.id);
+    await sql`update tools set live_revision = ${v2} where id = 'hello'`;
+    const refusedStale = await tariq(`/tools/hello/reviews/${stale.body.review}`, { decision: "approve" });
+    assert.equal(refusedStale.status, 409);
+    assert.match(refusedStale.body.error, /live version has changed/);
+    assert.equal((await sql`select visibility from tools where id = 'hello'`)[0]!.visibility, "private");
+    await sql`update tools set live_revision = ${first} where id = 'hello'`;
     const reshare = await call("/tools/hello/visibility", { visibility: "org" });
     assert.equal(reshare.status, 202);
     await tariq(`/tools/hello/reviews/${reshare.body.review}`, { decision: "approve" });
