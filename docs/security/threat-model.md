@@ -89,7 +89,7 @@ Text in a data source could try to steer the AI that reads it (prompt injection)
 
 ### Kuriko's releases
 
-Installs pull Kuriko's images through a pull-only registry that checks an access key. Release tags there can't be overwritten, the CLI's npm publishing needs a maintainer's second factor, and the release workflow's actions are pinned to commits. Installs reference images by tag, not yet by digest, and images aren't signed. You trust Kuriko's releases as you would any vendor's software; you can also build the images from source.
+Installs pull Kuriko's images through a pull-only registry that checks an access key. Release tags there can't be overwritten, the CLI's npm publishing needs a maintainer's second factor, the release workflow's actions are pinned to commits, and the job that can publish runs no npm dependency's install scripts. Installs reference images by tag, not yet by digest, and images aren't signed. You trust Kuriko's releases as you would any vendor's software; you can also build the images from source.
 
 ### What an install sends to Kuriko
 
