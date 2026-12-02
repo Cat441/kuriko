@@ -7,6 +7,8 @@ import type { Row, RowCondition } from "@kuriko/access";
 import { MAX_ROWS } from "./max-rows.ts";
 
 const WAIT_MS = 30_000;
+/** The longest one request may take: past the wait Snowflake is asked for, so a slow query isn't cut off. */
+const REQUEST_TIMEOUT_MS = WAIT_MS + 15_000;
 const TOKEN_TTL_S = 3_540; // Snowflake accepts key-pair tokens for up to an hour
 /** An account identifier: orgname-accountname, or an account locator (xy12345, xy12345.eu-west-1). */
 export const ACCOUNT = /^[A-Za-z0-9][A-Za-z0-9_.-]{1,254}$/;
@@ -71,7 +73,7 @@ export function privateKey(pem: string): KeyObject {
   }
 }
 
-export function createSnowflake(cfg: SnowflakeConfig, key: KeyObject, fetcher: typeof fetch = fetch) {
+export function createSnowflake(cfg: SnowflakeConfig, key: KeyObject, fetcher: typeof fetch = fetch, timeoutMs = REQUEST_TIMEOUT_MS) {
   for (const [k, v] of Object.entries({ warehouse: cfg.warehouse, database: cfg.database, schema: cfg.schema, ...(cfg.role ? { role: cfg.role } : {}) }))
     if (!IDENT.test(v)) throw new SnowflakeError(400, `The Snowflake ${k} "${v}" isn't a name Kuriko can use.`);
   if (!ACCOUNT.test(cfg.account)) throw new SnowflakeError(400, `"${cfg.account}" isn't a Snowflake account identifier.`);
@@ -83,7 +85,10 @@ export function createSnowflake(cfg: SnowflakeConfig, key: KeyObject, fetcher: t
   };
 
   async function call(path: string, body?: unknown): Promise<{ status: number; out: Result }> {
+    const signal = AbortSignal.timeout(timeoutMs);
+    const late = (e: unknown) => (signal.aborted ? new SnowflakeError(504, "Snowflake took too long to answer.") : e);
     const res = await fetcher(`${host(cfg.account)}${path}`, {
+      signal,
       method: body === undefined ? "GET" : "POST",
       headers: {
         authorization: `Bearer ${auth()}`,
@@ -93,8 +98,13 @@ export function createSnowflake(cfg: SnowflakeConfig, key: KeyObject, fetcher: t
         ...(body === undefined ? {} : { "content-type": "application/json" }),
       },
       body: body === undefined ? undefined : JSON.stringify(body),
+    }).catch((e) => {
+      throw late(e);
     });
-    const out = (await res.json().catch(() => ({}))) as Result;
+    const out = (await res.json().catch((e) => {
+      if (signal.aborted) throw late(e);
+      return {};
+    })) as Result;
     return { status: res.status, out };
   }
 

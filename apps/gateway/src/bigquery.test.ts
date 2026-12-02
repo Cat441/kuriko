@@ -100,3 +100,15 @@ test("a query's results are read page by page too", async () => {
   assert.deepEqual(got.map((r) => r.name), ["a", "b", "c"]);
   assert.deepEqual(tokens, ["p2", "p3"]);
 });
+
+test("a request BigQuery never answers, or stops answering partway, ends with a plain message", async (t) => {
+  // AbortSignal.timeout doesn't keep the process alive on its own.
+  const alive = setInterval(() => {}, 1_000);
+  t.after(() => clearInterval(alive));
+  const bq = createBigQuery((_url: string, init?: RequestInit) => new Promise<Response>((_, no) => init!.signal!.addEventListener("abort", () => no(init!.signal!.reason))), "kuriko-1", 20);
+  await assert.rejects(bq.list("acme-data", "sales", "deals"), { status: 504, message: /BigQuery took too long to answer for table acme-data\.sales\.deals/ });
+  const partway = createBigQuery(async (_url, init) => new Response(new ReadableStream({ start: (c) => init!.signal!.addEventListener("abort", () => c.error(init!.signal!.reason)) })), "kuriko-1", 20);
+  await assert.rejects(partway.list("acme-data", "sales", "deals"), { status: 504 });
+  const down = createBigQuery(async () => { throw new TypeError("fetch failed"); }, "kuriko-1", 20);
+  await assert.rejects(down.list("acme-data", "sales", "deals"), { message: "fetch failed" });
+});

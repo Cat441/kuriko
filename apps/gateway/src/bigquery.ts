@@ -15,6 +15,8 @@ const DATASET = /^[A-Za-z0-9_]{1,1024}$/;
 const NAME = /^[A-Za-z_][A-Za-z0-9_]{0,299}$/;
 const SCHEMA_TTL_MS = 5 * 60_000;
 const QUERY_WAIT_MS = 30_000;
+/** The longest one request may take: past the wait BigQuery is asked for, so a slow query isn't cut off. */
+const REQUEST_TIMEOUT_MS = QUERY_WAIT_MS + 15_000;
 
 export class BigQueryError extends Error {
   override name = "BigQueryError";
@@ -41,12 +43,23 @@ interface QueryResult {
 }
 
 /** `jobProject`: where queries run and are billed (the install's own project). */
-export function createBigQuery(fetcher: AuthedFetch, jobProject: string) {
+export function createBigQuery(fetcher: AuthedFetch, jobProject: string, timeoutMs = REQUEST_TIMEOUT_MS) {
   const schemas = new Map<string, { at: number; type: string; fields: Field[] }>();
 
   async function call<T>(path: string, what: string, body?: unknown): Promise<T> {
-    const res = await fetcher(`${API}${path}`, body === undefined ? {} : { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
-    const out = (await res.json().catch(() => ({}))) as { error?: { message?: string } };
+    const signal = AbortSignal.timeout(timeoutMs);
+    let res: Response;
+    let out: { error?: { message?: string } };
+    try {
+      res = await fetcher(`${API}${path}`, body === undefined ? { signal } : { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body), signal });
+      out = (await res.json().catch((e) => {
+        if (signal.aborted) throw e;
+        return {};
+      })) as typeof out;
+    } catch (e) {
+      if (signal.aborted) throw new BigQueryError(504, `BigQuery took too long to answer for ${what}.`);
+      throw e;
+    }
     if (res.ok) return out as T;
     const detail = out.error?.message ?? String(res.status);
     if (res.status === 403)

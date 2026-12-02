@@ -82,3 +82,15 @@ test("Snowflake's text values become plain values: dates, times, JSON", () => {
   );
   assert.deepEqual(row, { d: "2022-01-08", t: "2024-11-12T08:26:40.123Z", tz: "2024-11-12T08:26:40.000Z", v: { a: 1 }, r: 1.5, n: null });
 });
+
+test("a request Snowflake never answers, or stops answering partway, ends with a plain message", async (t) => {
+  // AbortSignal.timeout doesn't keep the process alive on its own.
+  const alive = setInterval(() => {}, 1_000);
+  t.after(() => clearInterval(alive));
+  const sf = createSnowflake(cfg, key, ((_url: string, init?: RequestInit) => new Promise<Response>((_, no) => init!.signal!.addEventListener("abort", () => no(init!.signal!.reason)))) as typeof fetch, 20);
+  await assert.rejects(sf.list("deals"), { status: 504, message: "Snowflake took too long to answer." });
+  const partway = createSnowflake(cfg, key, (async (_url: string, init: RequestInit) => new Response(new ReadableStream({ start: (c) => init.signal!.addEventListener("abort", () => c.error(init.signal!.reason)) }))) as typeof fetch, 20);
+  await assert.rejects(partway.list("deals"), { status: 504 });
+  const down = createSnowflake(cfg, key, (async () => { throw new TypeError("fetch failed"); }) as typeof fetch, 20);
+  await assert.rejects(down.list("deals"), { message: "fetch failed" });
+});
