@@ -23,6 +23,8 @@ jobs:
       contents: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 22.23.0
@@ -36,8 +38,31 @@ jobs:
         run: sudo iptables -I DOCKER-USER -d 169.254.169.254 -j DROP
       - run: npm test
 
-  release:
+  # The CLI's package, built where nothing can publish: the release job only uploads what's here, and
+  # runs none of the npm dependencies' code beside its tokens.
+  cli:
     needs: check
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22.23.0
+      - run: npm ci --ignore-scripts
+      - run: npm run build -w @kuriko/cli
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: cli
+          path: apps/cli/dist
+          if-no-files-found: error
+          retention-days: 7
+
+  release:
+    needs: [check, cli]
     runs-on: ubuntu-latest
     # Waits for a maintainer's approval (the environment's required reviewers), so pushing a v* tag
     # alone publishes nothing. Kuriko's registry only trusts tokens from this environment, too.
@@ -47,6 +72,8 @@ jobs:
       id-token: write # npm trusted publishing and Kuriko's registry: GitHub proves who's publishing, so there are no keys
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Tag matches the CLI version
         run: |
@@ -60,8 +87,6 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 22.23.0
-
-      - run: npm ci
 
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
@@ -107,13 +132,17 @@ jobs:
           echo "Images (Kuriko's registry, immutable tags):" > digests.md
           for i in gateway web web-migrate; do digest "$i"; done
 
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: cli
+          path: apps/cli/dist
+
       # Staged, not published: CI (trusted publishing, no npm token) can only stage a version, and it
       # goes live when a maintainer approves it with 2FA (npmjs.com, or `npm stage approve <id>`).
       # So a compromised repo or workflow can't ship a CLI to customers on its own.
       # Skipped if this version is already on npm, e.g. published by hand.
       - name: CLI (staged for approval)
         run: |
-          npm run build -w @kuriko/cli
           if npm view "kuriko@$VERSION" version >/dev/null 2>&1; then
             echo "kuriko@$VERSION is already on npm; skipping"
           else
