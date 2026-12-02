@@ -2,7 +2,7 @@ import { isUtf8 } from "node:buffer";
 import { randomBytes } from "node:crypto";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
-import { apiConfig, applyMasking, authorize, describeApiResource, rowFilter, canBuild, canEdit, canManage, canSee, canView, manifestViolations, type Principal } from "@kuriko/access";
+import { apiConfig, applyMasking, authorize, describeApiResource, requestProblem, rowFilter, canBuild, canEdit, canManage, canSee, canView, manifestViolations, type Principal } from "@kuriko/access";
 import type { CloudAdapter } from "@kuriko/adapter-core";
 import {
   addRecords,
@@ -939,6 +939,8 @@ export function createServer(p: Principal, { sql, connectors, cloud, publicUrl, 
         inputSchema: { connector: z.string(), resource: z.string(), access: z.enum(["read", "write"]), reason: z.string().min(1).max(2000) },
       },
       async ({ connector, resource, access, reason }) => {
+        const problem = requestProblem({ connector, resource });
+        if (problem) return text(problem, true);
         const requestId = await fileAccessRequest(sql, { requester: p.email, connector, resource, access, reason });
         await audit("request_access", `${connector}/${resource}`, "allowed", `${access}: ${reason}`);
         return text({ filed: true, requestId, status: "pending admin review" });
