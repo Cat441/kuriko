@@ -16,8 +16,8 @@
 import type { CloudAdapter } from "@kuriko/adapter-core";
 import { canAdminister, canManage, canSee, canView, type Principal, type ShareRole, type ToolShare } from "@kuriko/access";
 import {
-  decideReview, exportRecords, getDeployment, getReview, getTool, reviewsRequired, latestReadyDeployment, listPublications,
-  recordAudit, recordPublication, reopenReview, requestReview, setToolShare, setToolStatus, setToolVisibility, wasLiveForOrg,
+  decideReview, deploymentForRevision, exportRecords, getDeployment, getReview, getTool, reviewsRequired, latestReadyDeployment, listPublications,
+  recordAudit, recordPublication, reopenReview, requestReview, setToolShare, setToolStatus, setToolVisibility, shareLiveWithEveryone, wasLiveForOrg,
   type Deployment, type PublishReview, type Sql, type Tool, type ToolRecord,
 } from "@kuriko/db";
 
@@ -86,7 +86,8 @@ export async function rollback(sql: Sql, cloud: CloudAdapter, p: Principal, tool
 
 /** Shares a tool with everyone its data allows, or with only its owner. Org-wide waits for a review if it's live. */
 export async function setVisibility(sql: Sql, p: Principal, tool: Tool, visibility: Tool["visibility"]): Promise<Outcome<Tool["visibility"]>> {
-  if (visibility === "org" && tool.visibility !== "org" && tool.liveRevision && !canAdminister(p) && (await reviewsRequired(sql))) return askForReview(sql, p, tool, "share", null);
+  if (visibility === "org" && tool.visibility !== "org" && tool.liveRevision && !canAdminister(p) && (await reviewsRequired(sql)))
+    return askForReview(sql, p, tool, "share", (await deploymentForRevision(sql, tool.id, tool.liveRevision))?.id ?? null);
   await setToolVisibility(sql, tool.id, visibility);
   await recordAudit(sql, { actor: p.email, action: "set_visibility", target: tool.id, result: "allowed", detail: visibility === "org" ? `org; everyone ${tool.everyoneRole}` : visibility });
   return { done: visibility };
@@ -191,8 +192,11 @@ export async function decide(sql: Sql, cloud: CloudAdapter, p: Principal, toolId
   }
   try {
     if (review.kind === "share") {
-      await setToolVisibility(sql, toolId, "org");
-      await recordAudit(sql, { actor: p.email, action: "set_visibility", target: toolId, result: "allowed", detail: `org; ${why}` });
+      // What everyone gets is the version that was reviewed: not one published since it was asked for.
+      const d = review.deploymentId ? await getDeployment(sql, toolId, review.deploymentId) : null;
+      if (!d?.revisionId || !(await shareLiveWithEveryone(sql, toolId, d.revisionId)))
+        throw new LifecycleError(`${tool.name}'s live version has changed since ${review.requestedBy} asked. They need to ask again, so the version everyone gets is the one reviewed.`);
+      await recordAudit(sql, { actor: p.email, action: "set_visibility", target: toolId, result: "allowed", detail: `org; ${review.deploymentId}; ${why}` });
     } else {
       const d = await readyDeploy(sql, tool, review.deploymentId!);
       await promote(sql, cloud, p.email, tool, d, review.kind, why);

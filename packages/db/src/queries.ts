@@ -248,6 +248,11 @@ export async function setToolVisibility(sql: Sql, id: string, visibility: Tool["
   await sql`update tools set visibility = ${visibility}, everyone_role = coalesce(${everyoneRole ?? null}, everyone_role), updated_at = now() where id = ${id}`;
 }
 
+/** Shares a tool with everyone only if this revision is still what's live. False: it isn't. */
+export async function shareLiveWithEveryone(sql: Sql, id: string, revisionId: string): Promise<boolean> {
+  return (await sql`update tools set visibility = 'org', updated_at = now() where id = ${id} and live_revision = ${revisionId} returning 1`).length === 1;
+}
+
 /** Shares a tool with a person or team (or changes what they may do), or stops sharing it with them. Ownership checks are the caller's job. */
 export async function setToolShare(sql: Sql, toolId: string, s: { kind: ToolShare["kind"]; who: string; role: ShareRole | null }, by: string) {
   const who = s.kind === "person" ? s.who.toLowerCase() : s.who;

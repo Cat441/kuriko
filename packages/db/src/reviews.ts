@@ -10,7 +10,7 @@ export interface PublishReview {
   id: string;
   toolId: string;
   kind: ReviewKind;
-  /** What would go live; null for a share (the live version, shown to everyone). */
+  /** What would go live, or for a share, the live version everyone would see (null on requests from before 0027). */
   deploymentId: string | null;
   requestedBy: string;
   requestedAt: Date;

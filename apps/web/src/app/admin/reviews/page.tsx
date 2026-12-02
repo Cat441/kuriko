@@ -35,8 +35,8 @@ export default async function AdminReviews({ searchParams }: { searchParams: Sea
                 <Panel>
                   <ReviewLine r={r} name={names.get(r.toolId) ?? r.toolId} />
                   <div className="mt-3 flex flex-wrap items-center gap-3">
-                    <a className="text-sm underline underline-offset-4" href={openHref(r.toolId, r.deploymentId ? `/t/${r.toolId}/?kuriko-preview=${r.deploymentId}` : `/t/${r.toolId}/?kuriko-preview=off`)} target="_blank" rel="noreferrer">
-                      Open {r.deploymentId ? `version ${r.deploymentId}` : "the live version"}
+                    <a className="text-sm underline underline-offset-4" href={openHref(r.toolId, r.deploymentId && r.kind !== "share" ? `/t/${r.toolId}/?kuriko-preview=${r.deploymentId}` : `/t/${r.toolId}/?kuriko-preview=off`)} target="_blank" rel="noreferrer">
+                      Open {r.deploymentId && r.kind !== "share" ? `version ${r.deploymentId}` : "the live version"}
                     </a>
                     <a className="text-sm underline underline-offset-4" href={`/tools/${r.toolId}?view=deployments`}>
                       Tool page
