@@ -94,7 +94,7 @@ variable "data_source_secrets" {
 }
 
 variable "tool_address_count" {
-  description = "How many tool addresses this module makes for you, on top of tool_address_tags. Each tool gets one of its own, so this is how many tools the install can hold at once; a removed tool's address is free again after a waiting period. Raise it, never lower it: the extra addresses stay the same from one apply to the next, but lowering the count drops the last ones, and Terraform can't see whether a tool is using them. kuriko install keeps its own list in tool_address_tags and leaves this at 0; installing with Terraform only, 200 is the number the installer starts with. Cloud Run allows 2,000 tags per project and region, shared with each tool's previews."
+  description = "How many tool addresses this module makes for you, on top of tool_address_tags. Each tool gets one of its own, so this is how many tools the install can hold at once; a removed tool's address is free again after a waiting period. Raise it, never lower it: the extra addresses stay the same from one apply to the next, but lowering the count drops the last ones, and Terraform can't see whether a tool is using them. Raising it again makes new addresses, not those back; if it was lowered by mistake, kuriko addresses lists the lost ones to put in tool_address_tags. kuriko install keeps its own list in tool_address_tags and leaves this at 0; installing with Terraform only, 200 is the number the installer starts with. Cloud Run allows 2,000 tags per project and region, shared with each tool's previews."
   type        = number
   default     = 0
   validation {
