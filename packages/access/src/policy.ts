@@ -98,7 +98,7 @@ export function toolRole(p: Principal, t: ToolAccess): "owner" | ShareRole | nul
   const roles = (t.shares ?? [])
     .filter((s) => (s.kind === "person" ? s.who.toLowerCase() === email : (p.teams ?? p.idpGroups).includes(s.who)))
     .map((s) => s.role);
-  if (t.visibility === "org") roles.push(t.everyoneRole ?? "editor");
+  if (t.visibility === "org") roles.push(t.everyoneRole ?? "viewer");
   return roles.includes("editor") ? "editor" : roles.length ? "viewer" : null;
 }
 

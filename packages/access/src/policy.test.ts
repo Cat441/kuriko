@@ -86,7 +86,8 @@ test("sharing: a tool's owner and admins, then the best of everyone, the person 
   assert.equal(toolRole(as("c@co", ["design-team"]), tool({ shares: [{ kind: "team", who: "design-team", role: "viewer" }] })), "viewer");
 
   // Everyone, as editors unless the owner says viewers.
-  assert.equal(toolRole(as("b@co"), tool({ visibility: "org" })), "editor");
+  assert.equal(toolRole(as("b@co"), tool({ visibility: "org" })), "viewer", "viewers unless it says editors");
+  assert.equal(toolRole(as("b@co"), tool({ visibility: "org", everyoneRole: "editor" })), "editor");
   const everyoneViews = tool({ visibility: "org", everyoneRole: "viewer", shares: [{ kind: "team", who: "sales-team", role: "editor" }] });
   assert.deepEqual([canSee(as("b@co"), everyoneViews), canEdit(as("b@co"), everyoneViews)], [true, false]);
   assert.equal(canEdit(as("d@co", ["sales-team"]), everyoneViews), true);
