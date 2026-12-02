@@ -18,7 +18,7 @@ import { RELEASE } from "./release.ts";
 import { installsRoot, shortPath } from "./installs.ts";
 import { bold, dim, red } from "./ui.ts";
 
-type Values = { dir?: string; project?: string; region?: string; "db-instance"?: string; "allow-dirty"?: boolean; confirm?: string; "dry-run"?: boolean; yes?: boolean; to?: string };
+type Values = { dir?: string; file?: string; project?: string; region?: string; "db-instance"?: string; "allow-dirty"?: boolean; confirm?: string; "dry-run"?: boolean; yes?: boolean; to?: string };
 
 interface Command {
   usage: string;
@@ -111,7 +111,7 @@ const COMMANDS: Record<string, Command> = {
     run: (v) => upgrade({ dir: v.dir, allowDirty: v["allow-dirty"], dryRun: v["dry-run"] }),
   },
   policy: {
-    usage: "policy plan|apply|pull [--dir <install>] [--yes]",
+    usage: "policy plan|apply|pull [--dir <install> | --project <id> [--region <region>] [--file <path>]] [--yes]",
     summary: "Change who can do what: roles, data sources and access, from the install's policy.yaml",
     details: [
       "Each install's access lives in policy.yaml next to its Terraform: which Google groups are admins and",
@@ -121,13 +121,24 @@ const COMMANDS: Record<string, Command> = {
       "For an install Kuriko runs, the same commands go through Kuriko, which checks you're one of its admins;",
       "pull gets the policy.yaml it has applied into its folder.",
       "",
-      "  --dir <install>   Which install, by project ID (default: asks, if there's more than one)",
-      "  --yes             Apply without asking (for CI)",
+      "Applying the Terraform module yourself, with no install folder: name the project and the file instead.",
+      "Then the module's data_source_secrets is what lets the gateway read each data source's secret, so",
+      "policy only checks that access and prints the line to add; it never grants or takes it away.",
+      "It needs to be able to run the install's kuriko-migrate job and read each named secret's access.",
+      "",
+      "  --dir <install>      Which install, by project ID (default: asks, if there's more than one)",
+      "  --project <id>       Act on an install by its project, with no install folder (plan and apply)",
+      "  --region <region>    With --project: the module's region (default europe-west2)",
+      "  --file <path>        With --project: the policy file (default ./policy.yaml)",
+      "  --yes                Apply without asking (for CI)",
     ],
     run: (v, args) => {
-      if (args[0] === "pull") return pullPolicy({ dir: v.dir, yes: v.yes });
+      if (args[0] === "pull") {
+        if (v.project || v.file || v.region) throw new UsageError("policy pull is for an install Kuriko runs, which has a folder: use --dir.");
+        return pullPolicy({ dir: v.dir, yes: v.yes });
+      }
       if (args[0] !== "plan" && args[0] !== "apply") throw new UsageError('Say "kuriko policy plan", "kuriko policy apply" or "kuriko policy pull".');
-      return policy(args[0], { dir: v.dir, yes: v.yes });
+      return policy(args[0], { dir: v.dir, yes: v.yes, project: v.project, region: v.region, file: v.file });
     },
   },
   groups: {
@@ -280,6 +291,7 @@ try {
     allowPositionals: true,
     options: {
       dir: { type: "string" },
+      file: { type: "string" },
       project: { type: "string" },
       region: { type: "string" },
       "db-instance": { type: "string" },
