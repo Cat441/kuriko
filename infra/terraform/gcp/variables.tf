@@ -88,8 +88,8 @@ variable "data_source_secrets" {
     error_message = "Each is a secret's name (letters, digits, - and _), or projects/<project>/secrets/<name> for one in another project."
   }
   validation {
-    condition     = alltrue([for s in var.data_source_secrets : !can(regex("(?i)^(projects/[^/]+/secrets/)?kuriko-", s)) || can(regex("(?i)^(projects/[^/]+/secrets/)?kuriko-connector-", s))])
-    error_message = "Names starting kuriko- are Kuriko's own secrets, which the module reads by name already (kuriko-connector- ones, which older installs gave data sources, are fine). Data sources use their own."
+    condition     = alltrue([for s in var.data_source_secrets : !can(regex("(?i)^(projects/[^/]+/secrets/)?kuriko-", s))])
+    error_message = "Names starting kuriko- are Kuriko's own secrets, which the module reads by name already. Data sources use their own."
   }
 }
 
