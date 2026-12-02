@@ -1,5 +1,5 @@
 import type { CSSProperties } from "react";
-import { NOT_COMPANY_ACCOUNT } from "@/lib/auth.ts";
+import { EMAIL_NOT_VERIFIED, NOT_COMPANY_ACCOUNT } from "@/lib/auth.ts";
 import { env } from "@/lib/env.ts";
 import { KurikoLogo, ScribbleShapes, WriteOn } from "@/components/brand.tsx";
 import { ShieldCheck } from "@/components/ui.tsx";
@@ -24,6 +24,7 @@ const ERRORS: Record<string, string> = {
   account_not_linked: REASSIGNED,
   signup_disabled: "Your account isn't allowed to sign in to Kuriko.",
   invalid_callback: "Sign-in couldn't finish. Try again.",
+  [EMAIL_NOT_VERIFIED]: "Your sign-in provider says this email address isn't verified. Verify it there, then sign in again.",
   [NOT_COMPANY_ACCOUNT]: "Kuriko is only for your company's own accounts. Sign in with your work account, or ask your Kuriko admin.",
 };
 
