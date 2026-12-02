@@ -11,12 +11,13 @@ import { groups } from "./groups.ts";
 import { person } from "./person.ts";
 import { tools } from "./tools.ts";
 import { secret } from "./secret.ts";
+import { secrets } from "./secrets.ts";
 import { keys } from "./keys.ts";
 import { RELEASE } from "./release.ts";
 import { installsRoot, shortPath } from "./installs.ts";
 import { bold, dim, red } from "./ui.ts";
 
-type Values = { dir?: string; "allow-dirty"?: boolean; confirm?: string; "dry-run"?: boolean; yes?: boolean; to?: string };
+type Values = { dir?: string; project?: string; region?: string; "db-instance"?: string; "allow-dirty"?: boolean; confirm?: string; "dry-run"?: boolean; yes?: boolean; to?: string };
 
 interface Command {
   usage: string;
@@ -53,6 +54,22 @@ const COMMANDS: Record<string, Command> = {
       "  --allow-dirty     Install from a checkout with uncommitted changes (images get a -dirty tag)",
     ],
     run: (v) => managed({ dir: v.dir, allowDirty: v["allow-dirty"] }),
+  },
+  secrets: {
+    usage: "secrets --project <project-id> [--region <region>] [--db-instance <name>]",
+    summary: "Make Kuriko's own secrets in a project's Secret Manager, for installing with Terraform only",
+    details: [
+      "For a team that applies Kuriko's Terraform module from its own pipeline instead of running kuriko install.",
+      "The module reads four secrets by name before it can apply: the database owner's sign-in, kuriko-web's",
+      "auth secret, and the gateway's and kuriko-web's own database sign-ins. Their values never pass through",
+      "Terraform, so they're made here, the way kuriko install makes them. Safe to run again: a secret that's",
+      "there is left as it is. It needs gcloud signed in with access to the project's Secret Manager.",
+      "",
+      "  --project <id>       The Google Cloud project that holds this install (one install per project)",
+      "  --region <region>    The module's region (default europe-west2); the secrets name it",
+      "  --db-instance <name> The module's db_instance_name (default kuriko); the secrets name it",
+    ],
+    run: (v) => secrets({ project: v.project, region: v.region, dbInstance: v["db-instance"] }),
   },
   list: {
     usage: "list",
@@ -244,6 +261,9 @@ try {
     allowPositionals: true,
     options: {
       dir: { type: "string" },
+      project: { type: "string" },
+      region: { type: "string" },
+      "db-instance": { type: "string" },
       "allow-dirty": { type: "boolean" },
       confirm: { type: "string" },
       "dry-run": { type: "boolean" },
