@@ -79,6 +79,16 @@ variable "tool_address_tags" {
   }
 }
 
+variable "tool_address_count" {
+  description = "How many tool addresses this module makes for you, on top of tool_address_tags. Each tool gets one of its own, so this is how many tools the install can hold at once; a removed tool's address is free again after a waiting period. Raise it, never lower it: the extra addresses stay the same from one apply to the next, but lowering the count drops the last ones, and Terraform can't see whether a tool is using them. kuriko install keeps its own list in tool_address_tags and leaves this at 0; installing with Terraform only, 200 is the number the installer starts with. Cloud Run allows 2,000 tags per project and region, shared with each tool's previews."
+  type        = number
+  default     = 0
+  validation {
+    condition     = var.tool_address_count == floor(var.tool_address_count) && var.tool_address_count >= 0 && var.tool_address_count <= 1000
+    error_message = "tool_address_count is a whole number from 0 to 1000."
+  }
+}
+
 variable "db_password" {
   description = "The owner database user's password, from kuriko-database-url (kuriko install and upgrade pass it in). Write-only: never stored in state, and only sent when db_password_version changes."
   type        = string
