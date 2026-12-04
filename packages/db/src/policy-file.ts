@@ -1,7 +1,7 @@
 // Reading an install's live policy in the policy file's shape, and making it match a policy file.
 // Run by `kuriko policy plan|apply`, inside the cloud (the migrate job), never from an admin's machine.
 import { createHash } from "node:crypto";
-import { describeChange, diffPolicy, groupName, normalize, type Analytics, type PolicyChange, type PolicyState } from "@kuriko/access";
+import { DEFAULT_MAX_RECORDS_PER_DAY, describeChange, diffPolicy, groupName, isRecordsPerDay, normalize, type Analytics, type PolicyChange, type PolicyState, type RecordsPerDay } from "@kuriko/access";
 import type { Sql } from "postgres";
 
 export const policyHash = (s: PolicyState) => createHash("sha256").update(JSON.stringify(normalize(s))).digest("hex");
@@ -27,6 +27,7 @@ export async function readPolicyState(sql: Sql): Promise<PolicyState> {
     reviews: setting("reviews") === "off" ? "off" : "org-wide",
     analytics: analyticsValue(setting("analytics")),
     usageReport: setting("usage_report") === "off" ? "off" : "on",
+    maxRecordsPerDay: recordsPerDayValue(setting("max_records_per_day")),
   });
 }
 
@@ -98,6 +99,8 @@ export async function applyPolicy(sql: Sql, want: PolicyState, opts: { by: strin
 
     await tx`insert into policy_settings (name, value) values ('usage_report', ${want.usageReport}) on conflict (name) do update set value = excluded.value`;
 
+    await tx`insert into policy_settings (name, value) values ('max_records_per_day', ${String(want.maxRecordsPerDay)}) on conflict (name) do update set value = excluded.value`;
+
     await tx`insert into policy_applies (applied_by, sha256, policy, changes)
              values (${opts.by}, ${policyHash(want)}, ${tx.json(want as never)}, ${tx.json(changes as never)})`;
     await tx`insert into audit_events (actor, action, target, result, detail)
@@ -119,6 +122,7 @@ const target = (c: PolicyChange) =>
   : c.kind === "reviews" ? "setting:reviews"
   : c.kind === "analytics" ? "setting:analytics"
   : c.kind === "usage_report" ? "setting:usage_report"
+  : c.kind === "max_records_per_day" ? "setting:max_records_per_day"
   : `${c.connector}:${groupName(c.group)}`;
 
 /** Whether changes everyone would see wait for an admin (policy.yaml's reviews; on unless turned off). */
@@ -133,4 +137,15 @@ const analyticsValue = (v: string | undefined): Analytics => (v === "teams" || v
 export async function analyticsSetting(sql: Sql): Promise<Analytics> {
   const [row] = await sql<{ value: string }[]>`select value from policy_settings where name = 'analytics'`;
   return analyticsValue(row?.value);
+}
+
+const recordsPerDayValue = (v: string | undefined): RecordsPerDay => {
+  const n = v === "unlimited" ? v : v === undefined ? undefined : Number(v);
+  return isRecordsPerDay(n) ? n : DEFAULT_MAX_RECORDS_PER_DAY;
+};
+
+/** How many records a person may add, or change, through an AI app (MCP) in 24 hours (policy.yaml's max_records_per_day). */
+export async function maxRecordsPerDay(sql: Sql): Promise<RecordsPerDay> {
+  const [row] = await sql<{ value: string }[]>`select value from policy_settings where name = 'max_records_per_day'`;
+  return recordsPerDayValue(row?.value);
 }
