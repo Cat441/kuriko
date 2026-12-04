@@ -33,7 +33,7 @@ test("a policy file becomes the normalized state: secrets resolved, groups as th
 });
 
 test("an empty file is a valid, empty policy", () => {
-  assert.deepEqual(parsePolicy(null, ref), { roles: [], connectors: [], grants: [], clients: ["claude", "claude-code"], reviews: "org-wide", analytics: "people", usageReport: "on" });
+  assert.deepEqual(parsePolicy(null, ref), { roles: [], connectors: [], grants: [], clients: ["claude", "claude-code"], reviews: "org-wide", analytics: "people", usageReport: "on", maxRecordsPerDay: 1000 });
 });
 
 test("every problem is reported at once, in words an admin can act on", () => {
@@ -66,6 +66,7 @@ test("a plan lists adds, changes and removals, and nothing when they match", () 
     reviews: "org-wide",
     analytics: "people",
     usageReport: "on",
+    maxRecordsPerDay: 1000,
     roles: [{ group: "kuriko-admins@example.com", role: "Builder" }, { group: "old@example.com", role: "Admin" }],
     connectors: [{ ...want.connectors[0]!, config: { base_url: "https://api.crm.example", resources: {} } }],
     grants: [{ group: "*", connector: "crm", resources: ["interviews"], access: "read", mask: [] }],
@@ -122,6 +123,7 @@ test("the same policy compares equal whatever order its fields arrive in (file v
     reviews: fromFile.reviews,
     analytics: fromFile.analytics,
     usageReport: fromFile.usageReport,
+    maxRecordsPerDay: fromFile.maxRecordsPerDay,
     roles: fromFile.roles.map((r) => ({ role: r.role, group: r.group })),
     connectors: fromFile.connectors.map((c) => ({ mode: c.mode, secretRef: c.secretRef, config: Object.fromEntries(Object.entries(c.config).reverse()), id: c.id, kind: c.kind, name: c.name })),
     grants: fromFile.grants.map((g) => ({ mask: g.mask, access: g.access, resources: [...g.resources].reverse(), connector: g.connector, group: g.group })),
@@ -226,4 +228,15 @@ test("usage_report is on unless the file turns it off, and a plan says what chan
   // State from before the setting existed.
   const { usageReport: _, ...old } = off;
   assert.equal(normalize(old as PolicyState).usageReport, "on");
+});
+
+test("max_records_per_day is 1000 unless set: a whole number or unlimited", () => {
+  const unset = parsePolicy(file, ref);
+  assert.equal(unset.maxRecordsPerDay, 1000);
+  for (const n of [0, 25000, "unlimited"]) assert.equal(parsePolicy({ ...file, max_records_per_day: n }, ref).maxRecordsPerDay, n);
+  for (const bad of [-1, 1.5, "5000", "off", false, Infinity, 1e20, {}])
+    assert.throws(() => parsePolicy({ ...file, max_records_per_day: bad }, ref), /max_records_per_day should be a whole number/, String(bad));
+  const changes = diffPolicy(unset, parsePolicy({ ...file, max_records_per_day: "unlimited" }, ref));
+  assert.deepEqual(changes, [{ kind: "max_records_per_day", op: "change", from: 1000, to: "unlimited" }]);
+  assert.match(describeChange(changes[0]!), /1000 → unlimited/);
 });

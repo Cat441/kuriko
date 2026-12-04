@@ -172,6 +172,11 @@ analytics: people
 # never names or data; admins see each one under Admin > Usage report. On installs running Kuriko's
 # released images. Set it to off to send nothing.
 usage_report: on
+
+# How many records one person can add through an AI app (over MCP) in 24 hours, across every tool, and, counted
+# separately, how many they can change. It limits how much a mistake, or text steering the app, can
+# write before someone notices. Adding in a tool's own pages doesn't count. A whole number (0 turns both off), or unlimited. 1000 if left out.
+max_records_per_day: 1000
 `;
 }
 
@@ -275,7 +280,7 @@ export async function policy(mode: "plan" | "apply", opts: { dir?: string; yes?:
   }
   const secrets = secretsOf(want);
   if (secrets.length) done(`Secrets exist: ${secrets.map((s) => secretLabel(s, a.project)).join(", ")}`);
-  const have: PolicyState = { roles: [], grants: [], clients: [], reviews: want.reviews, analytics: want.analytics, usageReport: want.usageReport, connectors: plan.connectors };
+  const have: PolicyState = { roles: [], grants: [], clients: [], reviews: want.reviews, analytics: want.analytics, usageReport: want.usageReport, maxRecordsPerDay: want.maxRecordsPerDay, connectors: plan.connectors };
   // BigQuery datasets are the company's own, so they're checked as you, from here, either way.
   const datasets = await spinning("Checking which BigQuery datasets the gateway can read", () => datasetAccess(a, have, want));
   if (plan.lastApply) say(dim(`  Last applied ${new Date(plan.lastApply.at).toLocaleString()} by ${plan.lastApply.appliedBy}`));
@@ -364,13 +369,13 @@ export async function planInCloud(a: Answers, want: PolicyState): Promise<CloudP
     const h = plan.connectors.find((x) => x.id === c.id);
     const w = want.connectors.find((x) => x.id === c.id);
     if (!h || !w) return true;
-    const only = (c: PolicyState["connectors"][number]) => normalize({ roles: [], grants: [], clients: [], reviews: "org-wide", analytics: "people", usageReport: "on", connectors: [c] }).connectors[0]!;
+    const only = (c: PolicyState["connectors"][number]) => normalize({ roles: [], grants: [], clients: [], reviews: "org-wide", analytics: "people", usageReport: "on", maxRecordsPerDay: 1000, connectors: [c] }).connectors[0]!;
     const diff = connectorChanges(only(h), only(w));
     if (diff[0] === "(settings differ only in form)") return false;
     c.summary = `${w.name}: ${diff.join("; ")}`;
     return true;
   });
-  const have: PolicyState = { roles: [], grants: [], clients: [], reviews: want.reviews, analytics: want.analytics, usageReport: want.usageReport, connectors: plan.connectors };
+  const have: PolicyState = { roles: [], grants: [], clients: [], reviews: want.reviews, analytics: want.analytics, usageReport: want.usageReport, maxRecordsPerDay: want.maxRecordsPerDay, connectors: plan.connectors };
   const access = await spinning("Checking which secrets the gateway can read", () => sourceAccess(a, have, want));
   return { plan, access, missing };
 }
@@ -495,7 +500,7 @@ export async function applyInitialPolicy(a: Answers, dir: string, groups = "") {
   if (plan.lastApply) return done(`Access comes from ${POLICY_FILE} (change it with kuriko policy apply)`);
   // A warehouse chosen at install is in the file already: Snowflake's key is in this project, so the
   // gateway is let read it; BigQuery datasets are granted by whoever manages them (shown, not changed).
-  const have: PolicyState = { roles: [], grants: [], clients: [], reviews: want.reviews, analytics: want.analytics, usageReport: want.usageReport, connectors: plan.connectors };
+  const have: PolicyState = { roles: [], grants: [], clients: [], reviews: want.reviews, analytics: want.analytics, usageReport: want.usageReport, maxRecordsPerDay: want.maxRecordsPerDay, connectors: plan.connectors };
   await giveAccess(a, await spinning("Checking which secrets the gateway can read", () => sourceAccess(a, have, want)));
   const datasets = await spinning("Checking which BigQuery datasets the gateway can read", () => datasetAccess(a, have, want));
   await task(a, `Applying ${POLICY_FILE}, in the cloud`, ["policy-apply", payload, await gcp.account(), plan.hash]);

@@ -10,7 +10,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { sourceArchive } from "@kuriko/adapter-core";
 import { createLocalAdapter } from "@kuriko/adapter-local";
-import { describeChange, diffPolicy, normalize, type PolicyState } from "@kuriko/access";
+import { DEFAULT_MAX_RECORDS_PER_DAY, describeChange, diffPolicy, normalize, type PolicyState } from "@kuriko/access";
 import { applyGatewayRole, applyPolicy, checkPerson, connect, getDeployment, getTool, hereNow, migrate, personHoldings, removeArchivedTool, removePerson, policyHash, readPolicyState, retirePreviews, takenOriginTags, archivedToolsToRemove, type Sql } from "@kuriko/db";
 import { startGateway } from "@kuriko/gateway";
 import { GUIDE } from "../../apps/gateway/src/server.ts";
@@ -19,7 +19,6 @@ import { createConnectorReader, type ConnectorReader } from "../../apps/gateway/
 import { createConnections, type Connections } from "../../apps/gateway/src/connections.ts";
 import { toolOrigin } from "../../apps/gateway/src/origins.ts";
 import { createActivity, type Activity } from "../../apps/gateway/src/activity.ts";
-import { MAX_CHANGES_PER_DAY } from "../../apps/gateway/src/collections.ts";
 
 const ISSUER = "http://localhost:8080/realms/kuriko";
 const PG = "postgres://kuriko:kuriko@localhost:54329";
@@ -1365,15 +1364,15 @@ describe("gateway", () => {
     assert.equal(again.error, true);
     assert.match(again.body, /already taken back/);
 
-    // The daily cap: up to exactly MAX_CHANGES_PER_DAY in 24 hours, then no more.
+    // The daily cap: up to exactly the default in 24 hours, then no more.
     const [{ n: today } = { n: 0 }] = await sql<{ n: number }[]>`select count(*)::int as n from tool_record_changes where changed_by = 'maya@kuriko.test' and changed_at > now() - interval '24 hours'`;
     await sql`insert into tool_record_changes (tool_id, batch, collection, record_id, before, after_at, changed_by)
-      select 'loose', 'b_000000000000', 'seeded', 'r_' || i, '{}', now(), 'maya@kuriko.test' from generate_series(1, ${MAX_CHANGES_PER_DAY - today - 1}) as i`;
+      select 'loose', 'b_000000000000', 'seeded', 'r_' || i, '{}', now(), 'maya@kuriko.test' from generate_series(1, ${DEFAULT_MAX_RECORDS_PER_DAY - today - 1}) as i`;
     try {
       assert.equal((await maya.call("update_tool_records", { id: "loose", collection: "notes", changes: [{ id: a, set: { stage: "lost" } }] })).error, false, "the last one allowed");
       const over = await maya.call("update_tool_records", { id: "loose", collection: "notes", changes: [{ id: b, set: { stage: "lost" } }] });
       assert.equal(over.error, true);
-      assert.match(over.body, new RegExp(`You've changed ${MAX_CHANGES_PER_DAY} records from Claude in the last 24 hours, and ${MAX_CHANGES_PER_DAY} is the most\\. Change 0 or fewer`));
+      assert.match(over.body, new RegExp(`You've changed ${DEFAULT_MAX_RECORDS_PER_DAY} records from Claude in the last 24 hours, and ${DEFAULT_MAX_RECORDS_PER_DAY} is the most\\. Change 0 or fewer`));
     } finally {
       await sql`delete from tool_record_changes where batch = 'b_000000000000'`;
     }
@@ -1757,6 +1756,7 @@ describe("gateway", () => {
       reviews: have.reviews,
       analytics: have.analytics,
       usageReport: have.usageReport,
+      maxRecordsPerDay: have.maxRecordsPerDay,
       roles: have.roles,
       connectors: have.connectors.filter((c) => c.id !== "demo2"),
       grants: have.grants.filter((g) => g.group !== "support-team" && g.connector !== "demo2"),
@@ -1771,6 +1771,17 @@ describe("gateway", () => {
     assert.match(audited!.detail, /reviews off/);
     await applyPolicy(sql, have, { by: "ops@kuriko.test" });
     assert.deepEqual(await readPolicyState(sql), have);
+    // The daily limit on records added over MCP: applied, then read by the gateway on its next request.
+    const dan = await as("dan");
+    const addOne = () => dan.call("add_tool_records", { id: "bulk", collection: "rows", records: [{ n: 1 }] });
+    await applyPolicy(sql, { ...have, maxRecordsPerDay: 0 }, { by: "ops@kuriko.test" });
+    assert.match((await addOne()).body, /and 0 is the most/);
+    for (const maxRecordsPerDay of [100_000, "unlimited"] as const) {
+      await applyPolicy(sql, { ...have, maxRecordsPerDay }, { by: "ops@kuriko.test" });
+      assert.equal((await readPolicyState(sql)).maxRecordsPerDay, maxRecordsPerDay);
+      assert.equal((await addOne()).error, false, String(maxRecordsPerDay));
+    }
+    await applyPolicy(sql, have, { by: "ops@kuriko.test" });
     // A data source tools still use can't be removed.
     const noDemo = { ...have, connectors: have.connectors.filter((c) => c.id !== "demo-db"), grants: have.grants.filter((g) => g.connector !== "demo-db") };
     await assert.rejects(applyPolicy(sql, noDemo, { by: "ops@kuriko.test", expect: policyHash(have) }), /Can't remove demo-db: tools use it/);

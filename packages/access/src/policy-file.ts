@@ -31,7 +31,16 @@ export interface PolicyState {
    * (docs/telemetry.md): "on" (the default) or "off".
    */
   usageReport: UsageReportSetting;
+  /**
+   * How many records one person may add through an AI app (MCP) in 24 hours, across every tool, and, counted
+   * separately, how many they may change. 1,000 unless set.
+   */
+  maxRecordsPerDay: RecordsPerDay;
 }
+
+export type RecordsPerDay = number | "unlimited";
+export const DEFAULT_MAX_RECORDS_PER_DAY = 1000;
+export const isRecordsPerDay = (v: unknown): v is RecordsPerDay => v === "unlimited" || (Number.isSafeInteger(v) && (v as number) >= 0);
 
 export type Reviews = "org-wide" | "off";
 export const REVIEWS: readonly Reviews[] = ["org-wide", "off"];
@@ -112,7 +121,7 @@ export const isKurikoSecret = (secret: string) => {
   const name = secret.split("/").pop()!;
   return name.startsWith("kuriko-") && !name.startsWith("kuriko-connector-");
 };
-const FILE_KEYS = new Set(["roles", "connectors", "access", "clients", "reviews", "analytics", "usage_report"]);
+const FILE_KEYS = new Set(["roles", "connectors", "access", "clients", "reviews", "analytics", "usage_report", "max_records_per_day"]);
 
 /** How the file names a group: "everyone", or the group as the IdP sends it (emails are case-insensitive). */
 export function idpGroup(name: string) {
@@ -131,10 +140,10 @@ const sorted = (xs: string[]) => [...new Set(xs)].sort();
  */
 export function parsePolicy(raw: unknown, secretRef: (name: string) => string): PolicyState {
   const problems: string[] = [];
-  const state: PolicyState = { roles: [], connectors: [], grants: [], clients: [], reviews: "org-wide", analytics: "people", usageReport: "on" };
+  const state: PolicyState = { roles: [], connectors: [], grants: [], clients: [], reviews: "org-wide", analytics: "people", usageReport: "on", maxRecordsPerDay: DEFAULT_MAX_RECORDS_PER_DAY };
   if (raw === null || raw === undefined) raw = {};
-  if (!isObject(raw)) throw new PolicyFileError(["The file should be a map with roles, connectors, access, clients, reviews, analytics and usage_report."]);
-  for (const k of Object.keys(raw)) if (!FILE_KEYS.has(k)) problems.push(`Unknown section "${k}" (expected roles, connectors, access, clients, reviews, analytics, usage_report).`);
+  if (!isObject(raw)) throw new PolicyFileError(["The file should be a map with roles, connectors, access, clients, reviews, analytics, usage_report and max_records_per_day."]);
+  for (const k of Object.keys(raw)) if (!FILE_KEYS.has(k)) problems.push(`Unknown section "${k}" (expected roles, connectors, access, clients, reviews, analytics, usage_report, max_records_per_day).`);
 
   // roles: { <group>: Admin | Builder | Viewer }
   const roles = raw.roles ?? {};
@@ -326,6 +335,13 @@ export function parsePolicy(raw: unknown, secretRef: (name: string) => string): 
     else problems.push(`usage_report should be on or off (it's ${JSON.stringify(raw.usage_report)}).`);
   }
 
+  // max_records_per_day: a whole number, or unlimited. No setting: 1000.
+  const perDay = raw.max_records_per_day;
+  if (perDay !== undefined && perDay !== null) {
+    if (isRecordsPerDay(perDay)) state.maxRecordsPerDay = perDay;
+    else problems.push(`max_records_per_day should be a whole number (0 or more) or unlimited (it's ${JSON.stringify(perDay)}).`);
+  }
+
   if (problems.length) throw new PolicyFileError(problems);
   return normalize(state);
 }
@@ -373,6 +389,7 @@ export function normalize(s: PolicyState): PolicyState {
     // And analytics as they came: owners and admins see people.
     analytics: s.analytics ?? "people",
     usageReport: s.usageReport ?? "on",
+    maxRecordsPerDay: s.maxRecordsPerDay ?? DEFAULT_MAX_RECORDS_PER_DAY,
   };
 }
 
@@ -383,7 +400,8 @@ export type PolicyChange =
   | { kind: "client"; op: "add" | "remove"; client: string }
   | { kind: "reviews"; op: "change"; from: Reviews; to: Reviews }
   | { kind: "analytics"; op: "change"; from: Analytics; to: Analytics }
-  | { kind: "usage_report"; op: "change"; from: UsageReportSetting; to: UsageReportSetting };
+  | { kind: "usage_report"; op: "change"; from: UsageReportSetting; to: UsageReportSetting }
+  | { kind: "max_records_per_day"; op: "change"; from: RecordsPerDay; to: RecordsPerDay };
 
 /** A grant is one group's access at one level on one source, for one row rule. */
 const grantKey = (g: PolicyGrant) => `${g.connector}\0${g.group}\0${g.access}\0${JSON.stringify(g.rows ? canonical(g.rows) : null)}`;
@@ -462,6 +480,8 @@ export function diffPolicy(have: PolicyState, want: PolicyState): PolicyChange[]
   if (want.reviews !== have.reviews) out.push({ kind: "reviews", op: "change", from: have.reviews, to: want.reviews });
   if (want.analytics !== have.analytics) out.push({ kind: "analytics", op: "change", from: have.analytics, to: want.analytics });
   if (want.usageReport !== have.usageReport) out.push({ kind: "usage_report", op: "change", from: have.usageReport, to: want.usageReport });
+  if (want.maxRecordsPerDay !== have.maxRecordsPerDay)
+    out.push({ kind: "max_records_per_day", op: "change", from: have.maxRecordsPerDay, to: want.maxRecordsPerDay });
   return out;
 }
 
@@ -488,5 +508,7 @@ export function describeChange(c: PolicyChange): string {
           : "analytics by person: owners and admins see who uses their tools, everyone else sees teams";
     case "usage_report":
       return c.to === "off" ? "usage report off: nothing about this install's use is sent to Kuriko" : "usage report on: Kuriko is sent counts of this install's use once a day (docs/telemetry.md)";
+    case "max_records_per_day":
+      return `records each person can add, or change, through an AI app (MCP) in 24 hours: ${c.from} → ${c.to}`;
   }
 }

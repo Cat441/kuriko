@@ -17,10 +17,6 @@ export const MAX_RECORD_BYTES = 64 * 1024;
 export const MAX_RECORDS_PER_TOOL = 100_000;
 /** How many records Claude adds in one call, so one request (or text steering it) can't flood a tool. */
 export const MAX_ADD = 100;
-/** How many records one person adds from Claude in 24 hours, across every tool. */
-export const MAX_ADDS_PER_DAY = 1000;
-/** How many records one person changes from Claude in 24 hours, across every tool (undone ones count). */
-export const MAX_CHANGES_PER_DAY = 1000;
 
 /**
  * A page's next, opaque to whoever pages (Claude, or a tool's page): where the page ended, and the
