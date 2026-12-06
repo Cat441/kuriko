@@ -124,7 +124,7 @@ Self-hosted and managed installs are the same Kuriko: the same images and versio
 
 What differs is who runs the cloud project, and a few things managed installs don't do yet, such as reaching data on a private network: see [docs/managed.md](docs/managed.md).
 
-Self-hosting needs a free access key, which `kuriko install` makes for you after you sign in with GitHub or Google. You can also build the images from this repository yourself: install from a checkout and they're built and pushed to your own project.
+Self-hosting needs a free access key, which `kuriko install` makes for you after you sign in with GitHub or Google. Prefer to apply it from your own Terraform pipeline instead of running the installer? See [Deploy without the installer](infra/terraform/gcp/README.md#deploy-without-the-installer). You can also build the images from this repository yourself: install from a checkout and they're built and pushed to your own project.
 
 <br/>
 
