@@ -3,7 +3,7 @@
 # your infrastructure. Nothing secret goes in this file or in Terraform state.
 #
 # Two versions have to match: the `?ref=` below (the module) and `version_tag` (the images). Both are
-# the release you run, e.g. v0.17.0 and 0.17.0. Upgrading means changing both: see "Upgrading" in the guide.
+# the release you run, e.g. v0.17.0 and 0.17.0. Upgrading means changing both: see "Upgrading" in the guide (the migrate image moves first, with migrate_version_tag).
 
 terraform {
   required_version = ">= 1.11" # the module uses write-only attributes
@@ -18,7 +18,11 @@ variable "version_tag" { type = string }           # a Kuriko release, e.g. "0.1
 variable "idp_client_id" { type = string }         # the Google OAuth client you made for sign-in
 variable "idp_domain" { type = string }            # your company's email domain, e.g. "acme.com"
 variable "release_token_version" { type = string } # the version of the kuriko-release-token secret
-variable "db_password" {                           # from `kuriko secrets`: it prints how to set this
+variable "migrate_version_tag" {                   # only while upgrading: the new release, ahead of version_tag
+  type    = string
+  default = null
+}
+variable "db_password" { # from `kuriko secrets`: it prints how to set this
   type      = string
   sensitive = true
   ephemeral = true # never reaches state or the plan
@@ -39,7 +43,7 @@ module "kuriko" {
   images = {
     gateway = "${local.repo}/gateway:${var.version_tag}"
     web     = "${local.repo}/web:${var.version_tag}"
-    migrate = "${local.repo}/web-migrate:${var.version_tag}"
+    migrate = "${local.repo}/web-migrate:${coalesce(var.migrate_version_tag, var.version_tag)}"
   }
   idp = {
     issuer        = "https://accounts.google.com"
