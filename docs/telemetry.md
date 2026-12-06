@@ -1,6 +1,6 @@
 # What Kuriko's usage reports send
 
-An install running Kuriko's released images sends Kuriko, the company, one small report a day. Trying Kuriko on your own machine (`npm run try`) sends a different, anonymous one: [Trying Kuriko locally](#trying-kuriko-locally-npm-run-try). This page is the whole of both. If the code and this page disagree, that's a bug: please [report it](../SECURITY.md).
+An install made with `kuriko install` running Kuriko's released images sends Kuriko, the company, one small report a day. Trying Kuriko on your own machine (`npm run try`) sends a different, anonymous one: [Trying Kuriko locally](#trying-kuriko-locally-npm-run-try). This page is the whole of both. If the code and this page disagree, that's a bug: please [report it](../SECURITY.md).
 
 ## The report
 
@@ -64,6 +64,7 @@ then `kuriko policy apply`. It takes effect at kuriko-web's next check: from the
 - `usage_report: off` in `policy.yaml`.
 - Running Kuriko locally. `npm run try` sends its own report instead (below); kuriko-web and the gateway never do.
 - An install running images built from source.
+- An install set up with the Terraform module and no `kuriko install`. It has no report ID, so nothing is sent.
 
 ## Trying Kuriko locally (`npm run try`)
 
