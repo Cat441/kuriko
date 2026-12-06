@@ -68,9 +68,10 @@ const text = (value: unknown, isError = false) => ({
 });
 
 const needSchema = z.object({
-  connector: z.string().min(1),
-  resource: z.string().min(1),
-  access: z.enum(["read", "write"]),
+  connector: z.string().min(1).describe("A data source's id, from list_connectors"),
+  resource: z.string().min(1).describe("One of that source's resources, from list_connectors"),
+  // Described, so the AI building a tool knows to send it: a first register_tool call can leave it out (#191).
+  access: z.enum(["read", "write"]).describe('"read" if the tool only lists rows; "write" if it also adds, changes or removes them'),
 });
 
 
