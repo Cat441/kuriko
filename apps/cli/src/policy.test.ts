@@ -18,6 +18,7 @@ test("a new install's policy file gives its two groups their roles, and nothing 
     reviews: "off", // new installs start without reviews; a file without the setting still means org-wide
     analytics: "people",
     usageReport: "on",
+    maxRecordsPerDay: 1000,
   });
 });
 

@@ -44,6 +44,7 @@ function policyArg(b64: string | undefined): PolicyState {
     // And analytics: by person, as before the setting existed.
     ...(state.analytics ? { analytics: state.analytics } : {}),
     ...(state.usageReport ? { usage_report: state.usageReport } : {}),
+    ...(state.maxRecordsPerDay !== undefined ? { max_records_per_day: state.maxRecordsPerDay } : {}),
   };
   return parsePolicy(raw, (ref) => ref);
 }
