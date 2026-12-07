@@ -31,6 +31,15 @@ export async function GET(request: Request, ctx: RouteContext<"/open/[tool]">) {
 
   const session = await getAuth().api.getSession({ headers: request.headers });
   if (!session) {
+    // Inside Kuriko's page, this is usually someone still signed in: when a tool's pass lapses, the
+    // gateway sends the frame here from the tool's address, another site, and browsers leave the
+    // session cookie off such a request. Asking again from this page, Kuriko's own, carries it.
+    if (request.headers.get("sec-fetch-dest") === "iframe") {
+      if (request.headers.get("sec-fetch-site") !== "same-origin") return html(`<p>Opening ${esc(tool)}…</p><script>location.replace(location.href)</script>`);
+      // Really signed out. Sign-in providers refuse to load in a frame (Google answers 403), so it
+      // happens in a tab of its own.
+      return html(`<p>Your sign-in ended. <a href="/sign-in?next=${encodeURIComponent(`/tools/${tool}`)}" target="_blank" rel="noopener">Sign in again</a>, then reload this page.</p>`, 401);
+    }
     const back = `/open/${tool}?to=${encodeURIComponent(to)}`;
     return Response.redirect(new URL(`/sign-in?next=${encodeURIComponent(back)}`, env.baseUrl), 302);
   }
