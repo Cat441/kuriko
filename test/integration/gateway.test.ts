@@ -956,6 +956,8 @@ describe("gateway", () => {
     const ui = await kuriko("ui.css");
     assert.match(ui.headers.get("content-type") ?? "", /text\/css/);
     assert.match(await ui.text(), /--chart-1/);
+    const fonts = await kuriko("fonts/fonts.css");
+    assert.match(await fonts.text(), /font-family: "Geist Mono"/);
 
     const add = (record: unknown) => kuriko("store/contacts", { method: "POST", body: JSON.stringify(record) });
     const a = await (await add({ name: "Ana", status: "contacted", createdBy: "forged@evil.test" })).json();

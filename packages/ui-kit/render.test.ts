@@ -1,7 +1,6 @@
 // The kit in a real browser, as a tool's page uses it: served at the page's own address with the tools'
 // page policy (toolPagePolicy), a page built from the kit's components, a chart and icons renders
-// in light and dark, a click shows a toast, and nothing loads from outside the page (Google Fonts
-// aside, which the policy allows). Needs Chrome: CI has it; elsewhere this skips, saying why.
+// in light and dark, in Kuriko's font, a click shows a toast, and nothing loads from outside the page. Needs Chrome: CI has it; elsewhere this skips, saying why.
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync, spawn, type ChildProcess } from "node:child_process";
@@ -10,6 +9,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { serveFont } from "../../apps/gateway/src/fonts.ts";
 import { toolPagePolicy } from "../../apps/gateway/src/tools-proxy.ts";
 
 const KIT = fileURLToPath(new URL("./dist/", import.meta.url));
@@ -53,6 +53,10 @@ before(async () => {
   const policy = toolPagePolicy("http://localhost:3000");
   server = createServer((req, res) => {
     const path = new URL(req.url!, "http://x").pathname;
+    if (path.startsWith("/_kuriko/fonts/")) {
+      res.setHeader("content-security-policy", policy);
+      return serveFont(res, path.slice("/_kuriko/".length));
+    }
     if (path.startsWith("/_kuriko/ui/")) {
       const file = join(KIT, path.slice("/_kuriko/ui/".length));
       if (!file.startsWith(KIT) || !existsSync(file)) return void res.writeHead(404).end();
@@ -121,9 +125,11 @@ test("a page built from the kit renders and works, in light and dark, under the 
   assert.equal(await evaluate(`document.querySelector("[data-slot=badge]").textContent`), "2", "state updates on a click");
   assert.ok(await evaluate(`!!document.querySelector("[data-sonner-toast]")`), "a toast");
 
+  assert.ok((await send("Runtime.evaluate", { expression: `document.fonts.load("16px Geist").then((f) => f.length)`, awaitPromise: true, returnByValue: true })).result.value > 0, "Geist loaded");
+
   assert.ok(await open("dark"), "renders in dark too");
   assert.equal(await evaluate(`getComputedStyle(document.body).backgroundColor`), "rgb(9, 9, 11)", "Kuriko's dark background");
 
   assert.deepEqual(problems, [], "no errors in the page");
-  assert.deepEqual([...outside].filter((h) => !/^fonts\.(googleapis|gstatic)\.com$/.test(h)), [], "nothing from outside the page but Google Fonts");
+  assert.deepEqual([...outside], [], "nothing from outside the page");
 });

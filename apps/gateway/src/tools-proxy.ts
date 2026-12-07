@@ -68,9 +68,8 @@ const UPSTREAM_TIMEOUT_MS = 120_000;
 /**
  * What a tool's pages may load and connect to: their own address, and nothing outside it. A tool's
  * code runs in each viewer's browser with that viewer's access, so without this it could send what
- * they see anywhere (the server side is closed by the tools' network). The one exception is Google
- * Fonts, which ui.css loads: those two hosts, for styles and fonts only. Inline and eval'd scripts
- * are allowed: they don't by themselves reach anywhere.
+ * they see anywhere (the server side is closed by the tools' network). Inline and eval'd scripts are
+ * allowed: they don't by themselves reach anywhere.
  *
  * Browsers don't let a policy stop everything: a page can still send the viewer to another address
  * (navigating, a new window, a link). docs/security/threat-model.md says what's left.
@@ -79,8 +78,8 @@ export function toolPagePolicy(webOrigin: string) {
   return [
     "default-src 'self'",
     "script-src 'self' 'unsafe-inline' 'unsafe-eval' blob:",
-    "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
-    "font-src 'self' data: https://fonts.gstatic.com",
+    "style-src 'self' 'unsafe-inline'",
+    "font-src 'self' data:",
     "img-src 'self' data: blob:",
     "media-src 'self' data: blob:",
     "connect-src 'self' data: blob:",

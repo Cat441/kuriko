@@ -2,6 +2,7 @@
 //
 //   sdk.js                        the browser SDK (import it with a relative path)
 //   ui.css                        the shared look: tokens and components every tool links
+//   fonts/<file>                  Kuriko's fonts, for ui.css and the UI kit
 //   me                            who is using the tool
 //   people                        who can open it, with names from SSO
 //   data/<connector>/<resource>   company data, as the person: list (GET) or add a row (POST),
@@ -23,6 +24,7 @@ import { addRecord, allWithDirectoryTeams, countRecords, deleteRecord, getConnec
 import { COLLECTION, FIELD, MAX_RECORD_BYTES, MAX_RECORDS_PER_TOOL, RESERVED, readCursor, recordProblems, writeCursor } from "./collections.ts";
 import { ApiError, BigQueryError, ConnectorError, MAX_ROWS, NotConnectedError, SnowflakeError, type ConnectorReader } from "./connectors.ts";
 import { isKitPath, serveKit } from "./ui-kit.ts";
+import { isFontPath, serveFont } from "./fonts.ts";
 
 const RECORD_ID = /^r_[0-9a-f]{12}$/;
 const MAX_LIST = 500;
@@ -115,6 +117,7 @@ export async function handleStore(
       return void res.writeHead(200, { "content-type": "text/javascript; charset=utf-8", "cache-control": "no-cache" }).end(SDK.replace("__KURIKO_WEB__", JSON.stringify(ctx.webUrl)).replace("__KURIKO_GATEWAY__", JSON.stringify(new URL(ctx.gatewayUrl).origin)));
     }
     if (isKitPath(ctx.path)) return serveKit(res, ctx.path);
+    if (isFontPath(ctx.path)) return serveFont(res, ctx.path);
     if (ctx.path === "ui.css") {
       return void res.writeHead(200, { "content-type": "text/css; charset=utf-8", "cache-control": "no-cache" }).end(UI_CSS);
     }
