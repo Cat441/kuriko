@@ -770,6 +770,11 @@ resource "google_cloud_run_v2_job" "migrate" {
             }
           }
         }
+        # The secrets the gateway is let read, by name: policy plan and apply check the file's against it.
+        env {
+          name  = "KURIKO_DATA_SOURCE_SECRETS"
+          value = jsonencode(var.data_source_secrets)
+        }
         # Who install's groups check runs as (kuriko-web, which looks groups up at every sign-in).
         env {
           name  = "KURIKO_WEB_SERVICE_ACCOUNT"
@@ -814,7 +819,27 @@ resource "google_cloud_run_v2_job" "migrate" {
     google_project_iam_member.cloudsql_client,
     google_sql_user.kuriko,
     google_artifact_registry_repository.releases,
+    # So the job's list of readable secrets never names one whose grant failed.
+    google_secret_manager_secret_iam_member.data_sources,
   ]
+}
+
+# The job reads its own runs, to record in the audit log who Google says started a policy apply.
+# That one permission, on this one job.
+resource "google_project_iam_custom_role" "run_reader" {
+  project     = var.project_id
+  role_id     = "kurikoRunReader"
+  title       = "Kuriko migrate job: reads its own runs"
+  description = "Reads a job execution, which says who started it."
+  permissions = ["run.executions.get"]
+  depends_on  = [google_project_service.apis]
+}
+
+resource "google_cloud_run_v2_job_iam_member" "migrate_reads_own_runs" {
+  name     = google_cloud_run_v2_job.migrate.name
+  location = google_cloud_run_v2_job.migrate.location
+  role     = google_project_iam_custom_role.run_reader.name
+  member   = google_service_account.migrate.member
 }
 
 # ---------------------------------------------------------------- tool addresses

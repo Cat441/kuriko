@@ -5,10 +5,12 @@
   "type": "module",
   "exports": {
     ".": "./src/index.ts",
-    "./brand": "./src/brand.ts"
+    "./brand": "./src/brand.ts",
+    "./policy-yaml": "./src/policy-yaml.ts"
   },
   "dependencies": {
     "@iconify-json/logos": "1.2.21",
-    "simple-icons": "16.38.1"
+    "simple-icons": "16.38.1",
+    "yaml": "2.9.1"
   }
 }

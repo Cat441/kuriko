@@ -1,7 +1,7 @@
 // An install's access policy as a file (policy.yaml in the installs repo): who gets which role, which
 // data sources exist, and who may use what. The file is the source of truth; `kuriko policy apply`
 // makes the install match it. This module checks a parsed file and works out what applying it changes.
-// Pure: parsing YAML happens in the CLI, reading and writing the database in @kuriko/db.
+// Pure: reading the YAML is policy-yaml.ts, reading and writing the database is @kuriko/db.
 import { checkApi } from "./api-source.ts";
 import { DEFAULT_CLIENTS, SUPPORTED_CLIENTS, clientLabel, isClientDocumentUrl, knownClient } from "./clients.ts";
 import { EVERYONE } from "./policy.ts";
@@ -358,6 +358,41 @@ export function fileConnector(c: PolicyConnector): Record<string, unknown> {
     ...(c.mode === "delegated" ? { credentials: "per-person" } : {}),
     ...c.config,
   };
+}
+
+/**
+ * A policy back in the file's own words, so it can be sent to an install as a file (JSON is YAML too)
+ * and come out the same. A setting at its default is left out: an install older than a setting then
+ * only refuses it when someone actually uses it.
+ */
+export function policyToFile(s: PolicyState): Record<string, unknown> {
+  return {
+    roles: Object.fromEntries(s.roles.map((r) => [r.group, r.role])),
+    connectors: Object.fromEntries(s.connectors.map((c) => [c.id, fileConnector(c)])),
+    access: s.grants.map((g) => ({ ...g, group: g.group === EVERYONE ? "everyone" : g.group })),
+    // Missing from CLIs older than the clients section: the file had none, so the defaults apply.
+    clients: s.clients,
+    ...(s.reviews && s.reviews !== "org-wide" ? { reviews: s.reviews } : {}),
+    ...(s.analytics && s.analytics !== "people" ? { analytics: s.analytics } : {}),
+    ...(s.usageReport && s.usageReport !== "on" ? { usage_report: s.usageReport } : {}),
+    ...(s.maxRecordsPerDay !== undefined && s.maxRecordsPerDay !== DEFAULT_MAX_RECORDS_PER_DAY ? { max_records_per_day: s.maxRecordsPerDay } : {}),
+  };
+}
+
+/** A secret named in the file, as the reference stored for it: its own name means `project`'s secret. */
+export const secretRefIn = (project: string) => (name: string) => (name.startsWith("projects/") ? name : `projects/${project}/secrets/${name}`);
+
+/** The secrets a policy's data sources use. */
+export const secretsOf = (s: PolicyState) => [...new Set(s.connectors.flatMap((c) => (c.secretRef ? [c.secretRef] : [])))].sort();
+
+/**
+ * The module setting that lets the gateway read these secrets: a secret in the install's project by its name,
+ * one in another project by its full reference.
+ */
+export function secretsSetting(refs: readonly string[], project: string): string {
+  const own = `projects/${project}/secrets/`;
+  const items = [...new Set(refs)].sort().map((r) => `"${r.startsWith(own) ? r.slice(own.length) : r}"`);
+  return `data_source_secrets = [${items.join(", ")}]`;
 }
 
 /** Objects with their keys in sorted order, all the way down, so equal values serialize identically. */
