@@ -60,6 +60,24 @@ describe("opening a tool", () => {
     assert.equal(next, `/open/${TOOL}?to=${encodeURIComponent(`/t/${TOOL}/x`)}`);
   });
 
+  test("in Kuriko's frame, a lapsed pass renews itself; signed out, sign-in opens in its own tab", async () => {
+    const jar = new Jar();
+    await ssoSignIn(jar, { username: "dan" });
+    const frame = (who: Jar, site: string) => who.fetch(`${WEB}/open/${TOOL}`, { headers: { "sec-fetch-dest": "iframe", "sec-fetch-site": site } });
+    // Sent here from the tool's address, the browser leaves the session cookie off: ask again from here.
+    const first = await frame(new Jar(), "cross-site");
+    assert.equal(first.status, 200);
+    assert.match(await first.text(), /location\.replace\(location\.pathname \+ location\.search\)/);
+    // Asked from Kuriko's own page, the cookie comes along and a fresh pass goes to the tool.
+    handOff(await (await frame(jar, "same-origin")).text());
+    // No session even then: never the sign-in page in the frame, and no asking again.
+    const out = await frame(new Jar(), "same-origin");
+    assert.equal(out.status, 401);
+    const html = await out.text();
+    assert.ok(html.includes(`href="/sign-in?next=${encodeURIComponent(`/tools/${TOOL}`)}" target="_blank"`), html);
+    assert.doesNotMatch(html, /location\.replace/);
+  });
+
   test("signed in: the pass gets you into the tool at its own address, as you", async () => {
     const jar = new Jar();
     await ssoSignIn(jar, { username: "dan" });
