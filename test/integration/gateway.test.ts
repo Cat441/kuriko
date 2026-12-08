@@ -236,7 +236,7 @@ describe("gateway", () => {
     const need = schema.properties.needs.items;
     assert.deepEqual(need.required.sort(), ["access", "connector", "resource"]);
     for (const field of ["connector", "resource", "access"]) assert.ok(need.properties[field].description, field);
-    assert.match(need.properties.access.description, /"write" if it also adds, changes or removes/);
+    for (const value of ['"read"', '"write"']) assert.ok(need.properties.access.description.includes(value), value);
   });
 
   test("every Claude that connects gets the guide to building on Kuriko", async () => {
