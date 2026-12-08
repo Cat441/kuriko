@@ -6,12 +6,20 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { BIGQUERY_ORIGIN, NotFoundError, PREVIEWS_KEPT, type Build, type Builder, type CloudAdapter, type Runtime, type SecretRef, type Upload } from "./types.ts";
 
-/** A .tar.gz of these files, as `tar -czf - .` in the tool's folder makes it. */
+/**
+ * A .tar.gz of these files, as the upload command makes it in the tool's folder: `tar --no-xattrs`
+ * where tar knows the flag (macOS, GNU), plain `tar` where it doesn't (BusyBox).
+ */
 export function sourceArchive(files: Record<string, string>): Buffer {
   const dir = mkdtempSync(join(tmpdir(), "kuriko-src-"));
   try {
     for (const [name, body] of Object.entries(files)) writeFileSync(join(dir, name), body);
-    execFileSync("tar", ["-czf", `${dir}.tgz`, "-C", dir, "."], { env: { ...process.env, COPYFILE_DISABLE: "1" } });
+    const tar = (flags: string[]) => execFileSync("tar", [...flags, "-czf", `${dir}.tgz`, "-C", dir, "."], { env: { ...process.env, COPYFILE_DISABLE: "1" }, stdio: "pipe" });
+    try {
+      tar(["--no-xattrs"]);
+    } catch {
+      tar([]);
+    }
     return readFileSync(`${dir}.tgz`);
   } finally {
     rmSync(dir, { recursive: true, force: true });

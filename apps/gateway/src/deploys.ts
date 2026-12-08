@@ -40,8 +40,12 @@ export function uploadCommands(id: string, url: string, headers: Record<string, 
     return `-H '${k}: ${v}'`;
   }).join(" ");
   const archive = `"\${TMPDIR:-/tmp}/kuriko-${id}.tgz"`;
+  // --no-xattrs: macOS tar otherwise writes each file's extended attributes (com.apple.provenance,
+  // partly binary) as extra headers, and Azure's builder can't unpack an archive that has them. GNU
+  // and macOS tar know the flag; BusyBox tar doesn't (and never writes attributes), so plain tar then.
+  const tar = (flag: string) => `COPYFILE_DISABLE=1 tar ${flag}-czf ${archive} ${excludes} .`;
   const command =
-    `COPYFILE_DISABLE=1 tar -czf ${archive} ${excludes} . && ` +
+    `{ ${tar("--no-xattrs ")} 2>/dev/null || ${tar("")}; } && ` +
     `curl -fsS -X PUT ${h} --upload-file ${archive} '${url}' && rm -f ${archive}`;
   // Nothing is uploaded if tar fails, the archive is removed either way, and a failure still shows as one.
   const powershell =
