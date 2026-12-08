@@ -21,6 +21,7 @@ import { Containers, Store, docker, dockerBuild, serveTools, type RunnableRevisi
 
 export { dockerAvailable } from "./docker.ts";
 export { localDataDir } from "./data-dir.ts";
+export { fromEnv } from "./from-env.ts";
 
 /**
  * The adapter for development and CI. It models revisions, traffic and rollback exactly as a cloud

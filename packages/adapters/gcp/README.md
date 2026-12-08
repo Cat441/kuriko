@@ -5,6 +5,7 @@
 | `Runtime` | Cloud Run (one service per tool, `tool-<id>`) | Deploy adds a revision with 0% traffic and a tag; the tag's URL is the preview. Promote pins 100% to one revision; rollback pins the one live before (history kept in the `kuriko.dev/promotions` annotation). Before the first promote a placeholder revision holds the traffic. Tools run as a service account with no roles. |
 | `Secrets` | Secret Manager, read-only | Refs are `projects/<p>/secrets/<name>`, validated strictly. |
 | `Keys` | Cloud KMS | The context is the additional authenticated data, so a ciphertext only opens with its own context. |
+| `bigquery` | The gateway's own service account | For BigQuery data sources, read without a secret. Its fetch refuses any address but `https://bigquery.googleapis.com` before getting a token, and never follows a redirect. |
 
 Talks to Google's REST APIs with `google-auth-library` (Application Default Credentials), not the gRPC client libraries, to keep the gateway image small.
 

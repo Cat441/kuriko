@@ -11,16 +11,19 @@ const noSecrets = { read: async () => { throw new Error("no secrets here"); } } 
 /** A BigQuery table of `size` rows, served 3,000 rows a page as BigQuery would. */
 function reader(size: number) {
   return createConnectorReader(noSecrets, {
-    project: "kuriko-1",
-    googleFetch: async (url) => {
+    bigquery: { project: "kuriko-1", fetch: async (url) => {
       if (url.endsWith("/tables/contacts")) return Response.json({ type: "TABLE", schema: { fields: [{ name: "n", type: "INTEGER" }] } });
       const u = new URL(url);
       const from = Number(u.searchParams.get("pageToken") ?? 0);
       const to = Math.min(size, from + Math.min(3000, Number(u.searchParams.get("maxResults"))));
       return Response.json({ rows: Array.from({ length: to - from }, (_, i) => ({ f: [{ v: String(from + i) }] })), ...(to < size ? { pageToken: String(to) } : {}) });
-    },
+    } },
   });
 }
+
+test("BigQuery without the cloud's identity says it needs Google Cloud", async () => {
+  await assert.rejects(createConnectorReader(noSecrets).read(contacts, "contacts"), /needs Kuriko running on Google Cloud/);
+});
 
 test("a read hands over every row, not just the first page", async () => {
   const r = await reader(900).read(contacts, "contacts");

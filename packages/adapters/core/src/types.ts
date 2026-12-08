@@ -145,6 +145,26 @@ export interface ToolAddresses {
   free(taken: ReadonlySet<string>): string | null;
 }
 
+/** The only origin a BigQueryIdentity's fetch may call. */
+export const BIGQUERY_ORIGIN = "https://bigquery.googleapis.com";
+
+/**
+ * Kuriko's own identity for reading BigQuery: no secret exists, the cloud vouches for the gateway.
+ * Whoever manages a dataset grants this identity read access in their own Terraform.
+ *
+ * Only for BigQuery, on purpose. When another warehouse reads with the install's own identity
+ * (Redshift with IAM, Fabric with a managed identity), generalise this then.
+ */
+export interface BigQueryIdentity {
+  /** The install's own project: where queries run and are billed, and datasets named without a project. */
+  project: string;
+  /**
+   * fetch, as Kuriko. Refuses any origin but BIGQUERY_ORIGIN before it gets a token, and never follows
+   * a redirect: the token can read every secret Kuriko can, so it must not reach anyone else.
+   */
+  fetch(url: string, init?: RequestInit): Promise<Response>;
+}
+
 export interface CloudAdapter {
   name: string;
   runtime: Runtime;
@@ -152,6 +172,8 @@ export interface CloudAdapter {
   builder: Builder;
   secrets: Secrets;
   keys: Keys;
+  /** Only on a cloud whose own identity BigQuery accepts (Google Cloud). */
+  bigquery?: BigQueryIdentity;
 }
 
 export class NotFoundError extends Error {

@@ -1,7 +1,7 @@
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
 import { NotFoundError, runAdapterContract } from "@kuriko/adapter-core";
-import { createGcpAdapter, invokeAudience, serviceId } from "./index.ts";
+import { createGcpAdapter, fromEnv, invokeAudience, serviceId } from "./index.ts";
 
 /** The names an install's Terraform gives these (infra/terraform/gcp). */
 const builderCfg = (project: string, region = "europe-west2") => ({
@@ -157,6 +157,51 @@ describe("gcp adapter (offline)", () => {
       await assert.rejects(adapter.builder.keep(bad), NotFoundError, bad);
       await assert.rejects(adapter.builder.source(bad), NotFoundError, bad);
     }
+  });
+
+  test("BigQuery's identity asks for a token only for BigQuery itself, and never follows a redirect", async () => {
+    const sent: { url: string; redirect?: RequestRedirect }[] = [];
+    const adapter = createGcpAdapter({
+      project: "p",
+      region: "europe-west2",
+      kmsKey: "k",
+      toolServiceAccount: "t@p.iam.gserviceaccount.com",
+      ...builderCfg("p"),
+      call: async () => ({}) as never,
+      // Stands in for the fetch that gets the gateway's token: it must not run for anything refused.
+      fetch: async (url, init) => (sent.push({ url, ...(init?.redirect ? { redirect: init.redirect } : {}) }), Response.json({})),
+    });
+    const bq = adapter.bigquery!;
+    assert.equal(bq.project, "p");
+    for (const url of ["https://example.com/x", "https://bigquery.googleapis.com.example.com/x", "https://a@bigquery.googleapis.com/x", "http://bigquery.googleapis.com/x"])
+      await assert.rejects(bq.fetch(url), /only calls https:\/\/bigquery\.googleapis\.com/, url);
+    await assert.rejects(bq.fetch("https://bigquery.googleapis.com/x", { redirect: "follow" }), /never follows a redirect/);
+    assert.deepEqual(sent, [], "nothing refused reached the token");
+    await bq.fetch("https://bigquery.googleapis.com/bigquery/v2/projects/p/datasets");
+    assert.deepEqual(sent, [{ url: "https://bigquery.googleapis.com/bigquery/v2/projects/p/datasets", redirect: "error" }]);
+  });
+
+  test("fromEnv reads the settings the install's Terraform sets, and names one that's missing", () => {
+    const env = {
+      KURIKO_GCP_PROJECT: "p",
+      KURIKO_GCP_REGION: "europe-west2",
+      KURIKO_GCP_KMS_KEY: "projects/p/locations/europe-west2/keyRings/kuriko/cryptoKeys/user-tokens",
+      KURIKO_GCP_TOOL_SERVICE_ACCOUNT: "kuriko-tools@p.iam.gserviceaccount.com",
+      KURIKO_GCP_BUILDER_SERVICE_ACCOUNT: "kuriko-builder@p.iam.gserviceaccount.com",
+      KURIKO_GCP_SOURCES_BUCKET: "p-kuriko-sources",
+      KURIKO_GCP_BUILD_LOGS_BUCKET: "p-kuriko-build-logs",
+      KURIKO_GCP_TOOLS_REPOSITORY: "europe-west2-docker.pkg.dev/p/kuriko-tools",
+      KURIKO_GCP_TOOLS_SUBNETWORK: "projects/p/regions/europe-west2/subnetworks/kuriko-tools",
+      KURIKO_TOOL_ADDRESS_TAGS: "t-0000000a,t-0000000b",
+    };
+    const adapter = fromEnv(env);
+    assert.equal(adapter.name, "gcp");
+    assert.equal(adapter.bigquery?.project, "p");
+    assert.equal(adapter.addresses.free(new Set(["t-0000000a"])), "t-0000000b");
+    // An install with no address list yet sets the tags empty: that's set, not missing.
+    assert.equal(fromEnv({ ...env, KURIKO_TOOL_ADDRESS_TAGS: "" }).addresses.free(new Set()), null);
+    const { KURIKO_GCP_REGION: _, ...noRegion } = env;
+    assert.throws(() => fromEnv(noRegion), /Missing required env var KURIKO_GCP_REGION/);
   });
 });
 
