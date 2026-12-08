@@ -62,10 +62,19 @@ export interface Runtime {
 export interface Upload {
   /** Opaque; pass it back to `uploaded` and `start`. */
   sourceId: string;
-  /** Takes one HTTP PUT of a .tar.gz of the tool's folder. */
+  /** Takes one HTTP PUT of a .tar.gz of the tool's folder, sent with `headers`. */
   url: string;
+  /**
+   * Headers the PUT must carry, as the cloud's storage requires (Azure Blob Storage, for one, refuses
+   * an upload without x-ms-blob-type). Names and values are letters, digits and `-/.+_ ` only, so
+   * they're safe to put in a shell command.
+   */
+  headers: Record<string, string>;
   expiresAt: Date;
 }
+
+/** The headers every upload sends, whatever the cloud adds. */
+export const UPLOAD_HEADERS = { "content-type": "application/gzip" } as const;
 
 export interface Build {
   id: string;
