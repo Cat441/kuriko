@@ -224,10 +224,10 @@ test("a tool's pages get Kuriko's policy: their own address only, and the tool c
   assert.equal(r.headers["x-dns-prefetch-control"], "off");
   assert.doesNotMatch(JSON.stringify(r.headers), /evil\.example\/(r|rt|re|refresh|ro|r2)\b/);
 
-  // The directives themselves: nothing outside the tool's address but Google Fonts, for ui.css.
+  // The directives themselves: nothing outside the tool's address, but for Kuriko's own web pages.
   const directives = new Map(toolPagePolicy(WEB).split("; ").map((d) => [d.split(" ")[0]!, d.split(" ").slice(1)]));
   const outside = [...directives].flatMap(([name, values]) => values.filter((v) => /^(https?:|wss?:|\*)/.test(v)).map((v) => `${name} ${v}`));
-  assert.deepEqual(outside.sort(), ["font-src https://fonts.gstatic.com", `form-action ${WEB}`, `frame-ancestors ${WEB}`, "style-src https://fonts.googleapis.com"].sort());
+  assert.deepEqual(outside.sort(), [`form-action ${WEB}`, `frame-ancestors ${WEB}`].sort());
   assert.deepEqual(directives.get("connect-src"), ["'self'", "data:", "blob:"]);
   assert.deepEqual(directives.get("default-src"), ["'self'"]);
 });

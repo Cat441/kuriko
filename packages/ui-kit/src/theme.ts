@@ -2,7 +2,9 @@
 // (imported next) compiles every <style type="text/tailwindcss"> on the page, this one included.
 declare const __KURIKO_KIT_THEME__: string;
 
-const FONTS = "https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&family=Geist+Mono:wght@400;500&display=swap";
+// ./_kuriko/fonts/, beside the kit's ui/ folder: worked out from this module's own address, so it's
+// right from any page, and from whichever chunk the build puts this in.
+const FONTS = new URL("fonts/fonts.css", import.meta.url.slice(0, import.meta.url.lastIndexOf("/ui/") + 1)).href;
 
 if (!document.querySelector("style[data-kuriko-kit]")) {
   const style = document.createElement("style");

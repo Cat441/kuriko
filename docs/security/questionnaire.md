@@ -38,7 +38,7 @@ Short answers to the questions security reviews usually ask. The reasoning is in
 
 **Can a tool read data it shouldn't?** It reads only what it declared, as each viewer may see it. Tools run with no cloud permissions.
 
-**Can a tool send data outside?** Not quietly. Its server code has no internet access (revisions deployed before this change keep it until redeployed), and the browser stops its pages loading from or connecting to any other address (Google Fonts excepted, for styles and fonts). **A builder who sets out to can still:** a page can navigate the viewer to another address with data in it. Treat builders as trusted not to do that. See the threat model.
+**Can a tool send data outside?** Not quietly. Its server code has no internet access (revisions deployed before this change keep it until redeployed), and the browser stops its pages loading from or connecting to any other address. **A builder who sets out to can still:** a page can navigate the viewer to another address with data in it. Treat builders as trusted not to do that. See the threat model.
 
 **How is code reviewed before it reaches people?** With `reviews: org-wide` in `policy.yaml`, an admin approves changes everyone would see. New installs start with it off. Sharing with named people or teams isn't reviewed.
 

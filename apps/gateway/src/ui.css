@@ -1,4 +1,4 @@
-@import url("https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&family=Geist+Mono:wght@400;500&display=swap");
+@import url("./fonts/fonts.css");
 /*
  * Kuriko UI: the look every tool shares. Link it from a tool's page (relative, like the SDK):
  *   <link rel="stylesheet" href="./_kuriko/ui.css">

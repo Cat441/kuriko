@@ -26,6 +26,11 @@ an edited component.
 - **After it has shipped,** make the next version instead (`KIT_VERSION` in `scripts/build.ts`), and
   keep serving the old one. Old versions aren't kept yet: that has to be solved before version 2.
 
+**One exception:** version 1 was resealed after it shipped, to take its fonts from the gateway
+(`./_kuriko/fonts/`) instead of Google Fonts
+([#22](https://github.com/UseKuriko/kuriko/issues/22)). It was a one-off: it doesn't make later
+changes to a shipped version fine.
+
 ## The components
 
 `src/components` is shadcn's `new-york-v4` registry (ui.shadcn.com/r/styles/new-york-v4/<name>.json),
