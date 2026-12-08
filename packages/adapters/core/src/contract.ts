@@ -4,7 +4,7 @@ import { execFileSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { BIGQUERY_ORIGIN, NotFoundError, PREVIEWS_KEPT, type Build, type Builder, type CloudAdapter, type Keys, type Runtime, type SecretRef, type Secrets } from "./types.ts";
+import { BIGQUERY_ORIGIN, NotFoundError, PREVIEWS_KEPT, type Build, type Builder, type CloudAdapter, type Keys, type Runtime, type SecretRef, type Secrets, type Upload } from "./types.ts";
 
 /** A .tar.gz of these files, as `tar -czf - .` in the tool's folder makes it. */
 export function sourceArchive(files: Record<string, string>): Buffer {
@@ -19,11 +19,18 @@ export function sourceArchive(files: Record<string, string>): Buffer {
   }
 }
 
-/** Uploads source the way a builder's machine does (one PUT to the upload URL) and waits for the build. */
+/** Uploads as a builder's machine does: one PUT to the upload URL, with the headers the adapter asks for. */
+export async function putUpload(up: Upload, archive: Buffer) {
+  assert.ok(Object.entries(up.headers).every(([k, v]) => /^[A-Za-z0-9-]+$/.test(k) && /^[A-Za-z0-9/.+_ -]+$/.test(v)), `upload headers must be shell-safe: ${JSON.stringify(up.headers)}`);
+  assert.equal(up.headers["content-type"], "application/gzip");
+  const res = await fetch(up.url, { method: "PUT", headers: up.headers, body: new Uint8Array(archive) });
+  assert.ok(res.ok, `upload failed: ${res.status} ${await res.text()}`);
+}
+
+/** Uploads source the way a builder's machine does and waits for the build. */
 export async function buildFrom(builder: Builder, toolId: string, archive: Buffer, timeoutMs = 600_000): Promise<Build> {
   const up = await builder.createUpload(toolId);
-  const res = await fetch(up.url, { method: "PUT", headers: { "content-type": "application/gzip" }, body: new Uint8Array(archive) });
-  assert.ok(res.ok, `upload failed: ${res.status} ${await res.text()}`);
+  await putUpload(up, archive);
   assert.equal(await builder.uploaded(up.sourceId), archive.length);
   let b = await builder.start(toolId, up.sourceId);
   for (const deadline = Date.now() + timeoutMs; b.state === "running"; b = await builder.status(b.id)) {
@@ -279,8 +286,7 @@ export function runAdapterContract(label: string, setup: () => Promise<ContractF
       const up = await adapter.builder.createUpload(toolId);
       assert.equal(await adapter.builder.source(up.sourceId), null);
       await assert.rejects(adapter.builder.keep(up.sourceId));
-      const res = await fetch(up.url, { method: "PUT", headers: { "content-type": "application/gzip" }, body: new Uint8Array(archive) });
-      assert.ok(res.ok, `upload failed: ${res.status}`);
+      await putUpload(up, archive);
       await adapter.builder.keep(up.sourceId);
       await adapter.builder.keep(up.sourceId); // twice is fine
       assert.deepEqual(await adapter.builder.source(up.sourceId), archive);
@@ -290,8 +296,7 @@ export function runAdapterContract(label: string, setup: () => Promise<ContractF
       const put = async (id: string, files: Record<string, string>) => {
         const up = await adapter.builder.createUpload(id);
         const archive = sourceArchive(files);
-        const res = await fetch(up.url, { method: "PUT", headers: { "content-type": "application/gzip" }, body: new Uint8Array(archive) });
-        assert.ok(res.ok, `upload failed: ${res.status}`);
+        await putUpload(up, archive);
         return { sourceId: up.sourceId, archive };
       };
       // A neighbour whose id starts with this tool's: forgetting one mustn't reach the other.

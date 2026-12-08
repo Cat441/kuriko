@@ -4,21 +4,36 @@ import assert from "node:assert/strict";
 import { uploadCommands } from "./deploys.ts";
 
 const url = "https://storage.example/upload/t-1.tgz?X-Goog-Signature=ab%2Fc&X-Goog-Expires=900";
+const headers = { "content-type": "application/gzip" };
 
 test("both commands upload to the whole URL, & and all", () => {
-  const { command, powershell } = uploadCommands("d-1", url);
+  const { command, powershell } = uploadCommands("d-1", url, headers);
   for (const c of [command, powershell]) assert.ok(c.includes(`'${url}'`), c);
 });
 
 test("both leave out dependencies, git history and secrets", () => {
-  const { command, powershell } = uploadCommands("d-1", url);
+  const { command, powershell } = uploadCommands("d-1", url, headers);
   for (const c of [command, powershell]) for (const e of ["node_modules", ".git", ".next", ".env*"]) assert.ok(c.includes(`--exclude='${e}'`), `${e} in ${c}`);
 });
 
 test("the PowerShell command works in Windows PowerShell 5.1", () => {
-  const { powershell } = uploadCommands("d-1", url);
+  const { powershell } = uploadCommands("d-1", url, headers);
   assert.doesNotMatch(powershell, /&&/); // PowerShell 7+ only
   assert.doesNotMatch(powershell, /(^|[\s;{])curl\s/); // curl is Invoke-WebRequest there
   assert.match(powershell, /tar\.exe /);
   assert.doesNotMatch(powershell, /COPYFILE_DISABLE/);
+});
+
+test("both send the headers the cloud asks for", () => {
+  const { command, powershell } = uploadCommands("d-1", url, { "content-type": "application/gzip", "x-ms-blob-type": "BlockBlob" });
+  for (const c of [command, powershell]) {
+    assert.ok(c.includes("-H 'content-type: application/gzip'"), c);
+    assert.ok(c.includes("-H 'x-ms-blob-type: BlockBlob'"), c);
+  }
+});
+
+test("a header that could break out of its quotes is refused, not written into the command", () => {
+  const bads: Record<string, string>[] = [{ "x-a": "b'; rm -rf ~; '" }, { "x-a": "$(id)" }, { "x a": "b" }, { "x-a": "b\nc" }];
+  for (const bad of bads)
+    assert.throws(() => uploadCommands("d-1", url, bad), /not safe in a shell command/, JSON.stringify(bad));
 });

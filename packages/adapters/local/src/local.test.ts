@@ -41,7 +41,7 @@ if (hasDocker) {
         "server.mjs": `import { createServer } from "node:http";\ncreateServer((q, s) => s.end("still here")).listen(Number(process.env.PORT));\n`,
       });
       const up = await first.builder.createUpload(toolId);
-      await fetch(up.url, { method: "PUT", body: new Uint8Array(archive) });
+      await fetch(up.url, { method: "PUT", headers: up.headers, body: new Uint8Array(archive) });
       let b = await first.builder.start(toolId, up.sourceId);
       while (b.state === "running") await new Promise((r) => setTimeout(r, 500)), (b = await first.builder.status(b.id));
       assert.equal(b.state, "succeeded", b.log);

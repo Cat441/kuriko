@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { NotFoundError, type Build, type Builder } from "@kuriko/adapter-core";
+import { NotFoundError, UPLOAD_HEADERS, type Build, type Builder } from "@kuriko/adapter-core";
 import { GcpApiError, type AuthedFetch, type Call } from "./api.ts";
 import { serviceId } from "./runtime.ts";
 
@@ -69,7 +69,7 @@ export class GcpBuilder implements Builder {
     const res = await this.#fetch(url, { method: "POST", headers: { "x-upload-content-type": "application/gzip" }, body: "" });
     const session = res.headers.get("location");
     if (!res.ok || !session) throw new Error(`Couldn't start an upload: ${res.status} ${await res.text()}`);
-    return { sourceId, url: session, expiresAt: new Date(Date.now() + UPLOAD_TTL_MS) };
+    return { sourceId, url: session, headers: { ...UPLOAD_HEADERS }, expiresAt: new Date(Date.now() + UPLOAD_TTL_MS) };
   }
 
   async uploaded(sourceId: string) {

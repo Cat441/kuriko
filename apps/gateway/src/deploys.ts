@@ -23,7 +23,7 @@ export async function startDeploy(sql: Sql, cloud: CloudAdapter, toolId: string,
   const up = await cloud.builder.createUpload(toolId);
   const id = `d-${randomBytes(5).toString("hex")}`;
   await createDeployment(sql, { id, toolId, createdBy: by, sourceId: up.sourceId, uploadUntil: up.expiresAt, message: message?.trim() || null });
-  return { id, ...uploadCommands(id, up.url), expiresAt: up.expiresAt };
+  return { id, ...uploadCommands(id, up.url, up.headers), expiresAt: up.expiresAt };
 }
 
 /**
@@ -32,16 +32,21 @@ export async function startDeploy(sql: Sql, cloud: CloudAdapter, toolId: string,
  * Invoke-WebRequest. Windows 10+ ships bsdtar as tar.exe, so the excludes are the same. The URL is in
  * single quotes in both, as it has & in it.
  */
-export function uploadCommands(id: string, url: string) {
+export function uploadCommands(id: string, url: string, headers: Record<string, string>) {
   const excludes = EXCLUDE.map((e) => `--exclude='${e}'`).join(" ");
+  // The adapter's headers go in single quotes; refuse any that could end the quote (Upload.headers says what they may hold).
+  const h = Object.entries(headers).map(([k, v]) => {
+    if (!/^[A-Za-z0-9-]+$/.test(k) || !/^[A-Za-z0-9/.+_ -]+$/.test(v)) throw new Error(`Upload header not safe in a shell command: ${k}`);
+    return `-H '${k}: ${v}'`;
+  }).join(" ");
   const archive = `"\${TMPDIR:-/tmp}/kuriko-${id}.tgz"`;
   const command =
     `COPYFILE_DISABLE=1 tar -czf ${archive} ${excludes} . && ` +
-    `curl -fsS -X PUT -H 'content-type: application/gzip' --upload-file ${archive} '${url}' && rm -f ${archive}`;
+    `curl -fsS -X PUT ${h} --upload-file ${archive} '${url}' && rm -f ${archive}`;
   // Nothing is uploaded if tar fails, the archive is removed either way, and a failure still shows as one.
   const powershell =
     `$a = Join-Path $env:TEMP 'kuriko-${id}.tgz'; $ok = $false; tar.exe -czf $a ${excludes} .; ` +
-    `if ($?) { curl.exe -fsS -X PUT -H 'content-type: application/gzip' --upload-file $a '${url}'; $ok = $? }; ` +
+    `if ($?) { curl.exe -fsS -X PUT ${h} --upload-file $a '${url}'; $ok = $? }; ` +
     `Remove-Item -Force -ErrorAction SilentlyContinue $a; if (-not $ok) { Write-Error 'Packing or uploading the tool failed' }`;
   return { command, powershell };
 }
@@ -53,7 +58,7 @@ export function uploadCommands(id: string, url: string) {
 export async function deployFiles(sql: Sql, cloud: CloudAdapter, toolId: string, by: string, message: string | undefined, files: SourceFile[], onDone: (d: Deployment) => Promise<void>) {
   const archive = tarGz(prepare(files));
   const up = await cloud.builder.createUpload(toolId);
-  const res = await fetch(up.url, { method: "PUT", headers: { "content-type": "application/gzip" }, body: new Uint8Array(archive) });
+  const res = await fetch(up.url, { method: "PUT", headers: up.headers, body: new Uint8Array(archive) });
   if (!res.ok) throw new Error(`Couldn't store the files (${res.status}): ${(await res.text()).slice(0, 200)}`);
   const id = `d-${randomBytes(5).toString("hex")}`;
   await createDeployment(sql, { id, toolId, createdBy: by, sourceId: up.sourceId, uploadUntil: up.expiresAt, message: message?.trim() || null });
