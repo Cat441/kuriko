@@ -58,6 +58,8 @@ The [README's rules](../../README.md#rules-that-dont-bend), and how each is enfo
 
 Each tool is served from its own origin, never kuriko-web's or another tool's, so the browser keeps its pages, sign-in and data calls apart. A pass opens one tool. The gateway refuses a request naming a different tool from the address it arrived on. Kuriko's cookies are `__Host-` cookies over https, never forwarded to a tool and never accepted from one. Tools inside Kuriko's pages are in a sandboxed frame that can't navigate the Kuriko tab.
 
+**A tool can open another tool as the person viewing it.** It can send its own frame, a new window or its own tab to Kuriko's `/open/<other tool>`, with a path and query it chooses, and that tool opens signed in as the viewer, if they can open it. In the frame this happens without a new window to notice. The first tool can't read what loads, but a tool that changes something just because of the address it was opened at could be made to do it. So a tool shouldn't act on its address alone.
+
 Every tool's address also serves Kuriko's own code to its pages: the SDK and the UI kit (`./_kuriko/ui/<version>/`: React, shadcn/ui, Recharts, Lucide, Tailwind). They're the same files for every tool and person, built into the gateway image from pinned, locked dependencies, with nothing personal or secret in them. A kit version can't change once it ships: its build is fingerprinted, and a different build fails. So the kit's third-party code runs in every tool's page. It has the same access a tool's own code has there, no more: the page policy still stops it loading or sending anything outside the tool's address.
 
 ### A tool written to misuse data

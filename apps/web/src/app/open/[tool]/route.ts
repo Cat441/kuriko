@@ -33,9 +33,11 @@ export async function GET(request: Request, ctx: RouteContext<"/open/[tool]">) {
   if (!session) {
     // Inside Kuriko's page, this is usually someone still signed in: when a tool's pass lapses, the
     // gateway sends the frame here from the tool's address, another site, and browsers leave the
-    // session cookie off such a request. Asking again from this page, Kuriko's own, carries it.
+    // session cookie off such a request. Asking again from this page, Kuriko's own, carries it. Without
+    // the fragment: if the address has one (it survives the redirect here), replacing the page with its
+    // own full address only moves to the fragment, and asks for nothing.
     if (request.headers.get("sec-fetch-dest") === "iframe") {
-      if (request.headers.get("sec-fetch-site") !== "same-origin") return html(`<p>Opening ${esc(tool)}…</p><script>location.replace(location.href)</script>`);
+      if (request.headers.get("sec-fetch-site") !== "same-origin") return html(`<p>Opening ${esc(tool)}…</p><script>location.replace(location.pathname + location.search)</script>`);
       // Really signed out. Sign-in providers refuse to load in a frame (Google answers 403), so it
       // happens in a tab of its own.
       return html(`<p>Your sign-in ended. <a href="/sign-in?next=${encodeURIComponent(`/tools/${tool}`)}" target="_blank" rel="noopener">Sign in again</a>, then reload this page.</p>`, 401);

@@ -67,7 +67,7 @@ describe("opening a tool", () => {
     // Sent here from the tool's address, the browser leaves the session cookie off: ask again from here.
     const first = await frame(new Jar(), "cross-site");
     assert.equal(first.status, 200);
-    assert.match(await first.text(), /location\.replace\(location\.href\)/);
+    assert.match(await first.text(), /location\.replace\(location\.pathname \+ location\.search\)/);
     // Asked from Kuriko's own page, the cookie comes along and a fresh pass goes to the tool.
     handOff(await (await frame(jar, "same-origin")).text());
     // No session even then: never the sign-in page in the frame, and no asking again.
