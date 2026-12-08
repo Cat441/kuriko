@@ -361,7 +361,7 @@ describe("azure builder (offline)", () => {
       }) as typeof fetch,
     });
     await assert.rejects(builder.images("crm"), /only calls its own registry/);
-    assert.ok(!sent.includes("https://evil.example"));
+    assert.deepEqual([...new Set(sent)], [`https://${LOGIN}`], "every call went to this registry, none to the page link's host");
   });
 
   test("keeping copies to kept/, which the cleanup rule never reaches, and never replaces what's kept", async () => {
