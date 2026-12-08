@@ -1,6 +1,11 @@
 // deploy_tool's upload commands: the POSIX one as before, and one for Windows PowerShell (#23).
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { gunzipSync } from "node:zlib";
 import { uploadCommands } from "./deploys.ts";
 
 const url = "https://storage.example/upload/t-1.tgz?X-Goog-Signature=ab%2Fc&X-Goog-Expires=900";
@@ -36,4 +41,30 @@ test("a header that could break out of its quotes is refused, not written into t
   const bads: Record<string, string>[] = [{ "x-a": "b'; rm -rf ~; '" }, { "x-a": "$(id)" }, { "x a": "b" }, { "x-a": "b\nc" }];
   for (const bad of bads)
     assert.throws(() => uploadCommands("d-1", url, bad), /not safe in a shell command/, JSON.stringify(bad));
+});
+
+test("the archive leaves out files' extended attributes, which Azure's builder can't unpack", () => {
+  // Runs the real command in a folder, with a curl that keeps the archive instead of uploading it.
+  const dir = mkdtempSync(join(tmpdir(), "kuriko-cmd-"));
+  try {
+    mkdirSync(join(dir, "tool"));
+    mkdirSync(join(dir, "bin"));
+    writeFileSync(join(dir, "tool", "Dockerfile"), "FROM scratch\n");
+    // macOS gives new files com.apple.provenance; add one of our own where the platform lets us.
+    try {
+      execFileSync("xattr", ["-w", "com.example.kuriko", "x", join(dir, "tool", "Dockerfile")], { stdio: "ignore" });
+    } catch {
+      try {
+        execFileSync("setfattr", ["-n", "user.kuriko", "-v", "x", join(dir, "tool", "Dockerfile")], { stdio: "ignore" });
+      } catch {}
+    }
+    writeFileSync(join(dir, "bin", "curl"), `#!/bin/sh\nwhile [ "$1" != "--upload-file" ]; do shift; done\ncp "$2" "${join(dir, "sent.tgz")}"\n`, { mode: 0o755 });
+    const { command } = uploadCommands("d-1", url, headers);
+    execFileSync("sh", ["-c", command], { cwd: join(dir, "tool"), env: { ...process.env, PATH: `${join(dir, "bin")}:${process.env.PATH}`, TMPDIR: dir } });
+    const tar = gunzipSync(readFileSync(join(dir, "sent.tgz"))).toString("latin1");
+    assert.match(tar, /Dockerfile/);
+    assert.doesNotMatch(tar, /xattr|PaxHeader|provenance|kuriko\.x|user\.kuriko/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
