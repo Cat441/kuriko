@@ -102,7 +102,8 @@ async function as(username: string) {
     return { error: !!r.isError, body: body as any };
   };
   const toolNames = async () => (await client.listTools()).tools.map((t) => t.name).sort();
-  return { call, toolNames, instructions: () => client.getInstructions() };
+  const tool = async (name: string) => (await client.listTools()).tools.find((t) => t.name === name);
+  return { call, toolNames, tool, instructions: () => client.getInstructions() };
 }
 
 before(async () => {
@@ -228,6 +229,14 @@ describe("gateway", () => {
     assert.deepEqual(await (await as("dan")).toolNames(), builder);
     // MCP is for building: admins get the builder's tools, and administer in Kuriko's admin pages.
     assert.deepEqual(await (await as("tariq")).toolNames(), builder);
+  });
+
+  test("register_tool says what each field of a need is, access included (#191)", async () => {
+    const schema = (await (await as("dan")).tool("register_tool"))?.inputSchema as any;
+    const need = schema.properties.needs.items;
+    assert.deepEqual(need.required.sort(), ["access", "connector", "resource"]);
+    for (const field of ["connector", "resource", "access"]) assert.ok(need.properties[field].description, field);
+    for (const value of ['"read"', '"write"']) assert.ok(need.properties.access.description.includes(value), value);
   });
 
   test("every Claude that connects gets the guide to building on Kuriko", async () => {
@@ -956,6 +965,8 @@ describe("gateway", () => {
     const ui = await kuriko("ui.css");
     assert.match(ui.headers.get("content-type") ?? "", /text\/css/);
     assert.match(await ui.text(), /--chart-1/);
+    const fonts = await kuriko("fonts/fonts.css");
+    assert.match(await fonts.text(), /font-family: "Geist Mono"/);
 
     const add = (record: unknown) => kuriko("store/contacts", { method: "POST", body: JSON.stringify(record) });
     const a = await (await add({ name: "Ana", status: "contacted", createdBy: "forged@evil.test" })).json();
