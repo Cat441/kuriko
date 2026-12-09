@@ -3,7 +3,10 @@ import { AzureSecrets } from "./secrets.ts";
 import { tokenSource, type TokenSource } from "./token.ts";
 import { createVaultCall, vaultOrigin } from "./vault.ts";
 
+export { ARM, CONTAINER_APPS_API, containerAppsApi, type ArmApi } from "./arm.ts";
 export { AzureBuilder, type AzureBuilderConfig } from "./builder.ts";
+export { InvokeSigner } from "./invoke.ts";
+export { appName, AzureRuntime, type AzureRuntimeConfig } from "./runtime.ts";
 export { AzureKeys } from "./keys.ts";
 export { AzureSecrets } from "./secrets.ts";
 export { tokenSource, type AzRunner, type TokenSource } from "./token.ts";

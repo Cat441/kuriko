@@ -23,6 +23,8 @@ if (hasDocker) {
       // Images that exist (a build's FROM pulls the first). Two names, so revisions are told apart.
       images: ["node:24-slim", "docker.io/library/node:24-slim"],
       gatewayUrl: "http://localhost:3939",
+      // Local runs tools on Docker's own network, for trying Kuriko on a laptop: they can reach the internet.
+      toolsReachInternet: true,
       cleanup: async () => {
         await adapter.close();
         rmSync(dataDir, { recursive: true, force: true });
