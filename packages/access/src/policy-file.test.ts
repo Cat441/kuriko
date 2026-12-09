@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { PolicyFileError, describeChange, diffPolicy, fileConnector, normalize, parsePolicy, type PolicyState } from "./policy-file.ts";
+import { PolicyFileError, describeChange, diffPolicy, fileConnector, normalize, parsePolicy, policyToFile, type PolicyState } from "./policy-file.ts";
 
 const ref = (name: string) => `projects/p/secrets/${name}`;
 
@@ -239,4 +239,19 @@ test("max_records_per_day is 1000 unless set: a whole number or unlimited", () =
   const changes = diffPolicy(unset, parsePolicy({ ...file, max_records_per_day: "unlimited" }, ref));
   assert.deepEqual(changes, [{ kind: "max_records_per_day", op: "change", from: 1000, to: "unlimited" }]);
   assert.match(describeChange(changes[0]!), /1000 → unlimited/);
+});
+
+test("a whole policy written back out as a file reads the same, with settings at their default left out", () => {
+  const defaults = parsePolicy({ roles: { "a@acme.com": "Admin" } }, (r) => r);
+  assert.deepEqual(parsePolicy(policyToFile(defaults), (r) => r), defaults);
+  assert.deepEqual(Object.keys(policyToFile(defaults)), ["roles", "connectors", "access", "clients"]);
+  const set = parsePolicy(
+    {
+      connectors: { db: { name: "DB", kind: "postgres", secret: "projects/acme-1/secrets/db-url", schema: "public" } },
+      access: [{ group: "everyone", connector: "db", resources: ["deals"], access: "read", mask: ["email"], rows: { rep: "$me" } }],
+      clients: [], reviews: "off", analytics: "teams", usage_report: "off", max_records_per_day: 0,
+    },
+    (r) => r,
+  );
+  assert.deepEqual(parsePolicy(policyToFile(set), (r) => r), set);
 });

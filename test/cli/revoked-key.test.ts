@@ -67,7 +67,7 @@ test("with a revoked key, kuriko policy plan works: it never asks Kuriko's regis
   const rules: Rule[] = [
     ...signedIn,
     { cmd: "terraform", args: "^state list$", stdout: "module.kuriko.google_cloud_run_v2_job.migrate\n" },
-    { cmd: "gcloud", args: "^run jobs execute kuriko-migrate .*;;policy-plan;;", stdout: JSON.stringify({ metadata: { name: "kuriko-migrate-p1" } }) },
+    { cmd: "gcloud", args: "^run jobs execute kuriko-migrate .*scripts/policy\\.ts;;plan;;", stdout: JSON.stringify({ metadata: { name: "kuriko-migrate-p1" } }) },
     { cmd: "gcloud", args: "^run jobs executions describe kuriko-migrate-p1 ", stdout: JSON.stringify({ status: { completionTime: "2026-11-26T12:00:00Z", succeededCount: 1 } }) },
     { cmd: "gcloud", args: "^logging read ", stdout: JSON.stringify([{ textPayload: `KURIKO_RESULT ${JSON.stringify(plan)}` }, { textPayload: "Container called exit(0)." }]) },
   ];
