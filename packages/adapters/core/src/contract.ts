@@ -4,7 +4,7 @@ import { execFileSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { BIGQUERY_ORIGIN, NotFoundError, PREVIEWS_KEPT, type Build, type Builder, type CloudAdapter, type Runtime, type SecretRef, type Upload } from "./types.ts";
+import { BIGQUERY_ORIGIN, NotFoundError, PREVIEWS_KEPT, type Build, type Builder, type CloudAdapter, type Keys, type Runtime, type SecretRef, type Secrets, type Upload } from "./types.ts";
 
 /**
  * A .tar.gz of these files, as the upload command makes it in the tool's folder: `tar --no-xattrs`
@@ -117,6 +117,24 @@ export interface ContractFixture {
   gatewayUrl: string;
   /** Remove anything the suite created. */
   cleanup?: () => Promise<void>;
+}
+
+/**
+ * The contract's secrets guarantee on its own, so a new cloud can check its secrets before the rest
+ * of its adapter exists. runAdapterContract runs this same check.
+ */
+export async function checkSecrets(secrets: Secrets, secret: ContractFixture["secret"]) {
+  assert.equal(await secrets.read(secret.ref), secret.value);
+  await assert.rejects(secrets.read({ id: `${secret.ref.id}-does-not-exist` }), NotFoundError);
+}
+
+/** The contract's keys guarantee on its own, as checkSecrets. A ciphertext only opens with its own context. */
+export async function checkKeys(keys: Keys) {
+  const plain = new TextEncoder().encode("refresh-token-123");
+  const sealed = await keys.encrypt(plain, "user:a@co/hubspot");
+  assert.ok(!Buffer.from(sealed).includes(Buffer.from(plain)), "ciphertext must not contain the plaintext");
+  assert.deepEqual(await keys.decrypt(sealed, "user:a@co/hubspot"), plain);
+  await assert.rejects(keys.decrypt(sealed, "user:b@co/hubspot"));
 }
 
 /**
@@ -312,16 +330,11 @@ export function runAdapterContract(label: string, setup: () => Promise<ContractF
     }));
 
     test("secrets resolve by reference and unknown refs fail", withFixture(async ({ adapter, secret }) => {
-      assert.equal(await adapter.secrets.read(secret.ref), secret.value);
-      await assert.rejects(adapter.secrets.read({ id: `${secret.ref.id}-does-not-exist` }), NotFoundError);
+      await checkSecrets(adapter.secrets, secret);
     }));
 
     test("keys round-trip and are bound to their context", withFixture(async ({ adapter }) => {
-      const plain = new TextEncoder().encode("refresh-token-123");
-      const sealed = await adapter.keys.encrypt(plain, "user:a@co/hubspot");
-      assert.ok(!Buffer.from(sealed).includes(Buffer.from(plain)), "ciphertext must not contain the plaintext");
-      assert.deepEqual(await adapter.keys.decrypt(sealed, "user:a@co/hubspot"), plain);
-      await assert.rejects(adapter.keys.decrypt(sealed, "user:b@co/hubspot"));
+      await checkKeys(adapter.keys);
     }));
 
     // Kuriko's own token reads every secret Kuriko can (rule 1): a URL built from data must never carry it elsewhere.
