@@ -128,6 +128,10 @@ describe("gcp adapter (offline)", () => {
     assert.equal(a.free(new Set()), "t-1a2b3c4d");
     assert.equal(a.free(new Set(["t-1a2b3c4d"])), "t-5e6f7a8b");
     assert.equal(a.free(new Set(pool)), null, "none left: the gateway says so instead of making one");
+    assert.equal(a.isToolHost("t-1a2b3c4d---kuriko-gateway-919466217785.europe-west2.run.app"), true);
+    assert.equal(a.isToolHost("T-1A2B3C4D---kuriko-gateway-919466217785.europe-west2.run.app"), true, "any case");
+    for (const host of ["", "kuriko-gateway-919466217785.europe-west2.run.app", "t-1a2b3c4.x---gw.a.run.app", "x.t-1a2b3c4d---gw.a.run.app", "t-1a2b3c4d.localhost:3939"])
+      assert.equal(a.isToolHost(host), false, host);
     assert.throws(() => createGcpAdapter({ project: "p", region: "europe-west2", kmsKey: "k", toolServiceAccount: "t", ...builderCfg("p"), toolAddressTags: ["evil"] }), /Not tool address tags/);
   });
 

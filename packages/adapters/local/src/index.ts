@@ -394,6 +394,9 @@ class LocalAddresses implements ToolAddresses {
       if (!taken.has(tag)) return tag;
     }
   }
+  isToolHost(host: string) {
+    return /^t-[0-9a-f]{8}\./i.test(host);
+  }
 }
 
 export interface LocalAdapterOptions {
