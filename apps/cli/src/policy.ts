@@ -5,11 +5,12 @@
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { readIfExists, writeNew } from "./files.ts";
 import { join, resolve } from "node:path";
-import { parse, YAMLParseError } from "yaml";
+import { gzipSync } from "node:zlib";
 import {
-  DEFAULT_CLIENTS, KNOWN_CLIENTS, PolicyFileError, clientLabel, knownClient, connectorChanges, describeChange, normalize, parsePolicy, secretLabel,
+  DEFAULT_CLIENTS, KNOWN_CLIENTS, clientLabel, knownClient, connectorChanges, describeChange, normalize, policyToFile, secretLabel, secretsOf, secretsSetting,
   type PolicyChange, type PolicyState,
 } from "@kuriko/access";
+import { readPolicyFile } from "@kuriko/access/policy-yaml";
 import { DEFAULT_REGION, isKurikoRun, isProjectId, isRegion, urls, type Answers } from "./config.ts";
 import { remotePolicy, remoteTask } from "./kuriko-run.ts";
 import * as gcp from "./gcp.ts";
@@ -22,6 +23,7 @@ import { renderWarehouse, renderWarehouseGrant } from "./warehouse.ts";
 import { bold, confirm, dim, done, green, red, say, spinning, step, warn, yellow } from "./ui.ts";
 
 export const POLICY_FILE = "policy.yaml";
+export { readPolicyFile, secretsSetting };
 
 /** All the policy commands need of an install to act on it: where it is. */
 type Where = Pick<Answers, "project" | "region">;
@@ -183,18 +185,6 @@ max_records_per_day: 1000
 `;
 }
 
-/** Reads and checks an install's policy file. Secrets are named in it; this resolves their references. */
-export function readPolicyFile(text: string, project: string): PolicyState {
-  let raw: unknown;
-  try {
-    raw = parse(text, { prettyErrors: true, uniqueKeys: true });
-  } catch (e) {
-    if (e instanceof YAMLParseError) throw new PolicyFileError([`It isn't valid YAML: ${e.message.split("\n")[0]}`]);
-    throw e;
-  }
-  return parsePolicy(raw, (name) => (name.startsWith("projects/") ? name : `projects/${project}/secrets/${name}`));
-}
-
 const SYMBOL = { add: green("+"), change: yellow("~"), remove: red("-") } as const;
 
 function show(changes: PolicyChange[]) {
@@ -204,12 +194,40 @@ function show(changes: PolicyChange[]) {
 /** Runs an admin task in the migrate job and reads back its result line. */
 export async function task<T>(a: Where, what: string, args: string[], tooOld = "policy files"): Promise<T> {
   const r = await spinning(what, () => gcp.runJob(a.project, a.region, "kuriko-migrate", ["scripts/admin.ts", ...args]));
+  return jobResult<T>(a, what, r, tooOld);
+}
+
+function jobResult<T>(a: Where, what: string, r: { code: number | null; logs: string[] }, tooOld: string): T {
   const line = r.logs.find((l) => l.startsWith(RESULT_PREFIX));
   if (r.code === 0 && line) return JSON.parse(line.slice(RESULT_PREFIX.length)) as T;
   if (r.logs.some((l) => l.includes("Unknown task")))
     throw new Error(`${a.project} is on a Kuriko version without ${tooOld}. Upgrade it first: kuriko upgrade`);
   const tail = r.logs.filter((l) => !l.startsWith(RESULT_PREFIX)).slice(-8);
   throw new Error(`${what} failed in the cloud${tail.length ? `:\n${tail.map((l) => `  ${l}`).join("\n")}` : " (no logs yet; try again)"}`);
+}
+
+/** What one run's argument can hold: Cloud Run takes more, and then the container fails to start. */
+const MAX_PAYLOAD = 100_000;
+
+/**
+ * Plans or applies a policy inside the install (scripts/policy.ts in the migrate job, which is sent the
+ * file), falling back to the admin tasks of installs older than it. The CLI looks after secret access
+ * itself, so the job isn't asked to check it.
+ */
+async function policyJob<T>(a: Where, what: string, want: PolicyState, apply?: { hash: string; by: string }): Promise<T> {
+  // Written back out from what was read, so comments in the file never leave this machine.
+  const payload = gzipSync(JSON.stringify(policyToFile(want))).toString("base64");
+  if (payload.length > MAX_PAYLOAD) throw new Error(`${POLICY_FILE} is too big to send to ${a.project} (${payload.length} characters compressed, at most ${MAX_PAYLOAD}).`);
+  const args = ["scripts/policy.ts", apply ? "apply" : "plan", payload, ...(apply ? [apply.hash, `--by=${apply.by}`] : []), "--access-checked"];
+  const state = Buffer.from(JSON.stringify(want)).toString("base64");
+  const older = apply ? ["policy-apply", state, apply.by, apply.hash] : ["policy-plan", state];
+  const r = await spinning(what, async () => {
+    const first = await gcp.runJob(a.project, a.region, "kuriko-migrate", args);
+    // The image has no such script: nothing ran, so asking the old way is safe.
+    if (!first.logs.some((l) => /Cannot find module '[^']*scripts\/policy\.ts'/.test(l))) return first;
+    return gcp.runJob(a.project, a.region, "kuriko-migrate", ["scripts/admin.ts", ...older]);
+  });
+  return jobResult<T>(a, what, r, "policy files");
 }
 
 /**
@@ -396,8 +414,7 @@ export async function planInCloud(a: Where, want: PolicyState): Promise<CloudPla
   });
   const empty: SourceAccess = { allow: [], disallow: [] };
   if (missing.length) return { plan: { hash: "", changes: [], connectors: [], lastApply: null }, access: empty, missing };
-  const payload = Buffer.from(JSON.stringify(want)).toString("base64");
-  const plan = await task<Plan>(a, "Comparing with the install, in the cloud", ["policy-plan", payload]);
+  const plan = await policyJob<Plan>(a, "Comparing with the install, in the cloud", want);
   // Older installs compared field order too, so an identical data source could look changed: drop those.
   plan.changes = plan.changes.filter((c) => {
     if (c.kind !== "connector" || c.op !== "change") return true;
@@ -427,14 +444,13 @@ export async function applyInCloud(a: Where, want: PolicyState, hash: string, by
     if (fresh.plan.hash !== hash) throw new Error("The install changed since that plan (someone else applied, or the file differs). Run kuriko policy plan again.");
     access = fresh.access;
   }
-  const payload = Buffer.from(JSON.stringify(want)).toString("base64");
   await giveAccess(a, access);
-  const result = await task<{ changes: PolicyChange[] }>(a, "Applying, in the cloud", ["policy-apply", payload, by, hash]);
+  const result = await policyJob<{ changes: PolicyChange[]; appliedBy?: string }>(a, "Applying, in the cloud", want, { hash, by });
   await takeAccess(a, access);
-  return { changes: result.changes, by };
+  // What the audit log says: the install's own account of who, where it gives one.
+  return { changes: result.changes, by: result.appliedBy ?? by };
 }
 
-const secretsOf = (s: PolicyState) => [...new Set(s.connectors.flatMap((c) => (c.secretRef ? [c.secretRef] : [])))].sort();
 export const gatewayEmail = (a: Pick<Answers, "project">) => `kuriko-gateway@${a.project}.iam.gserviceaccount.com`;
 export const gatewayMember = (a: Pick<Answers, "project">) => `serviceAccount:${gatewayEmail(a)}`;
 
@@ -488,16 +504,6 @@ function showDatasetAccess(a: Where, d: DatasetAccess) {
     say("");
   }
   if (d.unused.length) say(dim(`  No longer named here, so their grant to Kuriko can be removed: ${d.unused.join(", ")}`));
-}
-
-/**
- * The module setting that lets the gateway read these secrets: a secret in the install's project by its name,
- * one in another project by its full reference.
- */
-export function secretsSetting(refs: readonly string[], project: string): string {
-  const own = `projects/${project}/secrets/`;
-  const items = [...new Set(refs)].sort().map((r) => `"${r.startsWith(own) ? r.slice(own.length) : r}"`);
-  return `data_source_secrets = [${items.join(", ")}]`;
 }
 
 /**
@@ -555,15 +561,14 @@ export async function applyInitialPolicy(a: Answers, dir: string, groups = "") {
   const file = join(dir, POLICY_FILE);
   writeNew(file, renderPolicyFile(a, groups));
   const want = readPolicyFile(readFileSync(file, "utf8"), a.project);
-  const payload = Buffer.from(JSON.stringify(want)).toString("base64");
-  const plan = await task<Plan>(a, "Reading the install's access, in the cloud", ["policy-plan", payload]);
+  const plan = await policyJob<Plan>(a, "Reading the install's access, in the cloud", want);
   if (plan.lastApply) return done(`Access comes from ${POLICY_FILE} (change it with kuriko policy apply)`);
   // A warehouse chosen at install is in the file already: Snowflake's key is in this project, so the
   // gateway is let read it; BigQuery datasets are granted by whoever manages them (shown, not changed).
   const have: PolicyState = { roles: [], grants: [], clients: [], reviews: want.reviews, analytics: want.analytics, usageReport: want.usageReport, maxRecordsPerDay: want.maxRecordsPerDay, connectors: plan.connectors };
   await giveAccess(a, await spinning("Checking which secrets the gateway can read", () => sourceAccess(a, have, want)));
   const datasets = await spinning("Checking which BigQuery datasets the gateway can read", () => datasetAccess(a, have, want));
-  await task(a, `Applying ${POLICY_FILE}, in the cloud`, ["policy-apply", payload, await gcp.account(), plan.hash]);
+  await policyJob(a, `Applying ${POLICY_FILE}, in the cloud`, want, { hash: plan.hash, by: await gcp.account() });
   done(`Roles for your two groups${want.connectors.length ? `, and ${want.connectors.map((c) => c.name).join(", ")}` : ""}, from ${POLICY_FILE}`);
   showDatasetAccess(a, datasets);
 }

@@ -179,6 +179,16 @@ test("the gateway's Cloud Run access is exactly what running tools needs: no job
   for (const old of ["gateway_run", "gateway_runs_tools"]) assert.deepEqual(planDeletes(plan(`module.kuriko.google_project_iam_member.${old}`)), [], old);
 });
 
+test("the migrate job's one Cloud Run permission is reading its own runs, on itself", () => {
+  const module = readFileSync(new URL("../../../infra/terraform/gcp/main.tf", import.meta.url), "utf8");
+  const block = (start: string) => module.split(/\n(?=resource ")/).find((b) => b.startsWith(start)) ?? "";
+  assert.match(block('resource "google_project_iam_custom_role" "run_reader"'), /permissions = \["run\.executions\.get"\]/);
+  const grant = block('resource "google_cloud_run_v2_job_iam_member" "migrate_reads_own_runs"');
+  assert.match(grant, /name\s+= google_cloud_run_v2_job\.migrate\.name/);
+  assert.match(grant, /member\s+= google_service_account\.migrate\.member/);
+  assert.equal(module.match(/google_project_iam_custom_role\.run_reader\./g)!.length, 1, "bound nowhere else");
+});
+
 test("the tool address pool keeps enough free, and never loses a tag", () => {
   let n = 0;
   const next = () => `t-${(n++).toString(16).padStart(8, "0")}`;

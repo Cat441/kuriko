@@ -16,12 +16,12 @@ A few things can't be Terraform, either because they need a person (signing in t
 - Node 22.18 or newer, to run the `kuriko` commands (`npx kuriko@<version>`). Use the same version as the module and images below.
 - A Google Workspace, if people sign in with Google (this guide does). For Okta, Entra or another OIDC provider, set `issuer`, `client_id` and `domain` for it in the module's `idp` setting and store its secret in step 5; your provider sends people's groups when they sign in.
 
-Set these in your shell for the commands below. The release is the Kuriko version you're installing, for example `0.17.0`:
+Set these in your shell for the commands below. The release is the Kuriko version you're installing, for example `0.17.2`:
 
 ```bash
 export PROJECT=your-project-id
 export REGION=europe-west2
-export KURIKO=0.17.0
+export KURIKO=0.17.2
 ```
 
 ### 1. Turn on the APIs Terraform needs to get started
@@ -100,23 +100,47 @@ The first apply takes around ten minutes. It makes the database, the web app and
    ```
 2. **Let Kuriko see Google Groups.** Google doesn't tell apps which groups someone is in when they sign in, so Kuriko asks Google. A Workspace admin opens https://admin.google.com/ac/roles, picks **Groups Reader**, **Assign service accounts**, and adds `kuriko-web@<project>.iam.gserviceaccount.com`. It can take a few minutes to work.
 3. **Decide who runs Kuriko.** Create two Google Groups, one for admins (manage who can use which data, see the audit log) and one for builders (build tools). Everyone else in your domain can sign in and use tools shared with them.
-4. **Write `policy.yaml`** and apply it:
+4. **Write `policy.yaml`** and apply it. Keep it in your repo like the rest of your configuration:
    ```yaml
    roles:
      kuriko-admins@acme.com: Admin
      kuriko-builders@acme.com: Builder
    ```
+
+   **With `gcloud`** (Kuriko 0.18.0 or newer). Copy [`policy.sh`](examples/terraform-only/policy.sh) into your repo. Plan, read it, then apply with the hash the plan printed:
+   ```bash
+   PROJECT=$PROJECT REGION=$REGION ./policy.sh plan
+   PROJECT=$PROJECT REGION=$REGION ./policy.sh apply <plan hash>
+   ```
+
+   **Or with the `kuriko` command,** which asks before it applies:
    ```bash
    npx kuriko@$KURIKO policy plan  --project $PROJECT --region $REGION --file policy.yaml
    npx kuriko@$KURIKO policy apply --project $PROJECT --region $REGION --file policy.yaml
    ```
-   Keep `policy.yaml` in your repo like the rest of your configuration. Applying it works from your pipeline too.
 
 Then open `web_url` and sign in. Someone in the admins group is an admin.
 
+## Plan and apply from a pipeline
+
+`policy.sh` only starts a run of the install's `kuriko-migrate` job and reads its logs. This is that interface, if you'd rather call it your own way:
+
+```bash
+gcloud run jobs execute kuriko-migrate --project=$PROJECT --region=$REGION --wait \
+  --args="scripts/policy.ts,plan,$(gzip -9nc policy.yaml | base64 | tr -d '\n')"
+```
+
+- **Arguments:** `scripts/policy.ts,plan,<file>` or `scripts/policy.ts,apply,<file>,<plan hash>`. `<file>` is `policy.yaml` in base64, gzipped or not, at most 100,000 characters.
+- **Result:** in the run's logs (Cloud Logging). The changes one per line, then one line starting `KURIKO_RESULT ` followed by JSON: `version` (1), `mode`, `changes` (each with `op` and `description`), and for a plan `hash` and `lastApply`, for an apply `appliedBy`.
+- **Failure:** the run fails, so `--wait` exits non-zero, with the reason in its logs. That covers an invalid file, a secret that isn't in `data_source_secrets`, an install that changed since the plan, and removing a data source that tools use.
+- **Plan** changes nothing. **Apply** needs the hash from a plan and refuses if the install's access changed since. The hash says nothing about the file, so apply the same file you planned.
+- **Secrets:** every secret the file names must be in the module's `data_source_secrets`, applied first. BigQuery datasets aren't checked here; whoever manages a dataset grants the gateway access to it.
+- **Who applied it:** the audit log records who Google says started the run: a person's or service account's email, or a federated identity's subject.
+- **Never put a credential in `policy.yaml`.** The file is kept in the run's arguments.
+
 ## After it's running
 
-**Data sources.** Credentials stay in your Secret Manager, under any name. List them in `policy.yaml`. In this mode `kuriko policy plan --project` doesn't change who can read a secret; it prints the line to add to the module's `data_source_secrets`, which your pipeline applies. Kuriko's gateway can read only the secrets named there.
+**Data sources.** Credentials stay in your Secret Manager, under any name. Name them in `policy.yaml` and in the module's `data_source_secrets`, and apply the module before the policy. Kuriko's gateway can read only the secrets listed there. Planning never changes who can read a secret: if one is missing from the list, `policy.sh plan` fails and `kuriko policy plan --project` warns, and both print the line to add.
 
 **Tool addresses.** Each tool published on Kuriko gets its own web address, and the install keeps a supply of spare ones. `kuriko addresses --project $PROJECT --region $REGION` shows how many are free and warns when they run low; raise `tool_address_count` and apply. Don't lower it: that destroys addresses that tools may be using. If a count is lowered and raised again, the new addresses aren't the old ones; `kuriko addresses` prints a `tool_address_tags` line that gives the lost ones back.
 
@@ -139,6 +163,7 @@ Then open `web_url` and sign in. Someone in the admins group is an admin.
 | Encryption keys | `roles/cloudkms.admin` |
 | Images | `roles/artifactregistry.admin` |
 | Pub/Sub | `roles/pubsub.admin` |
+| Reading a policy plan's or apply's result | `roles/logging.viewer` |
 | Buckets | `roles/storage.admin` |
 | The tools' network, firewall and DNS | `roles/compute.networkAdmin`, `roles/compute.securityAdmin`, `roles/dns.admin` |
 
@@ -156,7 +181,7 @@ Before applying, the security team creates the IdP client secret (it never passe
 printf '%s' "$CLIENT_SECRET" | gcloud secrets create kuriko-idp-client-secret --data-file=- --project=$PROJECT
 ```
 
-Data source credentials go in Secret Manager the same way, under any name (an existing one is fine). The install's `policy.yaml` names them, and `kuriko policy apply` lets the gateway read exactly those secrets, and nothing else.
+Data source credentials go in Secret Manager the same way, under any name (an existing one is fine). The install's `policy.yaml` names them, and `kuriko policy apply` lets the gateway read exactly those secrets, and nothing else (with Terraform only, `data_source_secrets` does that).
 
 Cloud Run URLs are deterministic (`https://kuriko-web-<project number>.<region>.run.app`), so the IdP redirect URI is known before the first apply: `terraform output idp_redirect_uri`.
 

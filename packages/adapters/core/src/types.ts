@@ -165,6 +165,20 @@ export interface BigQueryIdentity {
   fetch(url: string, init?: RequestInit): Promise<Response>;
 }
 
+/**
+ * The one-off job this code is running in (the install's admin tasks), as the cloud sees it. Not part of
+ * CloudAdapter: the gateway never runs as one.
+ */
+export interface JobRun {
+  /** The cloud project (or account) the install is in. */
+  project(): Promise<string>;
+  /**
+   * Who started this run, as the cloud itself recorded it: never something the caller passed in.
+   * Throws if it can't tell.
+   */
+  startedBy(): Promise<string>;
+}
+
 export interface CloudAdapter {
   name: string;
   runtime: Runtime;
