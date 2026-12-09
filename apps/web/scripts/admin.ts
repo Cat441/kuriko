@@ -5,8 +5,8 @@
 //
 //   check-groups <email> <group-email>...   exit 0 if <email> is in the first group, 3 if not, 1 on error
 //   role-rules <group-email>=<Role>...      add or update role rules
-//   policy-plan <policy>                    what applying a policy would change (kuriko policy plan)
-//   policy-apply <policy> <by> <hash>       apply it, if the install is still as planned (kuriko policy apply)
+//   policy-plan <policy>                    what applying a policy would change (CLIs before 0.18; now scripts/policy.ts)
+//   policy-apply <policy> <by> <hash>       apply it, if the install is still as planned (likewise)
 //   tool-addresses                          which tool address tags tools hold (kuriko upgrade tops up the rest)
 //   person-plan <email> <tools-to>          what removing someone would change (kuriko person remove)
 //   person-remove <email> <tools-to> <by>   remove them: sign them out everywhere, hand over their tools
@@ -16,7 +16,7 @@
 //
 // <policy> is the checked policy file as base64 JSON. Results are printed as one line starting
 // with RESULT_PREFIX, for the CLI to read back from the job's logs.
-import { diffPolicy, fileConnector, parsePolicy, type PolicyState } from "@kuriko/access";
+import { diffPolicy, parsePolicy, policyToFile, type PolicyState } from "@kuriko/access";
 import { applyPolicy, connect, lastPolicyApply, personHoldings, policyHash, readPolicyState, removeArchivedTool, removePerson, takenOriginTags, archivedToolsToRemove } from "@kuriko/db";
 
 import { GoogleAuth, Impersonated } from "google-auth-library";
@@ -33,20 +33,7 @@ function policyArg(b64: string | undefined): PolicyState {
   if (!b64) throw new Error("usage: policy-plan|policy-apply <base64 policy> ...");
   const state = JSON.parse(Buffer.from(b64, "base64").toString("utf8")) as PolicyState;
   // Secret refs arrive resolved (projects/<p>/secrets/<name>), which the file format also accepts.
-  const raw = {
-    roles: Object.fromEntries(state.roles.map((r) => [r.group, r.role])),
-    connectors: Object.fromEntries(state.connectors.map((c) => [c.id, fileConnector(c)])),
-    access: state.grants.map((g) => ({ ...g, group: g.group === "*" ? "everyone" : g.group })),
-    // Missing from CLIs older than the clients section: the file had none, so the defaults apply.
-    clients: state.clients,
-    // Missing from CLIs older than the setting: the file had none, so reviews stay on.
-    ...(state.reviews ? { reviews: state.reviews } : {}),
-    // And analytics: by person, as before the setting existed.
-    ...(state.analytics ? { analytics: state.analytics } : {}),
-    ...(state.usageReport ? { usage_report: state.usageReport } : {}),
-    ...(state.maxRecordsPerDay !== undefined ? { max_records_per_day: state.maxRecordsPerDay } : {}),
-  };
-  return parsePolicy(raw, (ref) => ref);
+  return parsePolicy(policyToFile(state), (ref) => ref);
 }
 
 /** A short-lived token for another service account, with the one scope group lookups need. */
