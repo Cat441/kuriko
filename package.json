@@ -26,6 +26,7 @@
     "test:integration": "node --test --test-concurrency=1 \"test/integration/*.test.ts\"",
     "dev:web": "npm run dev -w @kuriko/web",
     "test:gcp": "node --test --test-timeout=900000 packages/adapters/gcp/src/gcp.test.ts",
+    "test:azure": "node --test --test-timeout=300000 packages/adapters/azure/src/azure.test.ts",
     "test:e2e": "node --test --test-concurrency=1 \"test/e2e/*.test.ts\""
   },
   "devDependencies": {
