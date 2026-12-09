@@ -720,11 +720,11 @@ describe("gateway", () => {
   test("addresses come from the install's pool: none left means saying so, never making one", async () => {
     await sql`insert into tools (id, name, description, owner_email) values ('no-address', 'No address', 'x', 'dan@kuriko.test')`;
     const tool = (await getTool(sql, "no-address"))!;
-    const empty = { ...cloud, addresses: { origin: cloud.addresses.origin, free: () => null } };
+    const empty = { ...cloud, addresses: { origin: cloud.addresses.origin, isToolHost: cloud.addresses.isToolHost, free: () => null } };
     await assert.rejects(toolOrigin(sql, empty, gw.url, tool), /no tool addresses left[^]*kuriko upgrade/);
     assert.equal((await getTool(sql, "no-address"))!.originTag, null, "nothing claimed");
     // Two tools can't hold the same tag: the database takes each once.
-    const only = { ...cloud, addresses: { origin: cloud.addresses.origin, free: (taken: ReadonlySet<string>) => (taken.has("t-0000beef") ? null : "t-0000beef") } };
+    const only = { ...cloud, addresses: { origin: cloud.addresses.origin, isToolHost: cloud.addresses.isToolHost, free: (taken: ReadonlySet<string>) => (taken.has("t-0000beef") ? null : "t-0000beef") } };
     assert.equal(await toolOrigin(sql, only, gw.url, tool), cloud.addresses.origin(gw.url, "t-0000beef"));
     await sql`insert into tools (id, name, description, owner_email) values ('no-address-2', 'No address 2', 'x', 'dan@kuriko.test')`;
     await assert.rejects(toolOrigin(sql, only, gw.url, (await getTool(sql, "no-address-2"))!), /no tool addresses left/);
@@ -2030,7 +2030,7 @@ describe("gateway", () => {
     const dan = await as("dan");
     assert.equal((await dan.call("register_tool", { id: "reused", name: "Reused", description: "x", needs: [] })).body.registered, true);
     await sql`update tools set origin_tag = null, origin = null where id = 'reused'`;
-    const pool = (tags: string[]) => ({ ...cloud, addresses: { origin: cloud.addresses.origin, free: (taken: ReadonlySet<string>) => tags.find((t) => !taken.has(t)) ?? null } });
+    const pool = (tags: string[]) => ({ ...cloud, addresses: { origin: cloud.addresses.origin, isToolHost: cloud.addresses.isToolHost, free: (taken: ReadonlySet<string>) => tags.find((t) => !taken.has(t)) ?? null } });
     // An unused tag first, even past the cooldown.
     await sql`update removed_tools set removed_at = now() - interval '100 days' where id = 'long-gone'`;
     assert.equal(await toolOrigin(sql, pool([old, "t-0000f00d"]), gw.url, (await getTool(sql, "reused"))!), cloud.addresses.origin(gw.url, "t-0000f00d"));

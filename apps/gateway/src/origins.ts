@@ -41,12 +41,6 @@ export async function toolOrigin(sql: Sql, cloud: CloudAdapter, gatewayUrl: stri
   return origin;
 }
 
-/**
- * Whether a host is a tool's own address (a tag, as the adapters make them: <tag>---… on Cloud Run,
- * <tag>.… locally). Those serve their tool and nothing else of the gateway's.
- */
-export const isToolHost = (host: string | undefined) => !!host && /^t-[0-9a-f]{8}(---|\.)/i.test(host);
-
 /** The origin a request came in on: this gateway's scheme, and the host the request names. */
 export function requestOrigin(gatewayUrl: string, host: string | undefined): string | null {
   if (!host || !/^[a-z0-9.-]+(:[0-9]+)?$/i.test(host)) return null;

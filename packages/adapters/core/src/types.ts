@@ -152,6 +152,12 @@ export interface ToolAddresses {
   origin(gatewayUrl: string, tag: string): string;
   /** A tag the gateway already answers at that isn't one of `taken`, or null if there's none left. */
   free(taken: ReadonlySet<string>): string | null;
+  /**
+   * Whether `host` (a request's Host, maybe with a port) has this cloud's tool address shape, so the
+   * gateway sends the request to its tools proxy. No cloud call. Only routing: the proxy still serves a
+   * tool only at the exact origin stored for it.
+   */
+  isToolHost(host: string): boolean;
 }
 
 /** The only origin a BigQueryIdentity's fetch may call. */
