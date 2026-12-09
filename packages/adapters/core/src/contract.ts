@@ -4,7 +4,7 @@ import { execFileSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { NotFoundError, PREVIEWS_KEPT, type Build, type Builder, type CloudAdapter, type Runtime, type SecretRef } from "./types.ts";
+import { BIGQUERY_ORIGIN, NotFoundError, PREVIEWS_KEPT, type Build, type Builder, type CloudAdapter, type Runtime, type SecretRef } from "./types.ts";
 
 /** A .tar.gz of these files, as `tar -czf - .` in the tool's folder makes it. */
 export function sourceArchive(files: Record<string, string>): Buffer {
@@ -312,6 +312,22 @@ export function runAdapterContract(label: string, setup: () => Promise<ContractF
       assert.ok(!Buffer.from(sealed).includes(Buffer.from(plain)), "ciphertext must not contain the plaintext");
       assert.deepEqual(await adapter.keys.decrypt(sealed, "user:a@co/hubspot"), plain);
       await assert.rejects(adapter.keys.decrypt(sealed, "user:b@co/hubspot"));
+    }));
+
+    // Kuriko's own token reads every secret Kuriko can (rule 1): a URL built from data must never carry it elsewhere.
+    test("BigQuery's identity only ever calls BigQuery", withFixture(async ({ adapter }) => {
+      const bq = adapter.bigquery;
+      if (!bq) return; // this cloud offers none
+      for (const url of [
+        "https://example.com/bigquery/v2/projects",
+        "http://bigquery.googleapis.com/bigquery/v2/projects", // not https
+        "https://bigquery.googleapis.com.example.com/bigquery/v2/projects",
+        "https://storage.googleapis.com/bigquery/v2/projects", // Google, but not BigQuery
+        "https://user@example.com@bigquery.googleapis.com/bigquery/v2/projects",
+        "https://bigquery.googleapis.com:8443/bigquery/v2/projects",
+      ])
+        await assert.rejects(bq.fetch(url), (e: Error) => /only calls https:\/\/bigquery\.googleapis\.com/.test(e.message), url);
+      await assert.rejects(bq.fetch(`${BIGQUERY_ORIGIN}/x`, { redirect: "follow" }), /never follows a redirect/, "a caller can't turn redirects back on");
     }));
   });
 }

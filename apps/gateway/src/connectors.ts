@@ -1,8 +1,8 @@
 import type postgres from "postgres";
 import { apiConfig, bindParams, type Row, type RowCondition } from "@kuriko/access";
-import type { Secrets } from "@kuriko/adapter-core";
+import type { BigQueryIdentity, Secrets } from "@kuriko/adapter-core";
 import { open, type Connector } from "@kuriko/db";
-import { createBigQuery, BigQueryError, type AuthedFetch } from "./bigquery.ts";
+import { createBigQuery, BigQueryError } from "./bigquery.ts";
 import { NotConnectedError, type Connections } from "./connections.ts";
 import { ApiError, createJsonApi } from "./json-api.ts";
 import { createSnowflake, privateKey, SnowflakeError, type SnowflakeConfig } from "./snowflake.ts";
@@ -17,10 +17,8 @@ export const isSourceError = (e: unknown): e is { message: string; status?: numb
   e instanceof ConnectorError || e instanceof ApiError || e instanceof BigQueryError || e instanceof SnowflakeError;
 
 export interface ConnectorOptions {
-  /** fetch as Kuriko's own Google identity (on GCP), for BigQuery, which is read without a credential. */
-  googleFetch?: AuthedFetch;
-  /** The install's own project: BigQuery datasets named without one, and where queries are billed. */
-  project?: string;
+  /** Kuriko's own identity for BigQuery, which is read without a credential: from the cloud adapter, on Google Cloud. */
+  bigquery?: BigQueryIdentity;
   /** For tests: how Snowflake is reached. */
   snowflakeFetch?: typeof fetch;
   /** People's own connections, for per-person (delegated) data sources. */
@@ -49,12 +47,13 @@ export function createConnectorReader(secrets: Secrets, opts: ConnectorOptions =
   const pools = new Map<string, postgres.Sql>();
   const snowflakes = new Map<string, Promise<ReturnType<typeof createSnowflake>>>();
   const apis = new Map<string, Promise<ReturnType<typeof createJsonApi>>>();
-  const bigquery = opts.googleFetch && opts.project ? createBigQuery(opts.googleFetch, opts.project) : null;
+  const identity = opts.bigquery;
+  const bigquery = identity ? createBigQuery((url, init) => identity.fetch(url, init), identity.project) : null;
 
   function bq(c: Connector) {
-    if (!bigquery || !opts.project) throw new ConnectorError(`${c.id} is BigQuery, which needs Kuriko running on Google Cloud.`);
+    if (!bigquery || !identity) throw new ConnectorError(`${c.id} is BigQuery, which needs Kuriko running on Google Cloud.`);
     if (typeof c.config.dataset !== "string") throw new ConnectorError(`${c.id} has no dataset.`);
-    return { project: typeof c.config.project === "string" ? c.config.project : opts.project, dataset: c.config.dataset };
+    return { project: typeof c.config.project === "string" ? c.config.project : identity.project, dataset: c.config.dataset };
   }
 
   function snowflake(c: Connector) {

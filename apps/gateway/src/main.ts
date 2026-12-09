@@ -1,7 +1,3 @@
-import { readFile } from "node:fs/promises";
-import type { CloudAdapter } from "@kuriko/adapter-core";
-import { createAuthedFetch, createGcpAdapter } from "@kuriko/adapter-gcp";
-import { createLocalAdapter, localDataDir } from "@kuriko/adapter-local";
 import { parseEmailDomains } from "@kuriko/access";
 import { connect, migrate } from "@kuriko/db";
 import { createVerifier } from "./auth.ts";
@@ -10,7 +6,7 @@ import { createConnections } from "./connections.ts";
 import { demoCrmFetch } from "./demo-crm.ts";
 import { startGateway } from "./app.ts";
 import { createActivity } from "./activity.ts";
-import { fileURLToPath } from "node:url";
+import { cloudAdapter } from "./clouds.ts";
 
 const env = (name: string, fallback?: string) => {
   const v = process.env[name] ?? fallback;
@@ -18,39 +14,8 @@ const env = (name: string, fallback?: string) => {
   return v;
 };
 
-async function cloudAdapter(cloud: string): Promise<CloudAdapter> {
-  switch (cloud) {
-    case "local":
-      // A cloud on this machine: tools build and run with Docker, their addresses on KURIKO_LOCAL_TOOLS_PORT.
-      // Kuriko stores those addresses, so the port stays put; the data dir keeps them serving across restarts.
-      return createLocalAdapter({
-        secrets: JSON.parse(await readFile(env("KURIKO_LOCAL_SECRETS_FILE"), "utf8")),
-        serve: { port: Number(env("KURIKO_LOCAL_TOOLS_PORT", "4000")) },
-        // Outside the repository unless set: kuriko-web's dev server would refresh pages on every write.
-        dataDir: process.env.KURIKO_LOCAL_DATA_DIR || localDataDir(fileURLToPath(new URL("../../../", import.meta.url))),
-      });
-    case "gcp":
-      // Credentials come from the gateway's own service account; the only one allowed to read secrets.
-      return createGcpAdapter({
-        project: env("KURIKO_GCP_PROJECT"),
-        region: env("KURIKO_GCP_REGION"),
-        kmsKey: env("KURIKO_GCP_KMS_KEY"),
-        toolServiceAccount: env("KURIKO_GCP_TOOL_SERVICE_ACCOUNT"),
-        builderServiceAccount: env("KURIKO_GCP_BUILDER_SERVICE_ACCOUNT"),
-        sourcesBucket: env("KURIKO_GCP_SOURCES_BUCKET"),
-        logsBucket: env("KURIKO_GCP_BUILD_LOGS_BUCKET"),
-        toolsRepository: env("KURIKO_GCP_TOOLS_REPOSITORY"),
-        // Tools' traffic leaves through this subnet, whose network leads nowhere (security review S6).
-        toolSubnetwork: env("KURIKO_GCP_TOOLS_SUBNETWORK"),
-        // Tags on the gateway's own service, one per tool's address, made by Terraform (comma-separated).
-        toolAddressTags: env("KURIKO_TOOL_ADDRESS_TAGS").split(",").filter(Boolean),
-      });
-    default:
-      throw new Error(`KURIKO_CLOUD=${cloud} isn't supported (local, gcp)`);
-  }
-}
-
-const adapter = await cloudAdapter(env("KURIKO_CLOUD", "local"));
+// Each cloud reads its own settings (clouds.ts): the gateway only knows which one it runs on.
+const adapter = await cloudAdapter(env("KURIKO_CLOUD", "local"), process.env);
 
 const sql = connect(env("DATABASE_URL"));
 // On a cloud install the gateway signs in as its own role, which can't change the schema: the migrate
@@ -75,8 +40,8 @@ const publicUrl = process.env.PUBLIC_URL || `http://localhost:${port}`;
 const connections = createConnections({ sql, cloud: adapter, redirectUri: () => `${publicUrl}/connect/callback` });
 const connectors = createConnectorReader(adapter.secrets, {
   connections,
-  // BigQuery is read as the gateway's own Google identity, so it only works on Google Cloud.
-  ...(adapter.name === "gcp" ? { googleFetch: createAuthedFetch(), project: env("KURIKO_GCP_PROJECT") } : {}),
+  // BigQuery is read as the gateway's own identity, which only some clouds (Google Cloud) offer.
+  ...(adapter.bigquery ? { bigquery: adapter.bigquery } : {}),
   // The local cloud only: the Demo CRM that `npm run try` runs answers for https://crm.demo.kuriko.test.
   ...(adapter.name === "local" ? { apiFetch: demoCrmFetch(process.env.KURIKO_DEMO_CRM_URL || "http://localhost:4100") } : {}),
 });
