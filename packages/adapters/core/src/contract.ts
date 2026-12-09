@@ -106,6 +106,8 @@ console.log("KURIKO: no credential endpoint reachable");
 const PROBING_TOOL = `${PROBES}
 import { createServer } from "node:http";
 createServer(async (req, res) => {
+  // Only /probe probes: anything else (a runtime's own readiness check, say) is answered at once.
+  if (new URL(req.url, "http://x").pathname !== "/probe") return res.writeHead(200).end("ready");
   const body = JSON.stringify({ probe: true, credentials: await reached(credentialProbes()), internet: await reached(internetProbes()) });
   res.writeHead(200, { "content-type": "application/json" }).end(body);
 }).listen(Number(process.env.PORT || 8080));
