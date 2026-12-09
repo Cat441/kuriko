@@ -128,9 +128,10 @@ jobs:
           build gateway apps/gateway/Dockerfile
           build web apps/web/Dockerfile
           build web-migrate apps/web/Dockerfile migrate
+          build doorman packages/doorman/Dockerfile
           # What this version is, for anyone checking an install's images.
           echo "Images (Kuriko's registry, immutable tags):" > digests.md
-          for i in gateway web web-migrate; do digest "$i"; done
+          for i in gateway web web-migrate doorman; do digest "$i"; done
 
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:

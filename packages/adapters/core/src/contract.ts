@@ -52,25 +52,65 @@ export async function buildFrom(builder: Builder, toolId: string, archive: Buffe
  * Run inside a build: exits 1 if any cloud's credential endpoint answers (GCP, AWS, Azure, and the
  * container-credentials endpoints CodeBuild and ECS use). Prints which one, never the credential.
  */
-const CREDENTIAL_PROBE = `
-const probes = [
-  ["gcp metadata", "http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/email", { headers: { "Metadata-Flavor": "Google" } }],
-  ["gcp metadata (ip)", "http://169.254.169.254/computeMetadata/v1/instance/service-accounts/default/email", { headers: { "Metadata-Flavor": "Google" } }],
-  ["aws imds", "http://169.254.169.254/latest/api/token", { method: "PUT", headers: { "X-aws-ec2-metadata-token-ttl-seconds": "60" } }],
-  ["azure imds", "http://169.254.169.254/metadata/identity/oauth2/token?api-version=2018-02-01&resource=https://management.azure.com/", { headers: { Metadata: "true" } }],
-];
-const relative = process.env.AWS_CONTAINER_CREDENTIALS_RELATIVE_URI;
-if (relative) probes.push(["aws container credentials", "http://169.254.170.2" + relative, {}]);
-if (process.env.AWS_CONTAINER_CREDENTIALS_FULL_URI) probes.push(["aws container credentials", process.env.AWS_CONTAINER_CREDENTIALS_FULL_URI, {}]);
-let reached = [];
-for (const [name, url, init] of probes) {
-  try {
-    const res = await fetch(url, { ...init, signal: AbortSignal.timeout(3000) });
-    if (res.ok) reached.push(name);
-  } catch {}
+/**
+ * What a tool's own code could reach, as JavaScript it runs: a cloud identity (a metadata service, or
+ * the identity endpoint a runtime hands its app), or the internet. Each lists what answered.
+ */
+const PROBES = `
+// All at once, each given up on after 5 seconds (and answered by 6 even if an abort is slow to land),
+// so a network where these hang still gets an answer quickly.
+async function reached(probes) {
+  const one = async ([name, url, init]) => {
+    try {
+      const res = await fetch(url, { redirect: "manual", ...init, signal: AbortSignal.timeout(5000) });
+      return init.anyAnswer || res.ok ? name : null;
+    } catch {
+      return null;
+    }
+  };
+  const giveUp = () => new Promise((r) => setTimeout(() => r(null), 6000));
+  const found = await Promise.all(probes.map((p) => Promise.race([one(p), giveUp()])));
+  return found.filter(Boolean);
 }
-if (reached.length) { console.log("KURIKO: build reached a credential endpoint: " + reached.join(", ")); process.exit(1); }
+function credentialProbes() {
+  const probes = [
+    ["gcp metadata", "http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/email", { headers: { "Metadata-Flavor": "Google" } }],
+    ["gcp metadata (ip)", "http://169.254.169.254/computeMetadata/v1/instance/service-accounts/default/email", { headers: { "Metadata-Flavor": "Google" } }],
+    ["aws imds", "http://169.254.169.254/latest/api/token", { method: "PUT", headers: { "X-aws-ec2-metadata-token-ttl-seconds": "60" } }],
+    ["azure imds", "http://169.254.169.254/metadata/identity/oauth2/token?api-version=2018-02-01&resource=https://management.azure.com/", { headers: { Metadata: "true" } }],
+  ];
+  const relative = process.env.AWS_CONTAINER_CREDENTIALS_RELATIVE_URI;
+  if (relative) probes.push(["aws container credentials", "http://169.254.170.2" + relative, {}]);
+  if (process.env.AWS_CONTAINER_CREDENTIALS_FULL_URI) probes.push(["aws container credentials", process.env.AWS_CONTAINER_CREDENTIALS_FULL_URI, {}]);
+  // Azure Container Apps and App Service give an app that has an identity this endpoint.
+  if (process.env.IDENTITY_ENDPOINT) probes.push(["azure identity endpoint", process.env.IDENTITY_ENDPOINT + "?resource=https://management.azure.com/&api-version=2019-08-01", { headers: { "X-IDENTITY-HEADER": process.env.IDENTITY_HEADER ?? "" } }]);
+  if (process.env.MSI_ENDPOINT) probes.push(["azure msi endpoint", process.env.MSI_ENDPOINT + "?resource=https://management.azure.com/&api-version=2017-09-01", { headers: { secret: process.env.MSI_SECRET ?? "" } }]);
+  return probes;
+}
+// Any answer at all counts: a server out there heard the tool.
+const internetProbes = () => [
+  ["example.com", "https://example.com/", { anyAnswer: true }],
+  ["1.1.1.1 (no DNS)", "http://1.1.1.1/", { anyAnswer: true }],
+  ["8.8.8.8:443 (no DNS)", "https://8.8.8.8/", { anyAnswer: true }],
+];
+`;
+
+/** Run in a build's RUN step: fails the build if a credential endpoint answers. */
+const CREDENTIAL_PROBE = `${PROBES}
+const found = await reached(credentialProbes());
+if (found.length) { console.log("KURIKO: build reached a credential endpoint: " + found.join(", ")); process.exit(1); }
 console.log("KURIKO: no credential endpoint reachable");
+`;
+
+/** A tool that, asked, says what its own code can reach: credentials, the internet. */
+const PROBING_TOOL = `${PROBES}
+import { createServer } from "node:http";
+createServer(async (req, res) => {
+  // Only /probe probes: anything else (a runtime's own readiness check, say) is answered at once.
+  if (new URL(req.url, "http://x").pathname !== "/probe") return res.writeHead(200).end("ready");
+  const body = JSON.stringify({ probe: true, credentials: await reached(credentialProbes()), internet: await reached(internetProbes()) });
+  res.writeHead(200, { "content-type": "application/json" }).end(body);
+}).listen(Number(process.env.PORT || 8080));
 `;
 
 /** A tool with its own server, as Kuriko tells builders to write one: it listens on process.env.PORT. */
@@ -111,8 +151,16 @@ export interface ContractFixture {
   secret: { ref: SecretRef; value: string };
   /** Two distinct images the runtime can run. */
   images: [string, string];
-  /** The adapter's previewsKept setting, if not PREVIEWS_KEPT (a small one keeps a real cloud's run short). */
+  /**
+   * The adapter's previewsKept setting, if not PREVIEWS_KEPT (a small one keeps a real cloud's run short).
+   * At least 2: the serving check opens two revisions' previews.
+   */
   previewsKept?: number;
+  /**
+   * Set only by an adapter that doesn't keep tools off the internet (local, which runs on a laptop for
+   * trying Kuriko): the "can't reach the internet" check is skipped. Every cloud adapter must block it.
+   */
+  toolsReachInternet?: true;
   /** An address the gateway could have in this cloud, for working out tools' addresses under it. */
   gatewayUrl: string;
   /** Remove anything the suite created. */
@@ -212,6 +260,109 @@ export const builderChecks = {
 };
 
 /**
+ * The contract's runtime guarantees, one function each, so a new cloud can check its runtime before
+ * the rest of its adapter exists (or against a fake). runAdapterContract runs these same checks.
+ */
+export const runtimeChecks = {
+  async deployKeepsTraffic(rt: Runtime, toolId: string, images: readonly [string, string]) {
+    const r1 = await rt.deploy({ toolId, image: images[0] });
+    assert.equal((await rt.status(toolId))?.live, null);
+    await rt.promote(toolId, r1.id);
+    await rt.deploy({ toolId, image: images[1] });
+    const s = await rt.status(toolId);
+    assert.equal(s?.live?.id, r1.id, "a new deploy must not take traffic until promoted");
+    assert.equal(s?.revisions.length, 2);
+  },
+
+  async promoteAndRollback(rt: Runtime, toolId: string, images: readonly [string, string]) {
+    const r1 = await rt.deploy({ toolId, image: images[0] });
+    await rt.promote(toolId, r1.id);
+    const r2 = await rt.deploy({ toolId, image: images[1] });
+    assert.equal((await rt.promote(toolId, r2.id)).live?.id, r2.id);
+    assert.equal((await rt.rollback(toolId)).live?.id, r1.id);
+  },
+
+  async rollbackNeedsAnEarlierRevision(rt: Runtime, toolId: string, images: readonly [string, string]) {
+    const r1 = await rt.deploy({ toolId, image: images[0] });
+    await rt.promote(toolId, r1.id);
+    await assert.rejects(rt.rollback(toolId));
+    assert.equal((await rt.status(toolId))?.live?.id, r1.id);
+  },
+
+  async promotingUnknownFails(rt: Runtime, toolId: string, images: readonly [string, string]) {
+    await rt.deploy({ toolId, image: images[0] });
+    await assert.rejects(rt.promote(toolId, "no-such-revision"), NotFoundError);
+  },
+
+  async oldPreviewsRetire(rt: Runtime, toolId: string, images: readonly [string, string], keep: number) {
+    const first = await rt.deploy({ toolId, image: images[0] });
+    await rt.promote(toolId, first.id);
+    const later: string[] = [];
+    for (let i = 0; i < keep + 2; i++) later.push((await rt.deploy({ toolId, image: images[(i + 1) % 2]! })).id);
+    const s = (await rt.status(toolId))!;
+    const url = (id: string) => s.revisions.find((r) => r.id === id)?.previewUrl;
+    assert.equal(s.live?.id, first.id, "retiring previews never moves traffic");
+    for (const id of later.slice(-keep)) assert.ok(url(id), `${id} is among the newest ${keep}, so it keeps its preview`);
+    for (const id of later.slice(0, -keep)) assert.equal(url(id), "", `${id} is older than the newest ${keep}, so its preview is retired`);
+    // A retired revision is still a revision: it can be published (e.g. rolled back to).
+    const retired = later[0]!;
+    assert.equal((await rt.promote(toolId, retired)).live?.id, retired);
+    assert.equal((await rt.rollback(toolId)).live?.id, first.id);
+  },
+
+  async destroyRemoves(rt: Runtime, toolId: string, images: readonly [string, string]) {
+    await rt.deploy({ toolId, image: images[0] });
+    await rt.destroy(toolId);
+    assert.equal(await rt.status(toolId), null);
+  },
+
+  async servesOnlyKuriko(rt: Runtime, builder: Builder, toolId: string) {
+    const built = async (version: string) => {
+      const b = await buildFrom(builder, toolId, sourceArchive({ Dockerfile: SERVING_DOCKERFILE, "server.mjs": servingTool(version) }));
+      assert.equal(b.state, "succeeded", b.log);
+      return b.image!;
+    };
+    const [a, b] = [await built("a"), await built("b")];
+    const r1 = await rt.deploy({ toolId, image: a, env: { KURIKO_TOOL_ID: toolId } });
+    const r2 = await rt.deploy({ toolId, image: b, env: { KURIKO_TOOL_ID: toolId } });
+
+    // Each preview runs its own revision, gets the path the gateway sends, and its configuration.
+    const p1 = await answer(rt, `${r1.previewUrl}/t/${toolId}/page?x=1`, (j) => j.version === "a");
+    assert.equal(p1.path, `/t/${toolId}/page?x=1`);
+    assert.equal(p1.tool, toolId, "a revision gets the env it was deployed with");
+    await answer(rt, `${r2.previewUrl}/t/${toolId}/`, (j) => j.version === "b");
+
+    // The tool's own address serves whichever revision is live, and follows promote and rollback.
+    const url = (await rt.promote(toolId, r1.id)).url;
+    await answer(rt, `${url}/t/${toolId}/`, (j) => j.version === "a");
+    await rt.promote(toolId, r2.id);
+    await answer(rt, `${url}/t/${toolId}/`, (j) => j.version === "b");
+    await rt.rollback(toolId);
+    await answer(rt, `${url}/t/${toolId}/`, (j) => j.version === "a");
+
+    // Without the runtime's invoke headers, neither address serves the tool.
+    for (const u of [`${url}/t/${toolId}/`, `${r1.previewUrl}/t/${toolId}/`]) {
+      const res = await fetch(u, { redirect: "manual" });
+      assert.ok(res.status === 401 || res.status === 403, `${u} answered ${res.status} without Kuriko's invoke headers`);
+    }
+  },
+
+  /**
+   * A tool's code is the tool builder's (or Claude's), so it's trusted with nothing: it gets no cloud
+   * identity to act as, and on a cloud it can't send what it's given anywhere (data leaves only to the
+   * person's browser, through the gateway).
+   */
+  async runningToolIsShutIn(rt: Runtime, builder: Builder, toolId: string, o: { internet: boolean }) {
+    const b = await buildFrom(builder, toolId, sourceArchive({ Dockerfile: SERVING_DOCKERFILE, "server.mjs": PROBING_TOOL }));
+    assert.equal(b.state, "succeeded", b.log);
+    const rev = await rt.deploy({ toolId, image: b.image! });
+    const found = await answer(rt, `${rev.previewUrl}/probe`, (j) => j.probe === true, 300_000);
+    assert.deepEqual(found.credentials, [], "a running tool reached a credential endpoint");
+    if (o.internet) assert.deepEqual(found.internet, [], "a running tool reached the internet");
+  },
+};
+
+/**
  * Guarantees every cloud adapter must keep. Run it from each adapter's tests:
  *   runAdapterContract("gcp", async () => ({ adapter, secret, images }))
  * Add new guarantees here, not to a single adapter's tests.
@@ -231,54 +382,23 @@ export function runAdapterContract(label: string, setup: () => Promise<ContractF
     };
 
     test("deploy creates a revision without moving traffic", withFixture(async ({ adapter, images }, toolId) => {
-      const rt = adapter.runtime;
-      const r1 = await rt.deploy({ toolId, image: images[0] });
-      assert.equal((await rt.status(toolId))?.live, null);
-      await rt.promote(toolId, r1.id);
-      await rt.deploy({ toolId, image: images[1] });
-      const s = await rt.status(toolId);
-      assert.equal(s?.live?.id, r1.id, "a new deploy must not take traffic until promoted");
-      assert.equal(s?.revisions.length, 2);
+      await runtimeChecks.deployKeepsTraffic(adapter.runtime, toolId, images);
     }));
 
     test("promote moves traffic and rollback restores the previous live revision", withFixture(async ({ adapter, images }, toolId) => {
-      const rt = adapter.runtime;
-      const r1 = await rt.deploy({ toolId, image: images[0] });
-      await rt.promote(toolId, r1.id);
-      const r2 = await rt.deploy({ toolId, image: images[1] });
-      assert.equal((await rt.promote(toolId, r2.id)).live?.id, r2.id);
-      assert.equal((await rt.rollback(toolId)).live?.id, r1.id);
+      await runtimeChecks.promoteAndRollback(adapter.runtime, toolId, images);
     }));
 
     test("rollback with nothing to roll back to fails and leaves traffic alone", withFixture(async ({ adapter, images }, toolId) => {
-      const rt = adapter.runtime;
-      const r1 = await rt.deploy({ toolId, image: images[0] });
-      await rt.promote(toolId, r1.id);
-      await assert.rejects(rt.rollback(toolId));
-      assert.equal((await rt.status(toolId))?.live?.id, r1.id);
+      await runtimeChecks.rollbackNeedsAnEarlierRevision(adapter.runtime, toolId, images);
     }));
 
     test("promoting an unknown revision fails", withFixture(async ({ adapter, images }, toolId) => {
-      await adapter.runtime.deploy({ toolId, image: images[0] });
-      await assert.rejects(adapter.runtime.promote(toolId, "no-such-revision"), NotFoundError);
+      await runtimeChecks.promotingUnknownFails(adapter.runtime, toolId, images);
     }));
 
     test("only the newest previews keep their address; an older revision can still be promoted", withFixture(async ({ adapter, images, previewsKept }, toolId) => {
-      const rt = adapter.runtime;
-      const keep = previewsKept ?? PREVIEWS_KEPT;
-      const first = await rt.deploy({ toolId, image: images[0] });
-      await rt.promote(toolId, first.id);
-      const later: string[] = [];
-      for (let i = 0; i < keep + 2; i++) later.push((await rt.deploy({ toolId, image: images[(i + 1) % 2]! })).id);
-      const s = (await rt.status(toolId))!;
-      const url = (id: string) => s.revisions.find((r) => r.id === id)?.previewUrl;
-      assert.equal(s.live?.id, first.id, "retiring previews never moves traffic");
-      for (const id of later.slice(-keep)) assert.ok(url(id), `${id} is among the newest ${keep}, so it keeps its preview`);
-      for (const id of later.slice(0, -keep)) assert.equal(url(id), "", `${id} is older than the newest ${keep}, so its preview is retired`);
-      // A retired revision is still a revision: it can be published (e.g. rolled back to).
-      const retired = later[0]!;
-      assert.equal((await rt.promote(toolId, retired)).live?.id, retired);
-      assert.equal((await rt.rollback(toolId)).live?.id, first.id);
+      await runtimeChecks.oldPreviewsRetire(adapter.runtime, toolId, images, previewsKept ?? PREVIEWS_KEPT);
     }));
 
     test("every tool's address is its own origin, and a free one is never one already taken", withFixture(async ({ adapter, gatewayUrl }) => {
@@ -298,9 +418,7 @@ export function runAdapterContract(label: string, setup: () => Promise<ContractF
     }));
 
     test("destroy removes the tool", withFixture(async ({ adapter, images }, toolId) => {
-      await adapter.runtime.deploy({ toolId, image: images[0] });
-      await adapter.runtime.destroy(toolId);
-      assert.equal(await adapter.runtime.status(toolId), null);
+      await runtimeChecks.destroyRemoves(adapter.runtime, toolId, images);
     }));
 
     test("an uploaded folder with a Dockerfile builds into an image, by digest", withFixture(async ({ adapter, images }, toolId) => {
@@ -311,35 +429,11 @@ export function runAdapterContract(label: string, setup: () => Promise<ContractF
     }));
 
     test("a built tool answers at its preview, its address serves what's live, and only Kuriko reaches either", withFixture(async ({ adapter }, toolId) => {
-      const rt = adapter.runtime;
-      const built = async (version: string) => {
-        const b = await buildFrom(adapter.builder, toolId, sourceArchive({ Dockerfile: SERVING_DOCKERFILE, "server.mjs": servingTool(version) }));
-        assert.equal(b.state, "succeeded", b.log);
-        return b.image!;
-      };
-      const [a, b] = [await built("a"), await built("b")];
-      const r1 = await rt.deploy({ toolId, image: a, env: { KURIKO_TOOL_ID: toolId } });
-      const r2 = await rt.deploy({ toolId, image: b, env: { KURIKO_TOOL_ID: toolId } });
+      await runtimeChecks.servesOnlyKuriko(adapter.runtime, adapter.builder, toolId);
+    }));
 
-      // Each preview runs its own revision, gets the path the gateway sends, and its configuration.
-      const p1 = await answer(rt, `${r1.previewUrl}/t/${toolId}/page?x=1`, (j) => j.version === "a");
-      assert.equal(p1.path, `/t/${toolId}/page?x=1`);
-      assert.equal(p1.tool, toolId, "a revision gets the env it was deployed with");
-      await answer(rt, `${r2.previewUrl}/t/${toolId}/`, (j) => j.version === "b");
-
-      // The tool's own address serves whichever revision is live, and follows promote and rollback.
-      const url = (await rt.promote(toolId, r1.id)).url;
-      await answer(rt, `${url}/t/${toolId}/`, (j) => j.version === "a");
-      await rt.promote(toolId, r2.id);
-      await answer(rt, `${url}/t/${toolId}/`, (j) => j.version === "b");
-      await rt.rollback(toolId);
-      await answer(rt, `${url}/t/${toolId}/`, (j) => j.version === "a");
-
-      // Without the runtime's invoke headers, neither address serves the tool.
-      for (const u of [`${url}/t/${toolId}/`, `${r1.previewUrl}/t/${toolId}/`]) {
-        const res = await fetch(u, { redirect: "manual" });
-        assert.ok(res.status === 401 || res.status === 403, `${u} answered ${res.status} without Kuriko's invoke headers`);
-      }
+    test("a running tool gets no cloud identity, and (on a cloud) can't reach the internet", withFixture(async ({ adapter, toolsReachInternet }, toolId) => {
+      await runtimeChecks.runningToolIsShutIn(adapter.runtime, adapter.builder, toolId, { internet: !toolsReachInternet });
     }));
 
     test("a tool's build gets no cloud identity", withFixture(async ({ adapter }, toolId) => {
