@@ -138,6 +138,80 @@ export async function checkKeys(keys: Keys) {
 }
 
 /**
+ * The contract's builder guarantees on their own, as checkSecrets, so a new cloud can check its builder
+ * before its runtime exists. runAdapterContract runs these same checks. Each uses `toolId` (and
+ * forgetRemovesOnlyItsOwn also `${toolId}-x`), which the caller forgets afterwards.
+ */
+export const builderChecks = {
+  /** Returns the image, so the adapter contract can run it. */
+  async buildsByDigest(builder: Builder, toolId: string, baseImage: string): Promise<string> {
+    const b = await buildFrom(builder, toolId, sourceArchive({ Dockerfile: `FROM ${baseImage}\n` }));
+    assert.equal(b.state, "succeeded", b.log);
+    assert.match(b.image ?? "", /@sha256:[0-9a-f]{64}$/);
+    return b.image!;
+  },
+
+  async buildHasNoIdentity(builder: Builder, toolId: string) {
+    // RUN steps are the tool's own code. If they can reach a metadata service, they can act as the
+    // builder (read every tool's source, push images). The build succeeds only if nothing answers.
+    const b = await buildFrom(builder, toolId, sourceArchive({ Dockerfile: `FROM node:24-slim\nCOPY probe.mjs /\nRUN node /probe.mjs\n`, "probe.mjs": CREDENTIAL_PROBE }));
+    assert.equal(b.state, "succeeded", b.log);
+  },
+
+  async failedBuildSaysWhy(builder: Builder, toolId: string) {
+    const b = await buildFrom(builder, toolId, sourceArchive({ "index.js": "console.log('no Dockerfile')\n" }));
+    assert.equal(b.state, "failed");
+    assert.match(b.log ?? "", /dockerfile/i);
+  },
+
+  async uploadTakesNothingBefore(builder: Builder, toolId: string) {
+    const up = await builder.createUpload(toolId);
+    assert.equal(await builder.uploaded(up.sourceId), null);
+    await assert.rejects(builder.start(toolId, up.sourceId));
+  },
+
+  async keptSourceReadsBack(builder: Builder, toolId: string) {
+    const archive = sourceArchive({ Dockerfile: "FROM scratch\n", "index.html": "<h1>hi</h1>\n" });
+    const up = await builder.createUpload(toolId);
+    assert.equal(await builder.source(up.sourceId), null);
+    await assert.rejects(builder.keep(up.sourceId));
+    await putUpload(up, archive);
+    await builder.keep(up.sourceId);
+    await builder.keep(up.sourceId); // twice is fine
+    assert.deepEqual(await builder.source(up.sourceId), archive);
+  },
+
+  async forgetRemovesOnlyItsOwn(builder: Builder, toolId: string, baseImage: string) {
+    const put = async (id: string, files: Record<string, string>) => {
+      const up = await builder.createUpload(id);
+      const archive = sourceArchive(files);
+      await putUpload(up, archive);
+      return { sourceId: up.sourceId, archive };
+    };
+    // A neighbour whose id starts with this tool's: forgetting one mustn't reach the other.
+    const neighbour = `${toolId}-x`;
+    const built = await buildFrom(builder, toolId, sourceArchive({ Dockerfile: `FROM ${baseImage}\n` }));
+    assert.equal(built.state, "succeeded", built.log);
+    assert.ok((await builder.images(toolId)).includes(built.image!), "the registry keeps what was built");
+    const kept = await put(toolId, { Dockerfile: "FROM scratch\n", "a.html": "kept\n" });
+    await builder.keep(kept.sourceId);
+    const fresh = await put(toolId, { Dockerfile: "FROM scratch\n", "b.html": "fresh\n" });
+    const theirs = await put(neighbour, { Dockerfile: "FROM scratch\n", "c.html": "theirs\n" });
+    await builder.keep(theirs.sourceId);
+    try {
+      await builder.forget(toolId);
+      assert.equal(await builder.source(kept.sourceId), null, "a kept source is gone");
+      assert.equal(await builder.source(fresh.sourceId), null, "an upload never kept is gone");
+      assert.deepEqual(await builder.images(toolId), [], "its images are gone");
+      assert.deepEqual(await builder.source(theirs.sourceId), theirs.archive, "another tool's source stays");
+      await builder.forget(toolId); // twice is fine
+    } finally {
+      await builder.forget(neighbour).catch(() => {});
+    }
+  },
+};
+
+/**
  * Guarantees every cloud adapter must keep. Run it from each adapter's tests:
  *   runAdapterContract("gcp", async () => ({ adapter, secret, images }))
  * Add new guarantees here, not to a single adapter's tests.
@@ -230,12 +304,10 @@ export function runAdapterContract(label: string, setup: () => Promise<ContractF
     }));
 
     test("an uploaded folder with a Dockerfile builds into an image, by digest", withFixture(async ({ adapter, images }, toolId) => {
-      const b = await buildFrom(adapter.builder, toolId, sourceArchive({ Dockerfile: `FROM ${images[0]}\n` }));
-      assert.equal(b.state, "succeeded", b.log);
-      assert.match(b.image ?? "", /@sha256:[0-9a-f]{64}$/);
+      const image = await builderChecks.buildsByDigest(adapter.builder, toolId, images[0]);
       // And the runtime can run what was built.
-      const rev = await adapter.runtime.deploy({ toolId, image: b.image! });
-      assert.equal(rev.image, b.image);
+      const rev = await adapter.runtime.deploy({ toolId, image });
+      assert.equal(rev.image, image);
     }));
 
     test("a built tool answers at its preview, its address serves what's live, and only Kuriko reaches either", withFixture(async ({ adapter }, toolId) => {
@@ -271,62 +343,23 @@ export function runAdapterContract(label: string, setup: () => Promise<ContractF
     }));
 
     test("a tool's build gets no cloud identity", withFixture(async ({ adapter }, toolId) => {
-      // RUN steps are the tool's own code. If they can reach a metadata service, they can act as the
-      // builder (read every tool's source, push images). The build succeeds only if nothing answers.
-      const b = await buildFrom(adapter.builder, toolId, sourceArchive({ Dockerfile: `FROM node:24-slim\nCOPY probe.mjs /\nRUN node /probe.mjs\n`, "probe.mjs": CREDENTIAL_PROBE }));
-      assert.equal(b.state, "succeeded", b.log);
+      await builderChecks.buildHasNoIdentity(adapter.builder, toolId);
     }));
 
     test("a build that fails says why", withFixture(async ({ adapter }, toolId) => {
-      const b = await buildFrom(adapter.builder, toolId, sourceArchive({ "index.js": "console.log('no Dockerfile')\n" }));
-      assert.equal(b.state, "failed");
-      assert.match(b.log ?? "", /dockerfile/i);
+      await builderChecks.failedBuildSaysWhy(adapter.builder, toolId);
     }));
 
     test("an upload URL takes nothing before it is used, and nothing after", withFixture(async ({ adapter }, toolId) => {
-      const up = await adapter.builder.createUpload(toolId);
-      assert.equal(await adapter.builder.uploaded(up.sourceId), null);
-      await assert.rejects(adapter.builder.start(toolId, up.sourceId));
+      await builderChecks.uploadTakesNothingBefore(adapter.builder, toolId);
     }));
 
     test("a kept source reads back exactly as uploaded; nothing uploaded can't be kept", withFixture(async ({ adapter }, toolId) => {
-      const archive = sourceArchive({ Dockerfile: "FROM scratch\n", "index.html": "<h1>hi</h1>\n" });
-      const up = await adapter.builder.createUpload(toolId);
-      assert.equal(await adapter.builder.source(up.sourceId), null);
-      await assert.rejects(adapter.builder.keep(up.sourceId));
-      await putUpload(up, archive);
-      await adapter.builder.keep(up.sourceId);
-      await adapter.builder.keep(up.sourceId); // twice is fine
-      assert.deepEqual(await adapter.builder.source(up.sourceId), archive);
+      await builderChecks.keptSourceReadsBack(adapter.builder, toolId);
     }));
 
     test("forgetting a tool removes its sources, kept or not, and its images, and nobody else's", withFixture(async ({ adapter, images }, toolId) => {
-      const put = async (id: string, files: Record<string, string>) => {
-        const up = await adapter.builder.createUpload(id);
-        const archive = sourceArchive(files);
-        await putUpload(up, archive);
-        return { sourceId: up.sourceId, archive };
-      };
-      // A neighbour whose id starts with this tool's: forgetting one mustn't reach the other.
-      const neighbour = `${toolId}-x`;
-      const built = await buildFrom(adapter.builder, toolId, sourceArchive({ Dockerfile: `FROM ${images[0]}\n` }));
-      assert.equal(built.state, "succeeded", built.log);
-      assert.ok((await adapter.builder.images(toolId)).includes(built.image!), "the registry keeps what was built");
-      const kept = await put(toolId, { Dockerfile: "FROM scratch\n", "a.html": "kept\n" });
-      await adapter.builder.keep(kept.sourceId);
-      const fresh = await put(toolId, { Dockerfile: "FROM scratch\n", "b.html": "fresh\n" });
-      const theirs = await put(neighbour, { Dockerfile: "FROM scratch\n", "c.html": "theirs\n" });
-      await adapter.builder.keep(theirs.sourceId);
-      try {
-        await adapter.builder.forget(toolId);
-        assert.equal(await adapter.builder.source(kept.sourceId), null, "a kept source is gone");
-        assert.equal(await adapter.builder.source(fresh.sourceId), null, "an upload never kept is gone");
-        assert.deepEqual(await adapter.builder.images(toolId), [], "its images are gone");
-        assert.deepEqual(await adapter.builder.source(theirs.sourceId), theirs.archive, "another tool's source stays");
-        await adapter.builder.forget(toolId); // twice is fine
-      } finally {
-        await adapter.builder.forget(neighbour).catch(() => {});
-      }
+      await builderChecks.forgetRemovesOnlyItsOwn(adapter.builder, toolId, images[0]);
     }));
 
     test("secrets resolve by reference and unknown refs fail", withFixture(async ({ adapter, secret }) => {

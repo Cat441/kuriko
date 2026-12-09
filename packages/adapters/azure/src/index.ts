@@ -3,10 +3,12 @@ import { AzureSecrets } from "./secrets.ts";
 import { tokenSource, type TokenSource } from "./token.ts";
 import { createVaultCall, vaultOrigin } from "./vault.ts";
 
+export { AzureBuilder, type AzureBuilderConfig } from "./builder.ts";
 export { AzureKeys } from "./keys.ts";
 export { AzureSecrets } from "./secrets.ts";
 export { tokenSource, type AzRunner, type TokenSource } from "./token.ts";
-export { AzureApiError, KEY_VAULT_API, KEY_VAULT_RESOURCE, vaultOrigin } from "./vault.ts";
+export { KEY_VAULT_API, KEY_VAULT_RESOURCE, vaultOrigin } from "./vault.ts";
+export { AzureApiError } from "./http.ts";
 
 export interface KeyVaultConfig {
   /** Kuriko's own vault (https://<name>.vault.azure.net): its own secrets, and the key below. */
@@ -21,8 +23,8 @@ export interface KeyVaultConfig {
 }
 
 /**
- * Secrets and keys from Key Vault. The rest of the Azure adapter (runtime, builder, addresses) comes
- * next, on feature/azure; until then this isn't a CloudAdapter and the gateway can't run on Azure.
+ * Secrets and keys from Key Vault. With AzureBuilder, that's all but the runtime and tool addresses,
+ * which come next on feature/azure; until then this isn't a CloudAdapter and the gateway can't run on Azure.
  */
 export function createKeyVault(cfg: KeyVaultConfig) {
   const vaults = [vaultOrigin(cfg.vault), ...(cfg.dataSourceVaults ?? []).map(vaultOrigin)];
