@@ -5,7 +5,9 @@
   "type": "module",
   "exports": "./src/index.ts",
   "dependencies": {
-    "@kuriko/adapter-core": "*",
+    "@kuriko/adapter-core": "*"
+  },
+  "devDependencies": {
     "@kuriko/doorman": "*"
   }
 }
