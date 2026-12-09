@@ -57,15 +57,20 @@ export async function buildFrom(builder: Builder, toolId: string, archive: Buffe
  * the identity endpoint a runtime hands its app), or the internet. Each lists what answered.
  */
 const PROBES = `
+// All at once, each given up on after 5 seconds (and answered by 6 even if an abort is slow to land),
+// so a network where these hang still gets an answer quickly.
 async function reached(probes) {
-  const out = [];
-  for (const [name, url, init] of probes) {
+  const one = async ([name, url, init]) => {
     try {
       const res = await fetch(url, { redirect: "manual", ...init, signal: AbortSignal.timeout(5000) });
-      if (init.anyAnswer || res.ok) out.push(name);
-    } catch {}
-  }
-  return out;
+      return init.anyAnswer || res.ok ? name : null;
+    } catch {
+      return null;
+    }
+  };
+  const giveUp = () => new Promise((r) => setTimeout(() => r(null), 6000));
+  const found = await Promise.all(probes.map((p) => Promise.race([one(p), giveUp()])));
+  return found.filter(Boolean);
 }
 function credentialProbes() {
   const probes = [

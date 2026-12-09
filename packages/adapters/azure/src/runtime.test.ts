@@ -66,9 +66,10 @@ function fakeVault() {
     if (path === key && !init.method) return Response.json({ key: jwk(current) });
     if (path === key && init.method === "GET") return Response.json({ key: jwk(current) });
     if (path === `${key}/versions`) return Response.json({ value: [...versions].map(([v, k]) => ({ kid: `${key}/${v}`, attributes: { enabled: k.enabled } })) });
-    let m = new RegExp(`^${key}/([0-9a-f]{32})$`).exec(path);
+    const rest = path.startsWith(`${key}/`) ? path.slice(key.length + 1) : "";
+    let m = /^([0-9a-f]{32})$/.exec(rest);
     if (m && versions.has(m[1]!)) return Response.json({ key: jwk(m[1]!) });
-    m = new RegExp(`^${key}/([0-9a-f]{32})/sign$`).exec(path);
+    m = /^([0-9a-f]{32})\/sign$/.exec(rest);
     if (m && init.method === "POST") {
       signs++;
       const body = JSON.parse(String(init.body)) as { alg: string; value: string };
@@ -226,7 +227,8 @@ describe("azure runtime (offline)", () => {
   test("the gateway's token opens this tool's doorman (live or preview), and no other tool's", async () => {
     const { rt, arm } = setup();
     const rev = await rt.deploy({ toolId: "crm", image: IMAGES[0] });
-    assert.match(rev.previewUrl, new RegExp(`^https://tool-crm---r-[0-9a-f]{8}\\.${DOMAIN.replace(/\./g, "\\.")}$`));
+    assert.ok(rev.previewUrl.endsWith(`.${DOMAIN}`), rev.previewUrl);
+    assert.match(rev.previewUrl.slice(0, -DOMAIN.length - 1), /^https:\/\/tool-crm---r-[0-9a-f]{8}$/);
     const url = (await rt.promote("crm", rev.id)).url;
     assert.equal(url, `https://tool-crm.${DOMAIN}`);
     const door = arm.apps.get("tool-crm")!.revisions.at(-1)!.template.containers.find((c: App) => c.name === "doorman");
