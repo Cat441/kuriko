@@ -55,4 +55,4 @@ The gateway accepts only RS256 `at+jwt` access tokens from `OIDC_ISSUER` whose a
 
 - Connector kinds: `postgres`, `bigquery`, `snowflake` and `api` (any JSON API described in policy.yaml). Only `api` sources can be per-person (each person's own OAuth sign-in).
 - Writes: `api` sources can add rows; nothing updates or deletes rows in a data source yet.
-- Cloud adapters: `local` and `gcp`, chosen by `KURIKO_CLOUD` (`src/clouds.ts`). Each adapter package reads its own settings in its `fromEnv`.
+- Cloud adapters: `local`, `gcp` and `azure` (not installable yet, see `packages/adapters/azure`), chosen by `KURIKO_CLOUD` (`src/clouds.ts`). Each adapter package reads its own settings in its `fromEnv`.

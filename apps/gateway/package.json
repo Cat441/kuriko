@@ -10,6 +10,7 @@
   },
   "dependencies": {
     "@kuriko/access": "*",
+    "@kuriko/adapter-azure": "*",
     "@kuriko/adapter-core": "*",
     "@kuriko/adapter-gcp": "*",
     "@kuriko/adapter-local": "*",
