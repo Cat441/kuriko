@@ -1,4 +1,5 @@
 import { NotFoundError, type SecretRef, type Secrets } from "@kuriko/adapter-core";
+import { AzureApiError } from "./http.ts";
 import { vaultOrigin, type VaultCall } from "./vault.ts";
 
 /** Key Vault's rules for a secret's name (1–127 letters, digits and hyphens) and a version (32 hex). */
@@ -29,8 +30,17 @@ export class AzureSecrets implements Secrets {
 
   async read(ref: SecretRef) {
     const { origin, name, version } = this.#parse(ref);
-    const res = await this.#call<{ value?: string }>("GET", `${origin}/secrets/${name}${version ? `/${version}` : ""}`);
-    return res.value ?? "";
+    try {
+      const res = await this.#call<{ value?: string }>("GET", `${origin}/secrets/${name}${version ? `/${version}` : ""}`);
+      return res.value ?? "";
+    } catch (e) {
+      // The gateway is granted secrets one by one, never a whole vault, so Key Vault won't say whether
+      // a secret it can't read exists: a missing secret and an ungranted one both answer 403. Either
+      // way it's not one this install can read. (A vault firewall's 403 is a different problem.)
+      if (e instanceof AzureApiError && e.status === 403 && !/firewall|client address/i.test(e.message))
+        throw new NotFoundError(`${origin}/secrets/${name} doesn't exist, or this install isn't allowed to read it (each secret is granted on its own: Terraform's data_source_secrets)`);
+      throw e;
+    }
   }
 
   /** Strict, so a stored ref can't be bent into another vault or another API path. */
