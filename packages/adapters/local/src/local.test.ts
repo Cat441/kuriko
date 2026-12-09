@@ -87,6 +87,14 @@ if (hasDocker) {
   test("adapter contract: local", { skip: "Docker isn't running: the local adapter builds and runs tools with it" }, () => {});
 }
 
+test("a tool's address is its tag at the start of a localhost name, and nothing else is", () => {
+  const a = createLocalAdapter({ secrets, baseUrl: "http://127.0.0.1:9" }).addresses;
+  assert.equal(a.isToolHost(new URL(a.origin("http://localhost:3939", "t-0a1b2c3d")).host), true);
+  assert.equal(a.isToolHost("t-0A1B2C3D.localhost:3939"), true, "any case");
+  for (const host of ["", "localhost:3939", "t-0a1b2c3.localhost", "t-0a1b2c3g.localhost", "x.t-0a1b2c3d.localhost", "t-0a1b2c3d-x.localhost", "t-0a1b2c3d---gw.a.run.app"])
+    assert.equal(a.isToolHost(host), false, host);
+});
+
 test("without serve, builds are instant and addresses point at baseUrl (the test double)", async () => {
   const a = createLocalAdapter({ secrets, baseUrl: "http://127.0.0.1:9" });
   const b = await buildFrom(a.builder, "fake", sourceArchive({ Dockerfile: "FROM scratch\n" }));

@@ -188,6 +188,9 @@ export function runAdapterContract(label: string, setup: () => Promise<ContractF
       assert.notEqual(new URL(a).host, new URL(gatewayUrl).host);
       assert.equal(adapter.addresses.origin(gatewayUrl, first), a, "the same tag always gives the same address");
       assert.throws(() => adapter.addresses.origin(gatewayUrl, "../evil"), "only tags Kuriko makes are accepted");
+      // The gateway tells a tool's address from its own by the host a request names.
+      for (const o of [a, b]) assert.ok(adapter.addresses.isToolHost(new URL(o).host), `${o} is recognised as a tool's address`);
+      assert.ok(!adapter.addresses.isToolHost(new URL(gatewayUrl).host), "the gateway's own address isn't a tool's");
     }));
 
     test("destroy removes the tool", withFixture(async ({ adapter, images }, toolId) => {

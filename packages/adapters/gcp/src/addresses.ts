@@ -1,6 +1,8 @@
 import type { ToolAddresses } from "@kuriko/adapter-core";
 
 const TAG = /^t-[0-9a-f]{8}$/;
+/** A tool's address on Cloud Run: the tag comes first, then ---. */
+const TOOL_HOST = /^t-[0-9a-f]{8}---/i;
 /** A Cloud Run address: <service>-<project number>.<region>.run.app. */
 const RUN_HOST = /^[a-z][a-z0-9-]*-[0-9]+\.[a-z0-9-]+\.run\.app$/;
 
@@ -34,5 +36,9 @@ export class GcpAddresses implements ToolAddresses {
 
   free(taken: ReadonlySet<string>) {
     return this.#tags.find((t) => !taken.has(t)) ?? null;
+  }
+
+  isToolHost(host: string) {
+    return TOOL_HOST.test(host);
   }
 }

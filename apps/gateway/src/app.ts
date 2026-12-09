@@ -11,7 +11,6 @@ import { createServer } from "./server.ts";
 import { holderOnly } from "./people.ts";
 import { createToolsProxy } from "./tools-proxy.ts";
 import { createConnect } from "./connect.ts";
-import { isToolHost } from "./origins.ts";
 import type { Connections } from "./connections.ts";
 import type { Activity } from "./activity.ts";
 
@@ -71,7 +70,7 @@ export async function startGateway(options: GatewayOptions) {
       const path = url.pathname;
 
       // A tool's own address serves that tool only: every path there goes to the tools proxy.
-      if (path === "/t" || path.startsWith("/t/") || isToolHost(req.headers.host)) {
+      if (path === "/t" || path.startsWith("/t/") || (!!req.headers.host && o.cloud.addresses.isToolHost(req.headers.host))) {
         tools ??= createToolsProxy({ sql: o.sql, cloud: o.cloud, verifyPass: o.verifyPass(`${base}/t`), webUrl: o.webUrl, publicUrl: base!, connectors: o.connectors, log, activity: o.activity });
         return await tools(req, res, url);
       }
