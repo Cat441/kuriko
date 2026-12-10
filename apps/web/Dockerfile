@@ -10,6 +10,7 @@ COPY packages/db/package.json packages/db/
 COPY packages/adapters/core/package.json packages/adapters/core/
 COPY packages/adapters/local/package.json packages/adapters/local/
 COPY packages/adapters/gcp/package.json packages/adapters/gcp/
+COPY packages/adapters/azure/package.json packages/adapters/azure/
 RUN npm ci --workspace=@kuriko/web --include-workspace-root=false --ignore-scripts --no-audit --no-fund
 
 FROM deps AS source

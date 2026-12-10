@@ -25,7 +25,7 @@ after(async () => {
   await admin?.end();
 });
 
-const job = { project: async () => "acme-1", startedBy: async () => "ci@acme-1.iam.gserviceaccount.com" };
+const job = { secretStore: async () => "acme-1", startedBy: async () => "ci@acme-1.iam.gserviceaccount.com" };
 const run = async (mode: "plan" | "apply", file: string, hash?: string, dataSourceSecrets = "[]") => {
   const lines = await runPolicyTask(policyTask([mode, gzipSync(file).toString("base64"), ...(hash ? [hash] : [])]), { sql, job, dataSourceSecrets });
   return { lines, result: JSON.parse(lines.at(-1)!.slice(RESULT_PREFIX.length)) };

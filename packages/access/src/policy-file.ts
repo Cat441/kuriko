@@ -103,8 +103,12 @@ const SF_USER = /^[A-Za-z0-9_.@$-]{1,255}$/;
 const SF_IDENT = /^[A-Za-z_][A-Za-z0-9_$]{0,254}$/;
 const CONNECTOR_ID = /^[a-z][a-z0-9-]{1,30}$/;
 const RESOURCE = /^[a-z][a-z0-9_-]{0,40}$/;
-/** A secret in this project by name, or in another project as projects/<project>/secrets/<name>. */
-export const SECRET_NAME = /^(?:projects\/[a-z][a-z0-9-]{4,28}[a-z0-9]\/secrets\/)?[A-Za-z0-9_-]{1,255}$/;
+/**
+ * A secret in the install's own store by name; or elsewhere by its full reference: in another
+ * project as projects/<project>/secrets/<name>, or in another Key Vault by its address.
+ */
+export const SECRET_NAME =
+  /^(?:(?:projects\/[a-z][a-z0-9-]{4,28}[a-z0-9]\/secrets\/)?[A-Za-z0-9_-]{1,255}|https:\/\/[a-z0-9-]{3,24}\.vault\.azure\.net\/secrets\/[A-Za-z0-9-]{1,127})$/i;
 /**
  * A credential pasted where a secret's name goes. Known token shapes (Notion, Anthropic, OpenAI,
  * GitHub, Slack, AWS, Stripe, Google API keys), or a long random-looking string.
@@ -202,9 +206,9 @@ export function parsePolicy(raw: unknown, secretRef: (name: string) => string): 
           : kind === "snowflake" ? "the private key Kuriko signs in with"
           : "the API key or token";
         if (typeof c.secret !== "string" || !SECRET_NAME.test(c.secret))
-          problems.push(`${at}: secret should name the secret in Secret Manager holding ${what} (e.g. warehouse-readonly, or projects/<project>/secrets/<name>), never the secret itself.`);
+          problems.push(`${at}: secret should name the secret holding ${what} (e.g. warehouse-readonly; elsewhere, projects/<project>/secrets/<name> or https://<vault>.vault.azure.net/secrets/<name>), never the secret itself.`);
         else if (looksLikeCredential(c.secret.split("/").pop()!))
-          problems.push(`${at}: secret looks like a credential itself. Put it in Secret Manager and name the secret here instead (then rotate it: it's been in this file).`);
+          problems.push(`${at}: secret looks like a credential itself. Put it in Secret Manager or Key Vault and name the secret here instead (then rotate it: it's been in this file).`);
         else if (isKurikoSecret(c.secret)) problems.push(`${at}: ${c.secret} is one of Kuriko's own secrets; a data source needs its own credential.`);
         else secret = c.secret;
       }
@@ -379,8 +383,23 @@ export function policyToFile(s: PolicyState): Record<string, unknown> {
   };
 }
 
-/** A secret named in the file, as the reference stored for it: its own name means `project`'s secret. */
-export const secretRefIn = (project: string) => (name: string) => (name.startsWith("projects/") ? name : `projects/${project}/secrets/${name}`);
+/**
+ * Where a secret named only by its name lives: a Google Cloud project's Secret Manager (the project's
+ * id), or an Azure install's own Key Vault (its address, https://<vault>.vault.azure.net).
+ */
+const inKeyVault = (home: string) => home.startsWith("https://");
+/** A Key Vault secret's address: its vault, and its name. */
+const KEY_VAULT_SECRET = /^(https:\/\/[a-z0-9-]+\.vault\.azure\.net)\/secrets\/([A-Za-z0-9-]+)$/i;
+
+/**
+ * A secret named in the file, as the reference stored for it. Its own name means the install's own
+ * store (`home`); a full reference (projects/<p>/secrets/<name>, or a Key Vault secret's address)
+ * is kept as it is.
+ */
+export const secretRefIn = (home: string) => (name: string) =>
+  name.startsWith("projects/") || name.startsWith("https://") ? name
+  : inKeyVault(home) ? `${home.replace(/\/$/, "")}/secrets/${name}`
+  : `projects/${home}/secrets/${name}`;
 
 /** The secrets a policy's data sources use. */
 export const secretsOf = (s: PolicyState) => [...new Set(s.connectors.flatMap((c) => (c.secretRef ? [c.secretRef] : [])))].sort();
@@ -390,6 +409,15 @@ export const secretsOf = (s: PolicyState) => [...new Set(s.connectors.flatMap((c
  * one in another project by its full reference.
  */
 export function secretsSetting(refs: readonly string[], project: string): string {
+  if (inKeyVault(project)) {
+    // The Azure module's form: a secret in Kuriko's own vault by its name; one elsewhere also needs its vault's resource id.
+    const items = [...new Set(refs)].sort().map((r) => {
+      const m = KEY_VAULT_SECRET.exec(r);
+      if (m && m[1]!.toLowerCase() === project.replace(/\/$/, "").toLowerCase()) return `{ name = "${m[2]}" }`;
+      return m ? `{ name = "${m[2]}", key_vault_id = "<${m[1]}'s resource id>" }` : `"${r}"`;
+    });
+    return `data_source_secrets = [${items.join(", ")}]`;
+  }
   const own = `projects/${project}/secrets/`;
   const items = [...new Set(refs)].sort().map((r) => `"${r.startsWith(own) ? r.slice(own.length) : r}"`);
   return `data_source_secrets = [${items.join(", ")}]`;
@@ -468,8 +496,10 @@ export function connectorChanges(h: PolicyConnector, c: PolicyConnector): string
   return out.length ? out : ["(settings differ only in form)"];
 }
 
-/** A secret as the file names it: just its name in the install's own project, else the full path. */
+/** A secret as the file names it: just its name in the install's own project or vault, else the full reference. */
 export const secretLabel = (ref: string, project?: string) => {
+  const kv = KEY_VAULT_SECRET.exec(ref);
+  if (kv) return !project || kv[1]!.toLowerCase() === project.replace(/\/$/, "").toLowerCase() ? kv[2]! : ref;
   const m = /^projects\/([^/]+)\/secrets\/(.+)$/.exec(ref);
   return m && (!project || m[1] === project) ? m[2]! : ref;
 };

@@ -185,8 +185,11 @@ export interface BigQueryIdentity {
  * CloudAdapter: the gateway never runs as one.
  */
 export interface JobRun {
-  /** The cloud project (or account) the install is in. */
-  project(): Promise<string>;
+  /**
+   * The install's own secret store, where a secret named only by its name lives: the Google Cloud
+   * project's id, or the Azure Key Vault's address (https://<vault>.vault.azure.net).
+   */
+  secretStore(): Promise<string>;
   /**
    * Who started this run, as the cloud itself recorded it: never something the caller passed in.
    * Throws if it can't tell.

@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { PolicyFileError, describeChange, diffPolicy, fileConnector, normalize, parsePolicy, policyToFile, type PolicyState } from "./policy-file.ts";
+import { PolicyFileError, describeChange, diffPolicy, fileConnector, normalize, parsePolicy, policyToFile, secretLabel, secretRefIn, secretsSetting, type PolicyState } from "./policy-file.ts";
 
 const ref = (name: string) => `projects/p/secrets/${name}`;
 
@@ -95,6 +95,32 @@ test("secrets: any name in this project or another; never a credential, never on
   for (const token of ["ntn_4a1b2c3d4e5f", "sk-ant-api03-abc", "AKIAIOSFODNN7EXAMPLE", "Zx9vQ2mLp4Rt8sWk1yBn6cHd3fGj7aKe"])
     assert.throws(() => parsePolicy(withSecret(token), ref), /looks like a credential/, token);
   assert.throws(() => parsePolicy(withSecret("has spaces"), ref), /should name the secret/);
+});
+
+test("on Azure, a secret's name alone means Kuriko's own vault; another vault's secret is named by its address", () => {
+  const vault = "https://acme-kv.vault.azure.net";
+  const withSecret = (secret: string) => ({ connectors: { wh: { name: "Warehouse", kind: "postgres", secret } } });
+  const refOf = (secret: string) => parsePolicy(withSecret(secret), secretRefIn(vault)).connectors[0]!.secretRef;
+  assert.equal(refOf("warehouse-readonly"), `${vault}/secrets/warehouse-readonly`);
+  assert.equal(secretRefIn(`${vault}/`)("crm"), `${vault}/secrets/crm`);
+  assert.equal(refOf("https://data-kv.vault.azure.net/secrets/wh-ro"), "https://data-kv.vault.azure.net/secrets/wh-ro");
+  assert.throws(() => parsePolicy(withSecret("https://acme-kv.vault.azure.net/secrets/kuriko-database-url"), secretRefIn(vault)), /Kuriko's own secrets/);
+  for (const bad of ["https://evil.example.com/secrets/x", "https://acme-kv.vault.azure.net/secrets/x/123abc", "http://acme-kv.vault.azure.net/secrets/x"])
+    assert.throws(() => parsePolicy(withSecret(bad), secretRefIn(vault)), /should name the secret/, bad);
+  // Google Cloud's form is unchanged.
+  assert.equal(secretRefIn("acme-1")("crm"), "projects/acme-1/secrets/crm");
+});
+
+test("the module setting to add, and a secret's label, in each cloud's form", () => {
+  const vault = "https://acme-kv.vault.azure.net";
+  assert.equal(
+    secretsSetting([`${vault}/secrets/crm`, "https://data-kv.vault.azure.net/secrets/wh", `${vault}/secrets/crm`], vault),
+    'data_source_secrets = [{ name = "crm" }, { name = "wh", key_vault_id = "<https://data-kv.vault.azure.net\'s resource id>" }]',
+  );
+  assert.equal(secretsSetting(["projects/acme-1/secrets/crm", "projects/data/secrets/wh"], "acme-1"), 'data_source_secrets = ["crm", "projects/data/secrets/wh"]');
+  assert.equal(secretLabel(`${vault}/secrets/crm`, vault), "crm");
+  assert.equal(secretLabel("https://data-kv.vault.azure.net/secrets/wh", vault), "https://data-kv.vault.azure.net/secrets/wh");
+  assert.equal(secretLabel("projects/acme-1/secrets/crm", "acme-1"), "crm");
 });
 
 test("'*' grants every table of a database, and only where tables are named", () => {

@@ -19,7 +19,7 @@ import { RELEASE } from "./release.ts";
 import { installsRoot, shortPath } from "./installs.ts";
 import { bold, dim, red } from "./ui.ts";
 
-type Values = { dir?: string; file?: string; project?: string; region?: string; "db-instance"?: string; "allow-dirty"?: boolean; confirm?: string; "dry-run"?: boolean; yes?: boolean; to?: string };
+type Values = { dir?: string; file?: string; project?: string; region?: string; "db-instance"?: string; cloud?: string; subscription?: string; vault?: string; "db-server"?: string; "allow-dirty"?: boolean; confirm?: string; "dry-run"?: boolean; yes?: boolean; to?: string };
 
 interface Command {
   usage: string;
@@ -58,7 +58,7 @@ const COMMANDS: Record<string, Command> = {
     run: (v) => managed({ dir: v.dir, allowDirty: v["allow-dirty"] }),
   },
   secrets: {
-    usage: "secrets --project <project-id> [--region <region>] [--db-instance <name>]",
+    usage: "secrets --project <project-id> [--region <region>] [--db-instance <name>]\n       secrets --cloud azure --subscription <id> --vault <name> --db-server <name>",
     summary: "Make Kuriko's own secrets in a project's Secret Manager, for installing with Terraform only",
     details: [
       "For a team that applies Kuriko's Terraform module from its own pipeline instead of running kuriko install.",
@@ -70,8 +70,14 @@ const COMMANDS: Record<string, Command> = {
       "  --project <id>       The Google Cloud project that holds this install (one install per project)",
       "  --region <region>    The module's region (default europe-west2); the secrets name it",
       "  --db-instance <name> The module's db_instance_name (default kuriko); the secrets name it",
+      "",
+      "On Azure (--cloud azure), the secrets go in Kuriko's Key Vault, with az signed in as someone who can",
+      "write secrets there (Key Vault Secrets Officer):",
+      "  --subscription <id>  The subscription the install is in",
+      "  --vault <name>       Kuriko's Key Vault (the module's key_vault_id)",
+      "  --db-server <name>   The module's database server (db_server_name, or <name>-kuriko); the secrets name it",
     ],
-    run: (v) => secrets({ project: v.project, region: v.region, dbInstance: v["db-instance"] }),
+    run: (v) => secrets({ cloud: v.cloud, project: v.project, region: v.region, dbInstance: v["db-instance"], subscription: v.subscription, vault: v.vault, dbServer: v["db-server"] }),
   },
   migrate: {
     usage: "migrate --project <project-id> [--region <region>]",
@@ -310,6 +316,10 @@ try {
       project: { type: "string" },
       region: { type: "string" },
       "db-instance": { type: "string" },
+      cloud: { type: "string" },
+      subscription: { type: "string" },
+      vault: { type: "string" },
+      "db-server": { type: "string" },
       "allow-dirty": { type: "boolean" },
       confirm: { type: "string" },
       "dry-run": { type: "boolean" },
