@@ -108,6 +108,8 @@ export TF_VAR_db_password="$(az keyvault secret show --vault-name $VAULT --name 
 terraform init && terraform apply
 ```
 
+**Tool addresses.** Each tool published on Kuriko gets its own web address, and the install keeps a supply of spare ones. `npx kuriko@$KURIKO addresses --cloud azure --subscription $SUBSCRIPTION --resource-group kuriko` shows how many are free and warns when they run low; raise `tool_address_count` and apply. Don't lower it: that removes addresses tools may be using. If it's lowered and raised again, the new addresses aren't the old ones; `kuriko addresses` prints a `tool_address_tags` line that gives the lost ones back.
+
 The networks default to `10.40.0.0/22` (Kuriko's) and `10.41.0.0/22` (tools'): set `address_space` and `tools_address_space` if those overlap networks you peer with.
 
 ## After the first apply
@@ -122,11 +124,13 @@ az acr token credential generate -r <registry> -n kuriko-pull --password1 --quer
 
 `terraform output tool_pull_token` gives the registry, token, secret and vault names. Until this is done, deploying a tool fails, saying the secret isn't a pull token. Run it once: a new password replaces the old one, and tools' apps already deployed hold the old one.
 
-**The database.** Start the migrate job, which makes the database ready and the web app's and gateway's own database sign-ins:
+**The database.** Run the migrate job, which makes the database ready and the web app's and gateway's own database sign-ins. This waits for it, and fails with its last log lines if it fails:
 
 ```bash
-az containerapp job start -n kuriko-migrate -g <resource group>
+npx kuriko@$KURIKO migrate --cloud azure --subscription $SUBSCRIPTION --resource-group <resource group>
 ```
+
+(`az containerapp job start -n kuriko-migrate -g <resource group>` starts it too, without waiting.)
 
 Then add `idp_redirect_uri` to the sign-in app (step 3), open `web_url` and sign in.
 
@@ -140,14 +144,21 @@ roles:
   00000000-0000-0000-0000-000000000002: Builder # people who build tools
 ```
 
-Copy [`policy.sh`](examples/terraform-only/policy.sh) into your repo. Plan, read it, then apply with the hash the plan printed:
+Plan, read it, then apply. `apply` shows the plan again and asks first (`--yes` doesn't ask, for a pipeline). Both check that every secret the file names is in its vault and in the module's `data_source_secrets`, and print the line to add if it isn't:
+
+```bash
+npx kuriko@$KURIKO policy plan  --cloud azure --subscription $SUBSCRIPTION --resource-group kuriko --file policy.yaml
+npx kuriko@$KURIKO policy apply --cloud azure --subscription $SUBSCRIPTION --resource-group kuriko --file policy.yaml
+```
+
+Without Node, copy [`policy.sh`](examples/terraform-only/policy.sh) into your repo, and apply with the hash the plan printed:
 
 ```bash
 SUBSCRIPTION=$SUBSCRIPTION RESOURCE_GROUP=kuriko ./policy.sh plan
 SUBSCRIPTION=$SUBSCRIPTION RESOURCE_GROUP=kuriko ./policy.sh apply <plan hash>
 ```
 
-It needs `az` and `jq`. `policy.sh` only starts a run of the install's `kuriko-migrate` job and reads its logs. This is that interface, if you'd rather call it your own way:
+It needs `az` and `jq`. Both only start a run of the install's `kuriko-migrate` job and reads its logs. This is that interface, if you'd rather call it your own way:
 
 - **Starting a run:** POST the job's own container back to `.../jobs/kuriko-migrate/start` (Container Apps API), with `command` `["node"]` and `args` `["scripts/policy.ts", "plan", <file>]` or `["scripts/policy.ts", "apply", <file>, <plan hash>]`. `<file>` is `policy.yaml` in base64, gzipped or not, at most 100,000 characters. Not `az containerapp job start --command/--args`: that replaces the job's whole container for the run, settings and secrets included, so the run can't reach the database.
 - **Result:** in the run's logs, in Log Analytics (`ContainerAppConsoleLogs_CL`, `ContainerGroupName_s` starting with the run's name), a minute or two after it ends. The changes one per line, then one line starting `KURIKO_RESULT ` followed by JSON: `version` (1), `mode`, `changes` (each with `op` and `description`), and for a plan `hash` and `lastApply`, for an apply `appliedBy`.
@@ -162,7 +173,11 @@ It needs `az` and `jq`. `policy.sh` only starts a run of the install's `kuriko-m
 Release notes say if a release changes the database. In order, and each is its own pipeline run (or a reviewed change):
 
 1. Set `release.migrate_version` (`migrate_version` in the example) to the new release and apply, leaving `release.version` and the `?ref=` as they are. This only changes the migrate job, so the running apps are untouched.
-2. Start the migrate job and check it succeeded:
+2. Run the migrate job with the new release's CLI. It waits, and fails if the migration does:
+   ```bash
+   npx kuriko@<new release> migrate --cloud azure --subscription $SUBSCRIPTION --resource-group kuriko
+   ```
+   Or with `az` alone, start it and check it succeeded:
    ```bash
    az containerapp job start -n kuriko-migrate -g kuriko
    az containerapp job execution list -n kuriko-migrate -g kuriko --query "[0].properties.status" -o tsv
@@ -180,7 +195,7 @@ The module was tested applied by a subscription Owner. What it does, so you can 
 | Both resource groups | Create and change resources; assign roles; create custom roles | Contributor, and Role Based Access Control Administrator (or Owner) |
 | The subscription | Create one custom role (Activity Log read) and assign it to the migrate job | A custom role with `Microsoft.Authorization/roleDefinitions/write` and `roleAssignments/write`, or Role Based Access Control Administrator |
 | Kuriko's vault | Make the two keys, read the access key during apply, manage single secrets' access | Key Vault Crypto Officer, Key Vault Secrets Officer |
-| Running `policy.sh` | Read and start the migrate job; read its logs | Contributor on Kuriko's group (or a role with `Microsoft.App/jobs/*`), Log Analytics Reader on the workspace |
+| Running `kuriko migrate`, `policy` and `addresses`, or `policy.sh` | Read and start the migrate job; read its logs; and, for `kuriko`, read the gateway's app and list the names of secrets in each vault `policy.yaml` names (never their values) | Contributor on Kuriko's group (or a role with `Microsoft.App/jobs/*`), Log Analytics Reader on the workspace, Key Vault Reader on those vaults |
 
 The commands in "Before the first apply" need the vault and Entra (registering the sign-in app), so a person usually runs them once.
 
