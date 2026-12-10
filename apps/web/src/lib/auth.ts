@@ -136,6 +136,11 @@ function createAuth() {
               clientSecret: idp.clientSecret,
               pkce: true,
               scopes: ["openid", "email", "profile"],
+              // Entra's discovery names Microsoft Graph's userinfo, which never sends groups (and
+              // sends email only sometimes). Empty, the person comes from the ID token, which has
+              // both once the app's token configuration adds them; it's verified against Entra's keys.
+              // (@better-auth/sso keeps "" over discovery's value and skips an empty endpoint.)
+              ...(entra ? { userInfoEndpoint: "" } : {}),
               mapping: { email: "email", emailVerified: "email_verified", name: "name", image: "picture", extraFields: { idpGroups: idp.groupsClaim } },
             },
           },
