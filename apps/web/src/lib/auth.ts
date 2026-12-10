@@ -13,6 +13,9 @@ import { cookieSettings } from "./host-cookies.ts";
 import { saysUnverified } from "./email-verified.ts";
 import { IDP_RECHECK_S, signedInRecently } from "./idp-recheck.ts";
 import { GOOGLE_OIDC_ORIGINS, googleWorkspaceGroups } from "./google-groups.ts";
+
+const ENTRA_ORIGIN = "https://login.microsoftonline.com";
+const ENTRA_OIDC_ORIGINS = ["https://graph.microsoft.com"];
 import { CLIENT_PATHS, NOT_ALLOWED, isClientAllowed, requestClientId } from "./mcp-clients.ts";
 
 /** The sign-in error for someone the IdP let in who isn't at one of the install's email domains. */
@@ -55,11 +58,13 @@ function createAuth() {
   const pool = getPool();
   const lookupGroups = idp.groupsSource === "google-workspace" ? googleWorkspaceGroups() : null;
   const google = new URL(idp.issuer).origin === "https://accounts.google.com";
+  const entra = new URL(idp.issuer).origin === ENTRA_ORIGIN;
   // Discovery and token calls go only to the configured IdP: its issuer, its internal address if
-  // any, and (for Google) the googleapis.com hosts its token, userinfo and key endpoints live on.
+  // any, the googleapis.com hosts Google's token, userinfo and key endpoints live on, and Microsoft
+  // Graph, where Entra's discovery puts its userinfo endpoint (sign-in fails without it).
   // Only the company's own accounts, even if the IdP also lets guests or partners in (Entra, Okta).
   const domains = parseEmailDomains(idp.domain);
-  const idpOrigins = [new URL(idp.issuer).origin, new URL(idp.discoveryUrl).origin, ...idp.extraOrigins, ...(google ? GOOGLE_OIDC_ORIGINS : [])];
+  const idpOrigins = [new URL(idp.issuer).origin, new URL(idp.discoveryUrl).origin, ...idp.extraOrigins, ...(google ? GOOGLE_OIDC_ORIGINS : []), ...(entra ? ENTRA_OIDC_ORIGINS : [])];
   return betterAuth({
     baseURL: env.baseUrl,
     database: pool,

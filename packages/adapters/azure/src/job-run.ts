@@ -3,8 +3,9 @@
 // execution started, then whoever the Activity Log says started this job just before. If more than
 // one person started it then, it can't tell which, and says so rather than guess.
 //
-// The job's identity needs, on the job only: Microsoft.App/jobs/executions/read and
-// Microsoft.Insights/eventtypes/values/read (the Terraform module grants them).
+// The job's identity needs Microsoft.App/jobs/executions/read on the job, and
+// Microsoft.Insights/eventtypes/values/read on the subscription: Azure answers a reader granted any
+// narrower with no events at all (the Terraform module grants both).
 import type { Env, JobRun } from "@kuriko/adapter-core";
 import { ARM } from "./arm.ts";
 import { authedFetch, AzureApiError, jsonCall, type JsonCall } from "./http.ts";

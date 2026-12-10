@@ -37,21 +37,31 @@ output "database" {
 }
 
 output "gateway_settings" {
-  description = "The gateway's Azure settings (environment variables), but for the doorman image and tool address tags, which come with the gateway's app."
-  value = {
-    KURIKO_AZURE_SUBSCRIPTION      = var.subscription_id
-    KURIKO_AZURE_RESOURCE_GROUP    = data.azurerm_resource_group.tools.name
-    KURIKO_AZURE_LOCATION          = local.location
-    KURIKO_AZURE_TOOLS_ENVIRONMENT = azurerm_container_app_environment.tools.name
-    KURIKO_AZURE_GATEWAY_SUBNET    = local.gateway_cidr
-    KURIKO_AZURE_REGISTRY          = azurerm_container_registry.tools.name
-    KURIKO_AZURE_STORAGE_ACCOUNT   = azurerm_storage_account.sources.name
-    KURIKO_AZURE_SOURCES_CONTAINER = azurerm_storage_container.sources.name
-    KURIKO_AZURE_KEY_VAULT         = trimsuffix(data.azurerm_key_vault.kuriko.vault_uri, "/")
-    KURIKO_AZURE_USER_TOKENS_KEY   = azurerm_key_vault_key.user_tokens.name
-    KURIKO_AZURE_INVOKE_KEY        = azurerm_key_vault_key.tool_invoke.name
-    KURIKO_AZURE_PULL_SECRET       = azurerm_key_vault_secret.tool_pull.name
-    # Other vaults that hold data sources' secrets (Kuriko's own is always readable).
-    KURIKO_AZURE_DATA_SOURCE_VAULTS = join(",", distinct([for s in var.data_source_secrets : "https://${provider::azurerm::parse_resource_id(s.key_vault_id)["resource_name"]}.vault.azure.net" if s.key_vault_id != null && s.key_vault_id != var.key_vault_id]))
-  }
+  description = "The gateway's Azure settings (environment variables on its app)."
+  value       = local.gateway_settings
+}
+
+output "web_url" {
+  description = "Kuriko's web app. People sign in here."
+  value       = local.web_url
+}
+
+output "mcp_url" {
+  description = "Add to Claude Code: claude mcp add --transport http kuriko <mcp_url>"
+  value       = local.mcp_url
+}
+
+output "idp_redirect_uri" {
+  description = "Register this as the sign-in app's redirect URI (Entra: a Web platform redirect URI)."
+  value       = "${local.web_url}/api/auth/sso/callback/idp"
+}
+
+output "migrate_job" {
+  description = "The job that applies schema changes and runs policy plan and apply: az containerapp job start -n <this> -g <resource group>."
+  value       = azurerm_container_app_job.migrate.name
+}
+
+output "images_registry" {
+  description = "Kuriko's own images, copied in from Kuriko's registry."
+  value       = azurerm_container_registry.kuriko.login_server
 }
