@@ -1,6 +1,6 @@
 "use client";
 
-// Who a tool is shared with: teams and people (as viewers or editors), and everyone. One search box
+// Who a tool is shared with: teams and people (as viewers, editors or builders), and everyone (viewers or editors). One search box
 // finds both, teams first; anything not found can be added as typed. Changes go to the gateway
 // (through /tools/<id>/action), which checks them and records them in the audit log, the same as
 // share_tool from Claude.
@@ -8,12 +8,13 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { ToolView } from "@/lib/tool-page.ts";
 import { Lock, X, buttonClass, cx } from "@/components/ui.tsx";
 
-type Role = "viewer" | "editor";
-type Change = { everyone?: "off" | Role; share?: { kind: "person" | "team"; who: string; role: Role | null }[] };
+type Role = "viewer" | "editor" | "builder";
+type EveryoneRole = Exclude<Role, "builder">;
+type Change = { everyone?: "off" | EveryoneRole; share?: { kind: "person" | "team"; who: string; role: Role | null }[] };
 type Options = { directory: boolean; teams: { team: string; name: string }[]; people: { email: string; name: string; image: string | null }[] };
 type Pick = { kind: "team" | "person"; who: string; label: string; sub: string; image?: string | null; typed?: true };
 
-const ROLE_LABEL: Record<Role, string> = { viewer: "Can view", editor: "Can edit" };
+const ROLE_LABEL: Record<Role, string> = { viewer: "Can view", editor: "Can edit", builder: "Can build" };
 const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 const initials = (name: string) =>
@@ -63,6 +64,7 @@ function RoleSelect({ value, onChange, disabled, label }: { value: Role; onChang
     >
       <option value="viewer">{ROLE_LABEL.viewer}</option>
       <option value="editor">{ROLE_LABEL.editor}</option>
+      <option value="builder" title="Can also change the tool: its code, deploys and publishing. Needs Kuriko's Builder role.">{ROLE_LABEL.builder}</option>
     </select>
   );
 }
@@ -129,7 +131,7 @@ export function SharePanel({ view, onChanged }: { view: ToolView; onChanged: () 
                   aria-label="What everyone can do"
                   value={s.everyone}
                   disabled={busy}
-                  onChange={(e) => void change({ everyone: e.target.value as "off" | Role })}
+                  onChange={(e) => void change({ everyone: e.target.value as "off" | EveryoneRole })}
                   className="h-8 rounded-md border bg-background pl-2 text-sm disabled:opacity-60"
                 >
                   <option value="off">No access</option>

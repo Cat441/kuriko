@@ -57,15 +57,26 @@ export function manifestViolations(p: Principal, needs: readonly Need[]) {
   });
 }
 
+/** Whether two lists of needs ask for the same data, in any order and however often each is listed. */
+export function sameNeeds(a: readonly Need[], b: readonly Need[]) {
+  const keys = (ns: readonly Need[]) => [...new Set(ns.map((n) => JSON.stringify([n.connector, n.resource, n.access])))].sort().join("\n");
+  return keys(a) === keys(b);
+}
+
 /** A tool is visible to someone only if they could read everything it needs. */
 export const canView = (p: Principal, needs: readonly Need[]) =>
   needs.every((n) => authorize(p, { ...n, access: "read" }).allowed);
 
 /**
  * What someone may do with a tool's own records (and, through it, write to its data sources):
- * viewers read them, editors also add, change and remove them.
+ * viewers read them, editors also add, change and remove them. Builders are editors who may also
+ * change the tool itself: read and deploy its code, preview, publish and roll it back. Who it's
+ * shared with, its data needs, archiving and restoring stay with its owner (and admins).
  */
-export type ShareRole = "viewer" | "editor";
+export type ShareRole = "viewer" | "editor" | "builder";
+
+/** What everyone may be, for a tool shared with everyone: never builders. */
+export type EveryoneRole = Exclude<ShareRole, "builder">;
 
 /** Someone a tool is shared with: a person (by email) or a team (an identity-provider group, as it sends it). */
 export interface ToolShare {
@@ -80,7 +91,7 @@ export interface ToolAccess {
   /** org: shared with everyone (as `everyoneRole`); private: only with its owner and `shares`. */
   visibility: "private" | "org";
   needs: readonly Need[];
-  everyoneRole?: ShareRole;
+  everyoneRole?: EveryoneRole;
   shares?: readonly ToolShare[];
   /** Archived: nobody, admins and its owner included, opens it or changes it (migrations/0026). */
   status?: "active" | "archived";
@@ -99,7 +110,7 @@ export function toolRole(p: Principal, t: ToolAccess): "owner" | ShareRole | nul
     .filter((s) => (s.kind === "person" ? s.who.toLowerCase() === email : (p.teams ?? p.idpGroups).includes(s.who)))
     .map((s) => s.role);
   if (t.visibility === "org") roles.push(t.everyoneRole ?? "viewer");
-  return roles.includes("editor") ? "editor" : roles.length ? "viewer" : null;
+  return roles.includes("builder") ? "builder" : roles.includes("editor") ? "editor" : roles.length ? "viewer" : null;
 }
 
 /**
@@ -118,14 +129,24 @@ export const canSee = (p: Principal, t: ToolAccess) => toolRole(p, t) !== null;
 /** Who can add, change and remove a tool's records (and write to its data sources through it). */
 export const canEdit = (p: Principal, t: ToolAccess) => {
   const r = toolRole(p, t);
-  return r === "owner" || r === "editor";
+  return r === "owner" || r === "editor" || r === "builder";
 };
 
 /** Who can open Kuriko's admin pages. Only from SSO: the Admin role comes from a group policy.yaml maps to it. */
 export const canAdminister = (p: Pick<Principal, "role">) => p.role === "Admin";
 
-/** Who can change a tool's visibility (and later, publish and roll it back). */
+/** Who can change who a tool is shared with, its data needs, and archive or restore it: its owner, or an admin. */
 export const canManage = (p: Principal, t: Pick<ToolAccess, "ownerEmail">) => t.ownerEmail === p.email || p.role === "Admin";
+
+/**
+ * Who can change a tool itself: read and deploy its code, preview, publish and roll it back. Its
+ * owner (or an admin), or someone it's shared with as a builder who also has the Builder role:
+ * sharing names who may work on a tool, but only policy.yaml decides who builds at all.
+ */
+export const canBuildTool = (p: Principal, t: ToolAccess) => {
+  const r = toolRole(p, t);
+  return r === "owner" || (r === "builder" && canBuild(p));
+};
 
 /**
  * Which rows of a resource someone may get, as conditions for the connector to query by: null for

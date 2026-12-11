@@ -13,7 +13,7 @@ import { canSee, resolvePrincipal, type Principal } from "@kuriko/access";
 import { deploymentByBuild, deploymentBySource, getDeployment, getTool, loadPolicy, recordAudit, withDirectoryTeams, type Deployment, type PublishReview, type Sql } from "@kuriko/db";
 import type { VerifyAccessToken } from "./auth.ts";
 import { advance } from "./deploys.ts";
-import { LifecycleError, NotYoursError, WAITING, archive, decide, exportTool, manageableTool, publish, readSharingChange, restore, rollback, setVisibility, share } from "./lifecycle.ts";
+import { LifecycleError, NotYoursError, WAITING, archive, buildableTool, decide, exportTool, manageableTool, publish, readSharingChange, restore, rollback, setVisibility, share } from "./lifecycle.ts";
 import { toolOrigin } from "./origins.ts";
 
 export interface ApiOptions {
@@ -93,7 +93,9 @@ export function createApi(o: ApiOptions) {
         const t = action === "archive" ? await archive(o.sql, p, id) : await restore(o.sql, p, id);
         return json(res, 200, { status: t.status });
       }
-      const tool = await manageableTool(o.sql, p, id, `api:${action.split("/")[0]}`);
+      // Deploys, publishing and rolling back are the tool itself (builders too); sharing is its owner's.
+      const building = !!deploy || action === "publish" || action === "rollback";
+      const tool = await (building ? buildableTool : manageableTool)(o.sql, p, id, `api:${action.split("/")[0]}`);
       if (deploy) {
         if (req.method !== "GET") return json(res, 405, { error: "GET only" });
         const d = await getDeployment(o.sql, id, deploy);

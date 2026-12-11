@@ -16,7 +16,7 @@
 import { request as httpRequest, type IncomingMessage, type ServerResponse } from "node:http";
 import { request as httpsRequest } from "node:https";
 import { PREVIEWS_KEPT, type CloudAdapter } from "@kuriko/adapter-core";
-import { canManage, canSee, resolvePrincipal, type Principal } from "@kuriko/access";
+import { canBuildTool, canSee, resolvePrincipal, type Principal } from "@kuriko/access";
 import { getDeployment, latestReadyDeployment, loadPolicy, recordAudit, toolByOrigin, withDirectoryTeams, type Sql, type Tool } from "@kuriko/db";
 import type { VerifyAccessToken } from "./auth.ts";
 import { requestOrigin } from "./origins.ts";
@@ -216,8 +216,9 @@ export function createToolsProxy(o: ToolsProxyOptions) {
       // Same answer whether it's missing or not shared, so a tool's existence doesn't leak.
       return notShared(res, toolId);
     }
-    const owner = canManage(p, tool);
-    // An owner trying out a preview isn't using the tool: their analytics count the published version.
+    // Its owner, an admin or a builder: they can try out previews.
+    const owner = canBuildTool(p, tool);
+    // Someone trying out a preview isn't using the tool: their analytics count the published version.
     const counted = !(owner && cookies.get(PREVIEW));
 
     // Kuriko's own endpoints for the tool's pages: who's here, and the tool's records.
@@ -227,7 +228,7 @@ export function createToolsProxy(o: ToolsProxyOptions) {
       return handleStore(req, res, { sql: o.sql, p, tool, path: m[3].slice("/_kuriko/".length), url, connectors: o.connectors, webUrl: o.webUrl, gatewayUrl: o.publicUrl, onAction });
     }
 
-    // ?kuriko-preview=<deploy> switches this browser to a preview (owners only); =off switches back.
+    // ?kuriko-preview=<deploy> switches this browser to a preview (owners and builders only); =off switches back.
     const asked = url.searchParams.get(PREVIEW_PARAM);
     if (asked !== null) {
       url.searchParams.delete(PREVIEW_PARAM);

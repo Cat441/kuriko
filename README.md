@@ -56,7 +56,7 @@ People build tools in the AI they already use (Claude Code, Codex, Cursor and ot
 <tr><td><b>Build with the AI you already use</b></td><td>Connect Claude Code, Codex, Cursor or another MCP app and ask for a tool. Kuriko builds it, gives you a preview, and publishes it when you say so.</td></tr>
 <tr><td><b>Your cloud or ours</b></td><td>Self-host it in your own Google Cloud project (AWS and Azure are coming), or let Kuriko run it for you, in a project of its own. People sign in with Google Workspace; managed installs also take Okta, Entra ID or another OIDC provider.</td></tr>
 <tr><td><b>Company data, safely</b></td><td>Tools read Postgres, BigQuery, Snowflake and JSON APIs only through Kuriko's gateway, as each viewer, with their grants, masking and row rules. Tools never hold a credential, and every read is in the audit log.</td></tr>
-<tr><td><b>Shared like a document</b></td><td>Share a tool with people, teams or everyone, as viewers or editors. Admins can require a review before a tool is shared with everyone.</td></tr>
+<tr><td><b>Shared like a document</b></td><td>Share a tool with people, teams or everyone, as viewers or editors, and with people and teams as builders who can change it too. Admins can require a review before a tool is shared with everyone.</td></tr>
 <tr><td><b>Deploys you can undo</b></td><td>Every deploy is a preview first. Publishing moves traffic; rolling back moves it back.</td></tr>
 <tr><td><b>Access as code</b></td><td>Roles, data sources and grants live in one <code>policy.yaml</code> in your own git repository, applied with <code>kuriko policy plan</code> and <code>apply</code>.</td></tr>
 </table>
@@ -198,7 +198,7 @@ Tool pages can only load from their own address, so the kit is served there by K
 
 Two things decide it, and someone needs both:
 
-- **The tool's sharing, set by its owner** in the tool's Share panel or with `share_tool` from Claude: people (by email), teams (the identity provider's groups) and everyone. Each is a **viewer**, who reads what the tool keeps, or an **editor**, who also adds and changes it (and writes to data sources through it). New tools are private to their owner. Admins can open and manage any tool whose data their own grants cover.
+- **The tool's sharing, set by its owner** in the tool's Share panel or with `share_tool` from Claude: people (by email), teams (the identity provider's groups) and everyone. Each is a **viewer**, who reads what the tool keeps, an **editor**, who also adds and changes it (and writes to data sources through it), or (people and teams only) a **builder**, an editor who can also change the tool itself: read and deploy its code, preview, publish and roll it back. A builder also needs the Builder role from `policy.yaml`. Who a tool is shared with, the data it reads, and archiving it stay with its owner. New tools are private to their owner. Admins can open and manage any tool whose data their own grants cover.
 - **`policy.yaml`, set by admins,** for company data only: which groups read or write which sources, with masking and row rules. It's the ceiling: a tool shared with someone stays hidden from them unless their grants cover every data source it reads.
 
 Sharing a published tool with everyone waits for an admin's review when policy.yaml's `reviews` is `org-wide` (new installs start with `off`). Sharing with people and teams never waits.
