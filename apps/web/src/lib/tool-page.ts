@@ -1,5 +1,5 @@
 import "server-only";
-import { canManage, canSee, type Principal } from "@kuriko/access";
+import { canBuildTool, canManage, canSee, type EveryoneRole, type Principal, type ShareRole } from "@kuriko/access";
 import { getTool, latestReview, listDeployments, listPublications, people, pictures, teamChecks, type Deployment } from "@kuriko/db/client";
 import { db } from "./principal.ts";
 
@@ -26,11 +26,13 @@ export interface ToolView {
   visibility: "private" | "org";
   /** Who it's shared with (set through the gateway), and who could be added. */
   sharing: {
-    everyone: "off" | "viewer" | "editor";
-    people: { email: string; name: string | null; image: string | null; role: "viewer" | "editor" }[];
+    everyone: "off" | EveryoneRole;
+    people: { email: string; name: string | null; image: string | null; role: ShareRole }[];
     /** checked: what the directory last said (members, or not found), where Kuriko reads it; null elsewhere. */
-    teams: { team: string; role: "viewer" | "editor"; checked: { found: boolean; members: number } | null }[];
+    teams: { team: string; role: ShareRole; checked: { found: boolean; members: number } | null }[];
   };
+  /** Its owner (or an admin): may change who it's shared with. Builders see the page without the Share panel. */
+  canShare: boolean;
   openHref: string | null;
   live: { deploy: string; at: string; by: string; kind: "publish" | "rollback" } | null;
   /** What Instant rollback would put back. */
@@ -50,7 +52,7 @@ export interface ToolBasics {
   description: string;
   owner: string;
   published: boolean;
-  /** Owner or admin: sees deployments and previews. */
+  /** Owner, admin or builder: sees deployments and previews. */
   manage: boolean;
   /** The latest ready deploy, for an owner whose tool isn't published yet. */
   latestReady: string | null;
@@ -59,21 +61,24 @@ export interface ToolBasics {
 export async function toolBasics(p: Principal, id: string): Promise<ToolBasics | null> {
   const tool = await getTool(db(), id);
   if (!tool || !canSee(p, tool)) return null;
-  const manage = canManage(p, tool);
+  const manage = canBuildTool(p, tool);
   const latestReady = manage && !tool.liveUrl ? ((await listDeployments(db(), id, 20)).find((d) => d.state === "ready")?.id ?? null) : null;
   return { id: tool.id, name: tool.name, description: tool.description, owner: tool.ownerEmail, published: !!tool.liveUrl, manage, latestReady };
 }
 
-/** The page's data, or null if this person may not manage the tool (same answer as missing). */
+/** The page's data, or null if this person may not change the tool (same answer as missing). */
 export async function toolView(p: Principal, id: string): Promise<ToolView | null> {
   const tool = await getTool(db(), id);
-  if (!tool || !canSee(p, tool) || !canManage(p, tool)) return null;
-  const shared = tool.shares.filter((s) => s.kind === "team").map((s) => s.who);
+  if (!tool || !canBuildTool(p, tool)) return null;
+  // Builders see deploys, not who it's shared with: that's its owner's to see and change.
+  const canShare = canManage(p, tool);
+  const shares = canShare ? tool.shares : [];
+  const shared = shares.filter((s) => s.kind === "team").map((s) => s.who);
   const [deploys, history, review, everyone, checks] = await Promise.all([
     listDeployments(db(), id), listPublications(db(), id), latestReview(db(), id), people(db()), shared.length ? teamChecks(db(), shared) : [],
   ]);
   const names = new Map(everyone.map((x) => [x.email.toLowerCase(), x.name]));
-  const faces = await pictures(db(), tool.shares.filter((s) => s.kind === "person").map((s) => s.who));
+  const faces = await pictures(db(), shares.filter((s) => s.kind === "person").map((s) => s.who));
   const liveDeploy = deploys.find((d) => d.revisionId && d.revisionId === tool.liveRevision) ?? null;
   const current = history.find((h) => h.revisionId === tool.liveRevision) ?? null;
   const lastLive = new Map<string, Date>();
@@ -87,13 +92,14 @@ export async function toolView(p: Principal, id: string): Promise<ToolView | nul
     owner: tool.ownerEmail,
     visibility: tool.visibility,
     sharing: {
-      everyone: tool.visibility === "org" ? tool.everyoneRole : "off",
-      people: tool.shares.filter((s) => s.kind === "person").map((s) => ({ email: s.who, name: names.get(s.who) ?? null, image: faces.get(s.who) ?? null, role: s.role })),
-      teams: tool.shares.filter((s) => s.kind === "team").map((s) => {
+      everyone: canShare && tool.visibility === "org" ? tool.everyoneRole : "off",
+      people: shares.filter((s) => s.kind === "person").map((s) => ({ email: s.who, name: names.get(s.who) ?? null, image: faces.get(s.who) ?? null, role: s.role })),
+      teams: shares.filter((s) => s.kind === "team").map((s) => {
         const c = checks.find((x) => x.team === s.who);
         return { team: s.who, role: s.role, checked: c ? { found: c.found, members: c.members } : null };
       }),
     },
+    canShare,
     // Always the live version, even in a browser that last looked at a preview.
     openHref: tool.liveUrl ? openHref(id, `/t/${id}/?kuriko-preview=off`) : null,
     live: liveDeploy && current ? { deploy: liveDeploy.id, at: current.at.toISOString(), by: current.byEmail, kind: current.kind } : null,

@@ -28,7 +28,7 @@ Short answers to the questions security reviews usually ask. The reasoning is in
 
 **Provisioning and removal?** No SCIM. Accounts appear at first sign-in. Someone removed at the identity provider loses access within 24 hours; `kuriko person remove <email> --to <email>` does it at once, deletes their connections and hands on their tools.
 
-**Roles and permissions?** Admins and builders come from your groups, through `policy.yaml`. It also grants groups read or write on each data source, with column masking and row rules. Tool owners share with people, teams or everyone, as viewers or editors; sharing never widens data access.
+**Roles and permissions?** Admins and builders come from your groups, through `policy.yaml`. It also grants groups read or write on each data source, with column masking and row rules. Tool owners share with people, teams or everyone, as viewers or editors, and with people and teams as builders, who may also change and publish the tool (with the Builder role from `policy.yaml`) but not its sharing or the data it reads; sharing never widens data access.
 
 **Is there an audit log?** Yes, in the install's database: tool opens (allowed and denied), data reads and writes (including masked ones), deploys, publishing, sharing, reviews, record changes, connections, policy changes and person removal. The gateway can only add to it, and kuriko-web can only read it. A database administrator could still change it. Kuriko doesn't delete entries, and doesn't yet export to your security tools.
 
