@@ -245,10 +245,10 @@ export function writeVars(dir: string, a: Answers, version: string) {
 export function writeMain(dir: string, a: Answers) {
   writeFileSync(join(dir, "main.tf"), renderMain(a, prepareModule(dir), `${a.project}-tfstate`, images, !!RELEASE));
 }
-/** The version the install's config points at (what's deployed, once applied). */
+/** The version the install's config points at (what's deployed, once applied). Azure's is kuriko_version. */
 export function configuredVersion(dir: string): string | null {
   try {
-    return /^version_tag\s*=\s*"([^"]+)"/m.exec(readFileSync(join(dir, "terraform.tfvars"), "utf8"))?.[1] ?? null;
+    return /^(?:version_tag|kuriko_version)\s*=\s*"([^"]+)"/m.exec(readFileSync(join(dir, "terraform.tfvars"), "utf8"))?.[1] ?? null;
   } catch {
     return null;
   }

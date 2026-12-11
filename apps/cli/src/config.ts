@@ -81,6 +81,50 @@ export interface AzureAnswers {
   buildersName?: string;
   /** The module's tool_address_count: only ever raised. */
   toolAddressCount: number;
+  /** The module's data_source_secrets: the secrets policy.yaml names, which the gateway may read. */
+  dataSourceSecrets?: DataSourceSecret[];
+}
+
+/** A secret the gateway may read: by name in Kuriko's own vault, or in another vault by its resource id. */
+export interface DataSourceSecret {
+  name: string;
+  keyVaultId?: string;
+}
+
+/** The module's data_source_secrets, as main.tf writes it. */
+export function dataSourceSecretsSetting(list: readonly DataSourceSecret[]): string {
+  const items = [...list]
+    .sort((x, y) => (x.keyVaultId ?? "").localeCompare(y.keyVaultId ?? "") || x.name.localeCompare(y.name))
+    .map((s) => (s.keyVaultId ? `{ name = ${q(s.name)}, key_vault_id = ${q(s.keyVaultId)} }` : `{ name = ${q(s.name)} }`));
+  return `data_source_secrets = [${items.join(", ")}]`;
+}
+
+const SECRETS_SETTING = /^(\s*)data_source_secrets\s*=\s*\[([\s\S]*?)\]/m;
+
+/**
+ * The data_source_secrets a main.tf has, so a list someone added by hand isn't lost when the file is
+ * written again. Null if main.tf has no such setting, or one this can't read (a variable, say).
+ */
+export function readDataSourceSecrets(mainTf: string): DataSourceSecret[] | null {
+  const m = SECRETS_SETTING.exec(mainTf);
+  if (!m) return null;
+  const body = m[2]!.replace(/#.*$/gm, "");
+  const items = [...body.matchAll(/\{([^}]*)\}/g)].map((x) => x[1]!);
+  if (body.replace(/\{[^}]*\}/g, "").replace(/[\s,]/g, "")) return null;
+  const out: DataSourceSecret[] = [];
+  for (const it of items) {
+    const name = /\bname\s*=\s*"([^"]+)"/.exec(it)?.[1];
+    const vault = /\bkey_vault_id\s*=\s*"([^"]+)"/.exec(it)?.[1];
+    if (!name) return null;
+    out.push(vault ? { name, keyVaultId: vault } : { name });
+  }
+  return out;
+}
+
+/** main.tf with its data_source_secrets set to `list`, everything else in it left as it is. */
+export function withDataSourceSecrets(mainTf: string, list: readonly DataSourceSecret[]): string {
+  if (!SECRETS_SETTING.test(mainTf)) throw new Error("main.tf has no data_source_secrets setting in the Kuriko module to change.");
+  return mainTf.replace(SECRETS_SETTING, (_all, indent: string) => `${indent}${dataSourceSecretsSetting(list)}`);
 }
 
 /** An Azure install's short name: the module's rule (it makes names that must be unique across Azure from it). */
@@ -186,7 +230,7 @@ module "kuriko" {
   # Each tool's own address. Only ever raised: \`kuriko upgrade\` tops up the free ones.
   tool_address_count = ${z.toolAddressCount}
   # The secrets policy.yaml names for data sources: the gateway can read these and no others.
-  data_source_secrets = []
+  ${dataSourceSecretsSetting(z.dataSourceSecrets ?? [])}
 }
 
 output "web_url" { value = module.kuriko.web_url }
@@ -362,6 +406,16 @@ export function topUpAddressTags(pool: readonly string[], taken: ReadonlySet<str
     free++;
   }
   return out;
+}
+
+/**
+ * An Azure install's tool_address_count with enough free: as it is while ADDRESSES_MIN_FREE of the
+ * gateway's addresses (`pool`) aren't `taken`, else raised to bring the free ones to ADDRESSES_TOP_UP.
+ * Never lowered: lowering it takes addresses away from the tools holding them.
+ */
+export function azureAddressCount(count: number, pool: readonly string[], taken: ReadonlySet<string>): number {
+  const free = pool.filter((t) => !taken.has(t)).length;
+  return free >= ADDRESSES_MIN_FREE ? count : count + ADDRESSES_TOP_UP - free;
 }
 
 /** How a release install reaches Kuriko's images. Null for development installs (built from source). */
@@ -652,9 +706,19 @@ export const RETIRED_GRANTS = new Map([
 ]);
 
 /** Anything a plan would delete or replace. Kuriko never does that on its own, so any of these stops it. */
+/**
+ * Deletes in the Azure module that are safe to make: Terraform forgetting the gateway's finished
+ * switch-off of its previous revision, a time_sleep (a wait between steps, not a resource) made again,
+ * and the gateway's access to a data source's secret that policy.yaml no longer names, which only
+ * takes access away (the secret itself is kept).
+ */
+export const harmlessDelete = (address: string, actions: readonly string[]) =>
+  (/^module\.kuriko\.(azapi_resource_action\.gateway_deactivate_previous|azurerm_role_assignment\.gateway_data_sources)\[/.test(address) && actions.length === 1) ||
+  /^module\.kuriko\.time_sleep\.[a-z_]+$/.test(address);
+
 export function planDeletes(plan: PlanJson): string[] {
   return (plan.resource_changes ?? [])
-    .filter((rc) => rc.change.actions.includes("delete") && !(RETIRED_GRANTS.has(rc.address) && rc.change.actions.length === 1))
+    .filter((rc) => rc.change.actions.includes("delete") && !(RETIRED_GRANTS.has(rc.address) && rc.change.actions.length === 1) && !harmlessDelete(rc.address, rc.change.actions))
     .map((rc) => rc.address);
 }
 

@@ -12,7 +12,9 @@ import {
   type PolicyChange, type PolicyState,
 } from "@kuriko/access";
 import { readPolicyFile } from "@kuriko/access/policy-yaml";
-import { isKurikoRun, urls, type Answers, type KurikoRun } from "./config.ts";
+import { isKurikoRun, urls, type Answers, type AzureAnswers, type KurikoRun } from "./config.ts";
+
+type AzureInstallAnswers = Answers & { azure: AzureAnswers };
 import { remotePolicy, remoteTask } from "./kuriko-run.ts";
 import * as azure from "./azure.ts";
 import * as gcp from "./gcp.ts";
@@ -21,6 +23,7 @@ import { offerCommit, ensureUpToDate } from "./gitops.ts";
 import { requireInstallsRoot, shortPath } from "./installs.ts";
 import { chooseInstall } from "./status.ts";
 import { inState, loadAnswers } from "./steps.ts";
+import { applyDataSourceSecrets, ownVaultSecrets } from "./azure-secrets.ts";
 import { datasetGrantTerraform } from "./handoff.ts";
 import { renderWarehouse, renderWarehouseGrant } from "./warehouse.ts";
 import { bold, confirm, dim, done, green, red, say, spinning, step, warn, yellow } from "./ui.ts";
@@ -349,7 +352,9 @@ export async function policy(mode: "plan" | "apply", opts: PolicyOptions) {
   // With no install folder, the team's Terraform grants secret access (the module's data_source_secrets), so
   // here it's only checked: nothing to give or take away, and what's missing is shown instead. On Azure the
   // module is always what grants it, folder or not.
-  const moduleGrants = byProject || isAzure(a);
+  // With an Azure install's folder, the list in its main.tf is changed here, for secrets in Kuriko's own vault.
+  const ownList = isAzure(a) && full && !remote ? ownVaultSecrets(secretsOf(want), store) : null;
+  const moduleGrants = byProject || (isAzure(a) && !ownList);
   const access: SourceAccess = moduleGrants ? { allow: [], disallow: [] } : planned.access;
   if (missing.length) {
     const names = missing.map((s) => secretLabel(s, store)).join(", ");
@@ -414,6 +419,11 @@ export async function policy(mode: "plan" | "apply", opts: PolicyOptions) {
     return;
   }
 
+  // Grants come before the apply that uses them (a secret the file no longer names goes in the same step).
+  if (ownList && (access.allow.length || access.disallow.length)) {
+    await spinning(`Changing data_source_secrets in ${shortPath(join(dir!, "main.tf"))} and applying it`, () => applyDataSourceSecrets(dir!, full as AzureInstallAnswers, ownList));
+    done(`The gateway reads exactly the secrets ${POLICY_FILE} names ${dim("(new access can take a few minutes to reach it)")}`);
+  }
   const { changes: applied, by } = remote
     ? await remoteTask<{ changes: PolicyChange[]; by: string }>(remote, "policy-apply", { file: text, hash: plan.hash }, "Applying")
     : await applyInCloud(a, want, plan.hash, isAzure(a) ? await azure.account() : await gcp.account(), access);

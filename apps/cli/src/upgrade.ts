@@ -7,11 +7,12 @@ import { join } from "node:path";
 import { POLICY_FILE, ensureSecretAccess } from "./policy.ts";
 import { has, run } from "./exec.ts";
 import * as gcp from "./gcp.ts";
-import { REPO, shortPath, requireInstallsRoot } from "./installs.ts";
+import { REPO, findInstallDir, isAzureInstall, listInstallDirs, shortPath, requireInstallsRoot } from "./installs.ts";
 import { ensureUpToDate, offerCommit, sameFilesAncestor, versionOrder } from "./gitops.ts";
 import { RELEASE, compareReleases, isRelease } from "./release.ts";
 import { chooseInstall } from "./status.ts";
 import { refuseKurikoRun } from "./kuriko-run.ts";
+import { upgradeAzure } from "./upgrade-azure.ts";
 import {
   applyPlan, buildImages, commitsBetween, configuredVersion, ensureEventsAgent, ensureRoleDatabaseUrls, requireTerraform, ensureReleaseAccess, finishOwnerSecrets, prepareOwnerSecrets, rotates, storeBeforeSwitch, storeOwnerSecrets, type OwnerSecrets, inState, job, keptRelease, loadAnswers, makePlan, save, snapshotConfig,
   topUpToolAddresses, useReleaseImages, versionTag, writeMain, writeVars,
@@ -42,9 +43,20 @@ async function direction(from: string, to: string): Promise<Direction> {
 export async function upgrade(opts: { dir?: string; allowDirty?: boolean; dryRun?: boolean }) {
   step("Checking this machine");
   await ensureUpToDate(requireInstallsRoot(process.cwd(), opts.dir));
-  for (const cmd of ["gcloud", "terraform", ...(RELEASE ? [] : ["git"])])
+  // Only the tools the installs here need: gcloud for Google Cloud, az for Azure.
+  const dirs = opts.dir ? [findInstallDir(opts.dir)] : listInstallDirs();
+  const clouds = new Set(dirs.map((d) => (isAzureInstall(d) ? "az" : "gcloud")));
+  for (const cmd of [...clouds, "terraform", ...(RELEASE || !clouds.has("gcloud") ? [] : ["git"])])
     if (!(await has(cmd, cmd === "terraform" ? "-version" : "--version"))) throw new Error(`${cmd} isn't installed.`);
   await requireTerraform();
+  const dir = await chooseInstall(
+    opts.dir,
+    "Which install should be upgraded?",
+    ["installed"],
+    { partial: "finish it with kuriko install", empty: "nothing to upgrade", unknown: "can't read its state" },
+    { azure: true },
+  );
+  if (isAzureInstall(dir)) return upgradeAzure(dir, opts);
   await gcp.requireSignIn();
   if (!RELEASE && !opts.dryRun) {
     try {
@@ -53,11 +65,6 @@ export async function upgrade(opts: { dir?: string; allowDirty?: boolean; dryRun
       throw new Error("Docker isn't running. Start Docker Desktop (it builds Kuriko's images), then run this again.");
     }
   }
-  const dir = await chooseInstall(opts.dir, "Which install should be upgraded?", ["installed"], {
-    partial: "finish it with kuriko install",
-    empty: "nothing to upgrade",
-    unknown: "can't read its state",
-  });
   const a = loadAnswers(dir);
   refuseKurikoRun(a, "upgrade");
   const p = await gcp.project(a.project);

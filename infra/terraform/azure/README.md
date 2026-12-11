@@ -149,7 +149,7 @@ roles:
   00000000-0000-0000-0000-000000000002: Builder # people who build tools
 ```
 
-Plan, read it, then apply. `apply` shows the plan again and asks first (`--yes` doesn't ask, for a pipeline). Both check that every secret the file names is in its vault and in the module's `data_source_secrets`, and print the line to add if it isn't:
+Plan, read it, then apply. `apply` shows the plan again and asks first (`--yes` doesn't ask, for a pipeline). Both check that every secret the file names is in its vault and in the module's `data_source_secrets`, and print the line to add if it isn't. In an install folder made by `npx kuriko install`, `apply` changes that line in its `main.tf` and applies it itself, for secrets in Kuriko's own vault. From a pipeline, with no install folder:
 
 ```bash
 npx kuriko@$KURIKO policy plan  --cloud azure --subscription $SUBSCRIPTION --resource-group kuriko --file policy.yaml
@@ -174,6 +174,8 @@ It needs `az` and `jq`. Both only start a run of the install's `kuriko-migrate` 
 - **Never put a credential in `policy.yaml`.** The file is kept in the run's arguments, which anyone who can see the job can read.
 
 ## Upgrading
+
+With an install made by `npx kuriko install`, run `npx kuriko@<new release> upgrade` from your installs repo: it shows the changes, then does the three steps below in order, stopping before step 3 if the migration fails. Everything below is for installs applied from your own pipeline.
 
 Release notes say if a release changes the database. In order, and each is its own pipeline run (or a reviewed change):
 
