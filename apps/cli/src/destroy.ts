@@ -7,7 +7,7 @@ import { POLICY_FILE, readPolicyFile } from "./policy.ts";
 import { requireSignIn } from "./gcp.ts";
 import { ensureUpToDate, offerCommit } from "./gitops.ts";
 import { chooseInstall } from "./status.ts";
-import { passesDeletionProtection, requireInstallsRoot, shortPath, resources, stateBucket, type State, kurikoRunConfig } from "./installs.ts";
+import { isAzureInstall, passesDeletionProtection, requireInstallsRoot, shortPath, resources, stateBucket, type State, kurikoRunConfig } from "./installs.ts";
 import { ask, bold, done, dim, red, say, step } from "./ui.ts";
 
 const M = "module.kuriko";
@@ -108,6 +108,8 @@ export async function destroy(opts: { dir?: string; dryRun?: boolean; confirm?: 
     empty: "nothing left to destroy",
     unknown: "can't read its state",
   });
+  if (isAzureInstall(dir))
+    throw new Error(`${shortPath(dir)} is in Azure, where kuriko destroy doesn't work yet. Nothing was changed.`);
   if (kurikoRunConfig(dir))
     throw new Error(`Kuriko runs ${shortPath(dir)} for you, so it can't be destroyed from here. To close it, ask Kuriko (https://kuriko.dev/contact); to just stop using it, delete its folder.`);
   for (const [cmd, why] of [["terraform", "runs the install's Terraform"], ["gcloud", "finds what Kuriko created outside Terraform"]] as const)

@@ -1,13 +1,13 @@
-import type { CloudAdapter } from "@kuriko/adapter-core";
+import { setting, type CloudAdapter, type Env } from "@kuriko/adapter-core";
 import { createApi, createAuthedFetch, type AuthedFetch, type Call } from "./api.ts";
 import { GcpAddresses } from "./addresses.ts";
+import { bigQueryIdentity } from "./bigquery.ts";
 import { GcpBuilder, type GcpBuilderConfig } from "./builder.ts";
 import { GcpKeys } from "./keys.ts";
 import { GcpRuntime } from "./runtime.ts";
 import { GcpSecrets } from "./secrets.ts";
 
 export { invokeAudience, serviceId } from "./runtime.ts";
-export { createAuthedFetch } from "./api.ts";
 
 export interface GcpAdapterConfig extends Omit<GcpBuilderConfig, "project" | "region"> {
   project: string;
@@ -57,5 +57,27 @@ export function createGcpAdapter(cfg: GcpAdapterConfig): CloudAdapter {
     }),
     secrets: new GcpSecrets(call, cfg.project),
     keys: new GcpKeys(call, cfg.kmsKey),
+    bigquery: bigQueryIdentity(cfg.project, authed),
   };
+}
+
+/**
+ * The adapter from the gateway's settings, as the install's Terraform sets them (infra/terraform/gcp).
+ * Credentials come from the gateway's own service account: the only one allowed to read secrets.
+ */
+export function fromEnv(env: Env): CloudAdapter {
+  return createGcpAdapter({
+    project: setting(env, "KURIKO_GCP_PROJECT"),
+    region: setting(env, "KURIKO_GCP_REGION"),
+    kmsKey: setting(env, "KURIKO_GCP_KMS_KEY"),
+    toolServiceAccount: setting(env, "KURIKO_GCP_TOOL_SERVICE_ACCOUNT"),
+    builderServiceAccount: setting(env, "KURIKO_GCP_BUILDER_SERVICE_ACCOUNT"),
+    sourcesBucket: setting(env, "KURIKO_GCP_SOURCES_BUCKET"),
+    logsBucket: setting(env, "KURIKO_GCP_BUILD_LOGS_BUCKET"),
+    toolsRepository: setting(env, "KURIKO_GCP_TOOLS_REPOSITORY"),
+    // Tools' traffic leaves through this subnet, whose network leads nowhere (security review S6).
+    toolSubnetwork: setting(env, "KURIKO_GCP_TOOLS_SUBNETWORK"),
+    // Tags on the gateway's own service, one per tool's address, made by Terraform (comma-separated).
+    toolAddressTags: setting(env, "KURIKO_TOOL_ADDRESS_TAGS").split(",").filter(Boolean),
+  });
 }

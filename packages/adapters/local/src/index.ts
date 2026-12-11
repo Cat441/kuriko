@@ -5,6 +5,7 @@ import { gunzipSync } from "node:zlib";
 import {
   NotFoundError,
   PREVIEWS_KEPT,
+  UPLOAD_HEADERS,
   type Build,
   type Builder,
   type CloudAdapter,
@@ -21,6 +22,7 @@ import { Containers, Store, docker, dockerBuild, serveTools, type RunnableRevisi
 
 export { dockerAvailable } from "./docker.ts";
 export { localDataDir } from "./data-dir.ts";
+export { fromEnv } from "./from-env.ts";
 
 /**
  * The adapter for development and CI. It models revisions, traffic and rollback exactly as a cloud
@@ -239,7 +241,7 @@ class LocalBuilder implements Builder {
     const expires = Date.now() + UPLOAD_TTL_MS;
     this.#uploads.set(sourceId, { toolId, token, expires });
     this.#save();
-    return { sourceId, url: `${base}/uploads/${sourceId}/${token}`, expiresAt: new Date(expires) };
+    return { sourceId, url: `${base}/uploads/${sourceId}/${token}`, headers: { ...UPLOAD_HEADERS }, expiresAt: new Date(expires) };
   }
 
   async uploaded(sourceId: string) {
@@ -392,6 +394,9 @@ class LocalAddresses implements ToolAddresses {
       const tag = `t-${randomBytes(4).toString("hex")}`;
       if (!taken.has(tag)) return tag;
     }
+  }
+  isToolHost(host: string) {
+    return /^t-[0-9a-f]{8}\./i.test(host);
   }
 }
 

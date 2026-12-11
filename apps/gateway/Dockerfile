@@ -10,6 +10,7 @@ COPY packages/db/package.json packages/db/
 COPY packages/adapters/core/package.json packages/adapters/core/
 COPY packages/adapters/local/package.json packages/adapters/local/
 COPY packages/adapters/gcp/package.json packages/adapters/gcp/
+COPY packages/adapters/azure/package.json packages/adapters/azure/
 RUN npm ci --omit=dev --workspace=@kuriko/gateway --include-workspace-root=false --ignore-scripts --no-audit --no-fund
 
 # The UI kit tools import from ./_kuriko/ui/ (packages/ui-kit), built here so the image serves it.

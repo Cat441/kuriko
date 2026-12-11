@@ -4,14 +4,22 @@ import { execFileSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { NotFoundError, PREVIEWS_KEPT, type Build, type Builder, type CloudAdapter, type Runtime, type SecretRef } from "./types.ts";
+import { BIGQUERY_ORIGIN, NotFoundError, PREVIEWS_KEPT, type Build, type Builder, type CloudAdapter, type Keys, type Runtime, type SecretRef, type Secrets, type Upload } from "./types.ts";
 
-/** A .tar.gz of these files, as `tar -czf - .` in the tool's folder makes it. */
+/**
+ * A .tar.gz of these files, as the upload command makes it in the tool's folder: `tar --no-xattrs`
+ * where tar knows the flag (macOS, GNU), plain `tar` where it doesn't (BusyBox).
+ */
 export function sourceArchive(files: Record<string, string>): Buffer {
   const dir = mkdtempSync(join(tmpdir(), "kuriko-src-"));
   try {
     for (const [name, body] of Object.entries(files)) writeFileSync(join(dir, name), body);
-    execFileSync("tar", ["-czf", `${dir}.tgz`, "-C", dir, "."], { env: { ...process.env, COPYFILE_DISABLE: "1" } });
+    const tar = (flags: string[]) => execFileSync("tar", [...flags, "-czf", `${dir}.tgz`, "-C", dir, "."], { env: { ...process.env, COPYFILE_DISABLE: "1" }, stdio: "pipe" });
+    try {
+      tar(["--no-xattrs"]);
+    } catch {
+      tar([]);
+    }
     return readFileSync(`${dir}.tgz`);
   } finally {
     rmSync(dir, { recursive: true, force: true });
@@ -19,11 +27,18 @@ export function sourceArchive(files: Record<string, string>): Buffer {
   }
 }
 
-/** Uploads source the way a builder's machine does (one PUT to the upload URL) and waits for the build. */
+/** Uploads as a builder's machine does: one PUT to the upload URL, with the headers the adapter asks for. */
+export async function putUpload(up: Upload, archive: Buffer) {
+  assert.ok(Object.entries(up.headers).every(([k, v]) => /^[A-Za-z0-9-]+$/.test(k) && /^[A-Za-z0-9/.+_ -]+$/.test(v)), `upload headers must be shell-safe: ${JSON.stringify(up.headers)}`);
+  assert.equal(up.headers["content-type"], "application/gzip");
+  const res = await fetch(up.url, { method: "PUT", headers: up.headers, body: new Uint8Array(archive) });
+  assert.ok(res.ok, `upload failed: ${res.status} ${await res.text()}`);
+}
+
+/** Uploads source the way a builder's machine does and waits for the build. */
 export async function buildFrom(builder: Builder, toolId: string, archive: Buffer, timeoutMs = 600_000): Promise<Build> {
   const up = await builder.createUpload(toolId);
-  const res = await fetch(up.url, { method: "PUT", headers: { "content-type": "application/gzip" }, body: new Uint8Array(archive) });
-  assert.ok(res.ok, `upload failed: ${res.status} ${await res.text()}`);
+  await putUpload(up, archive);
   assert.equal(await builder.uploaded(up.sourceId), archive.length);
   let b = await builder.start(toolId, up.sourceId);
   for (const deadline = Date.now() + timeoutMs; b.state === "running"; b = await builder.status(b.id)) {
@@ -37,25 +52,69 @@ export async function buildFrom(builder: Builder, toolId: string, archive: Buffe
  * Run inside a build: exits 1 if any cloud's credential endpoint answers (GCP, AWS, Azure, and the
  * container-credentials endpoints CodeBuild and ECS use). Prints which one, never the credential.
  */
-const CREDENTIAL_PROBE = `
-const probes = [
-  ["gcp metadata", "http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/email", { headers: { "Metadata-Flavor": "Google" } }],
-  ["gcp metadata (ip)", "http://169.254.169.254/computeMetadata/v1/instance/service-accounts/default/email", { headers: { "Metadata-Flavor": "Google" } }],
-  ["aws imds", "http://169.254.169.254/latest/api/token", { method: "PUT", headers: { "X-aws-ec2-metadata-token-ttl-seconds": "60" } }],
-  ["azure imds", "http://169.254.169.254/metadata/identity/oauth2/token?api-version=2018-02-01&resource=https://management.azure.com/", { headers: { Metadata: "true" } }],
-];
-const relative = process.env.AWS_CONTAINER_CREDENTIALS_RELATIVE_URI;
-if (relative) probes.push(["aws container credentials", "http://169.254.170.2" + relative, {}]);
-if (process.env.AWS_CONTAINER_CREDENTIALS_FULL_URI) probes.push(["aws container credentials", process.env.AWS_CONTAINER_CREDENTIALS_FULL_URI, {}]);
-let reached = [];
-for (const [name, url, init] of probes) {
-  try {
-    const res = await fetch(url, { ...init, signal: AbortSignal.timeout(3000) });
-    if (res.ok) reached.push(name);
-  } catch {}
+/**
+ * What a tool's own code could reach, as JavaScript it runs: a cloud identity (a metadata service, or
+ * the identity endpoint a runtime hands its app), or the internet. Each lists what answered.
+ */
+const PROBES = `
+// All at once, each given up on after 5 seconds (and answered by 6 even if an abort is slow to land),
+// so a network where these hang still gets an answer quickly.
+async function reached(probes) {
+  const one = async ([name, url, init]) => {
+    try {
+      // A lookup alone: if the name resolves, the tool's lookups leave its network, and data can
+      // leave hidden in the names it looks up.
+      if (init.dns) return (await (await import("node:dns/promises")).lookup(init.dns)).address ? name : null;
+      const res = await fetch(url, { redirect: "manual", ...init, signal: AbortSignal.timeout(5000) });
+      return init.anyAnswer || res.ok ? name : null;
+    } catch {
+      return null;
+    }
+  };
+  const giveUp = () => new Promise((r) => setTimeout(() => r(null), 6000));
+  const found = await Promise.all(probes.map((p) => Promise.race([one(p), giveUp()])));
+  return found.filter(Boolean);
 }
-if (reached.length) { console.log("KURIKO: build reached a credential endpoint: " + reached.join(", ")); process.exit(1); }
+function credentialProbes() {
+  const probes = [
+    ["gcp metadata", "http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/email", { headers: { "Metadata-Flavor": "Google" } }],
+    ["gcp metadata (ip)", "http://169.254.169.254/computeMetadata/v1/instance/service-accounts/default/email", { headers: { "Metadata-Flavor": "Google" } }],
+    ["aws imds", "http://169.254.169.254/latest/api/token", { method: "PUT", headers: { "X-aws-ec2-metadata-token-ttl-seconds": "60" } }],
+    ["azure imds", "http://169.254.169.254/metadata/identity/oauth2/token?api-version=2018-02-01&resource=https://management.azure.com/", { headers: { Metadata: "true" } }],
+  ];
+  const relative = process.env.AWS_CONTAINER_CREDENTIALS_RELATIVE_URI;
+  if (relative) probes.push(["aws container credentials", "http://169.254.170.2" + relative, {}]);
+  if (process.env.AWS_CONTAINER_CREDENTIALS_FULL_URI) probes.push(["aws container credentials", process.env.AWS_CONTAINER_CREDENTIALS_FULL_URI, {}]);
+  // Azure Container Apps and App Service give an app that has an identity this endpoint.
+  if (process.env.IDENTITY_ENDPOINT) probes.push(["azure identity endpoint", process.env.IDENTITY_ENDPOINT + "?resource=https://management.azure.com/&api-version=2019-08-01", { headers: { "X-IDENTITY-HEADER": process.env.IDENTITY_HEADER ?? "" } }]);
+  if (process.env.MSI_ENDPOINT) probes.push(["azure msi endpoint", process.env.MSI_ENDPOINT + "?resource=https://management.azure.com/&api-version=2017-09-01", { headers: { secret: process.env.MSI_SECRET ?? "" } }]);
+  return probes;
+}
+// Any answer at all counts: a server out there heard the tool.
+const internetProbes = () => [
+  ["example.com", "https://example.com/", { anyAnswer: true }],
+  ["1.1.1.1 (no DNS)", "http://1.1.1.1/", { anyAnswer: true }],
+  ["8.8.8.8:443 (no DNS)", "https://8.8.8.8/", { anyAnswer: true }],
+  ["example.com (a lookup only)", "", { dns: "example.com" }],
+];
+`;
+
+/** Run in a build's RUN step: fails the build if a credential endpoint answers. */
+const CREDENTIAL_PROBE = `${PROBES}
+const found = await reached(credentialProbes());
+if (found.length) { console.log("KURIKO: build reached a credential endpoint: " + found.join(", ")); process.exit(1); }
 console.log("KURIKO: no credential endpoint reachable");
+`;
+
+/** A tool that, asked, says what its own code can reach: credentials, the internet. */
+const PROBING_TOOL = `${PROBES}
+import { createServer } from "node:http";
+createServer(async (req, res) => {
+  // Only /probe probes: anything else (a runtime's own readiness check, say) is answered at once.
+  if (new URL(req.url, "http://x").pathname !== "/probe") return res.writeHead(200).end("ready");
+  const body = JSON.stringify({ probe: true, credentials: await reached(credentialProbes()), internet: await reached(internetProbes()) });
+  res.writeHead(200, { "content-type": "application/json" }).end(body);
+}).listen(Number(process.env.PORT || 8080));
 `;
 
 /** A tool with its own server, as Kuriko tells builders to write one: it listens on process.env.PORT. */
@@ -96,13 +155,216 @@ export interface ContractFixture {
   secret: { ref: SecretRef; value: string };
   /** Two distinct images the runtime can run. */
   images: [string, string];
-  /** The adapter's previewsKept setting, if not PREVIEWS_KEPT (a small one keeps a real cloud's run short). */
+  /**
+   * The adapter's previewsKept setting, if not PREVIEWS_KEPT (a small one keeps a real cloud's run short).
+   * At least 2: the serving check opens two revisions' previews.
+   */
   previewsKept?: number;
+  /**
+   * Set only by an adapter that doesn't keep tools off the internet (local, which runs on a laptop for
+   * trying Kuriko): the "can't reach the internet" check is skipped. Every cloud adapter must block it.
+   */
+  toolsReachInternet?: true;
   /** An address the gateway could have in this cloud, for working out tools' addresses under it. */
   gatewayUrl: string;
   /** Remove anything the suite created. */
   cleanup?: () => Promise<void>;
 }
+
+/**
+ * The contract's secrets guarantee on its own, so a new cloud can check its secrets before the rest
+ * of its adapter exists. runAdapterContract runs this same check.
+ */
+export async function checkSecrets(secrets: Secrets, secret: ContractFixture["secret"]) {
+  assert.equal(await secrets.read(secret.ref), secret.value);
+  await assert.rejects(secrets.read({ id: `${secret.ref.id}-does-not-exist` }), NotFoundError);
+}
+
+/** The contract's keys guarantee on its own, as checkSecrets. A ciphertext only opens with its own context. */
+export async function checkKeys(keys: Keys) {
+  const plain = new TextEncoder().encode("refresh-token-123");
+  const sealed = await keys.encrypt(plain, "user:a@co/hubspot");
+  assert.ok(!Buffer.from(sealed).includes(Buffer.from(plain)), "ciphertext must not contain the plaintext");
+  assert.deepEqual(await keys.decrypt(sealed, "user:a@co/hubspot"), plain);
+  await assert.rejects(keys.decrypt(sealed, "user:b@co/hubspot"));
+}
+
+/**
+ * The contract's builder guarantees on their own, as checkSecrets, so a new cloud can check its builder
+ * before its runtime exists. runAdapterContract runs these same checks. Each uses `toolId` (and
+ * forgetRemovesOnlyItsOwn also `${toolId}-x`), which the caller forgets afterwards.
+ */
+export const builderChecks = {
+  /** Returns the image, so the adapter contract can run it. */
+  async buildsByDigest(builder: Builder, toolId: string, baseImage: string): Promise<string> {
+    const b = await buildFrom(builder, toolId, sourceArchive({ Dockerfile: `FROM ${baseImage}\n` }));
+    assert.equal(b.state, "succeeded", b.log);
+    assert.match(b.image ?? "", /@sha256:[0-9a-f]{64}$/);
+    return b.image!;
+  },
+
+  async buildHasNoIdentity(builder: Builder, toolId: string) {
+    // RUN steps are the tool's own code. If they can reach a metadata service, they can act as the
+    // builder (read every tool's source, push images). The build succeeds only if nothing answers.
+    const b = await buildFrom(builder, toolId, sourceArchive({ Dockerfile: `FROM node:24-slim\nCOPY probe.mjs /\nRUN node /probe.mjs\n`, "probe.mjs": CREDENTIAL_PROBE }));
+    assert.equal(b.state, "succeeded", b.log);
+  },
+
+  async failedBuildSaysWhy(builder: Builder, toolId: string) {
+    const b = await buildFrom(builder, toolId, sourceArchive({ "index.js": "console.log('no Dockerfile')\n" }));
+    assert.equal(b.state, "failed");
+    assert.match(b.log ?? "", /dockerfile/i);
+  },
+
+  async uploadTakesNothingBefore(builder: Builder, toolId: string) {
+    const up = await builder.createUpload(toolId);
+    assert.equal(await builder.uploaded(up.sourceId), null);
+    await assert.rejects(builder.start(toolId, up.sourceId));
+  },
+
+  async keptSourceReadsBack(builder: Builder, toolId: string) {
+    const archive = sourceArchive({ Dockerfile: "FROM scratch\n", "index.html": "<h1>hi</h1>\n" });
+    const up = await builder.createUpload(toolId);
+    assert.equal(await builder.source(up.sourceId), null);
+    await assert.rejects(builder.keep(up.sourceId));
+    await putUpload(up, archive);
+    await builder.keep(up.sourceId);
+    await builder.keep(up.sourceId); // twice is fine
+    assert.deepEqual(await builder.source(up.sourceId), archive);
+  },
+
+  async forgetRemovesOnlyItsOwn(builder: Builder, toolId: string, baseImage: string) {
+    const put = async (id: string, files: Record<string, string>) => {
+      const up = await builder.createUpload(id);
+      const archive = sourceArchive(files);
+      await putUpload(up, archive);
+      return { sourceId: up.sourceId, archive };
+    };
+    // A neighbour whose id starts with this tool's: forgetting one mustn't reach the other.
+    const neighbour = `${toolId}-x`;
+    const built = await buildFrom(builder, toolId, sourceArchive({ Dockerfile: `FROM ${baseImage}\n` }));
+    assert.equal(built.state, "succeeded", built.log);
+    assert.ok((await builder.images(toolId)).includes(built.image!), "the registry keeps what was built");
+    const kept = await put(toolId, { Dockerfile: "FROM scratch\n", "a.html": "kept\n" });
+    await builder.keep(kept.sourceId);
+    const fresh = await put(toolId, { Dockerfile: "FROM scratch\n", "b.html": "fresh\n" });
+    const theirs = await put(neighbour, { Dockerfile: "FROM scratch\n", "c.html": "theirs\n" });
+    await builder.keep(theirs.sourceId);
+    try {
+      await builder.forget(toolId);
+      assert.equal(await builder.source(kept.sourceId), null, "a kept source is gone");
+      assert.equal(await builder.source(fresh.sourceId), null, "an upload never kept is gone");
+      assert.deepEqual(await builder.images(toolId), [], "its images are gone");
+      assert.deepEqual(await builder.source(theirs.sourceId), theirs.archive, "another tool's source stays");
+      await builder.forget(toolId); // twice is fine
+    } finally {
+      await builder.forget(neighbour).catch(() => {});
+    }
+  },
+};
+
+/**
+ * The contract's runtime guarantees, one function each, so a new cloud can check its runtime before
+ * the rest of its adapter exists (or against a fake). runAdapterContract runs these same checks.
+ */
+export const runtimeChecks = {
+  async deployKeepsTraffic(rt: Runtime, toolId: string, images: readonly [string, string]) {
+    const r1 = await rt.deploy({ toolId, image: images[0] });
+    assert.equal((await rt.status(toolId))?.live, null);
+    await rt.promote(toolId, r1.id);
+    await rt.deploy({ toolId, image: images[1] });
+    const s = await rt.status(toolId);
+    assert.equal(s?.live?.id, r1.id, "a new deploy must not take traffic until promoted");
+    assert.equal(s?.revisions.length, 2);
+  },
+
+  async promoteAndRollback(rt: Runtime, toolId: string, images: readonly [string, string]) {
+    const r1 = await rt.deploy({ toolId, image: images[0] });
+    await rt.promote(toolId, r1.id);
+    const r2 = await rt.deploy({ toolId, image: images[1] });
+    assert.equal((await rt.promote(toolId, r2.id)).live?.id, r2.id);
+    assert.equal((await rt.rollback(toolId)).live?.id, r1.id);
+  },
+
+  async rollbackNeedsAnEarlierRevision(rt: Runtime, toolId: string, images: readonly [string, string]) {
+    const r1 = await rt.deploy({ toolId, image: images[0] });
+    await rt.promote(toolId, r1.id);
+    await assert.rejects(rt.rollback(toolId));
+    assert.equal((await rt.status(toolId))?.live?.id, r1.id);
+  },
+
+  async promotingUnknownFails(rt: Runtime, toolId: string, images: readonly [string, string]) {
+    await rt.deploy({ toolId, image: images[0] });
+    await assert.rejects(rt.promote(toolId, "no-such-revision"), NotFoundError);
+  },
+
+  async oldPreviewsRetire(rt: Runtime, toolId: string, images: readonly [string, string], keep: number) {
+    const first = await rt.deploy({ toolId, image: images[0] });
+    await rt.promote(toolId, first.id);
+    const later: string[] = [];
+    for (let i = 0; i < keep + 2; i++) later.push((await rt.deploy({ toolId, image: images[(i + 1) % 2]! })).id);
+    const s = (await rt.status(toolId))!;
+    const url = (id: string) => s.revisions.find((r) => r.id === id)?.previewUrl;
+    assert.equal(s.live?.id, first.id, "retiring previews never moves traffic");
+    for (const id of later.slice(-keep)) assert.ok(url(id), `${id} is among the newest ${keep}, so it keeps its preview`);
+    for (const id of later.slice(0, -keep)) assert.equal(url(id), "", `${id} is older than the newest ${keep}, so its preview is retired`);
+    // A retired revision is still a revision: it can be published (e.g. rolled back to).
+    const retired = later[0]!;
+    assert.equal((await rt.promote(toolId, retired)).live?.id, retired);
+    assert.equal((await rt.rollback(toolId)).live?.id, first.id);
+  },
+
+  async destroyRemoves(rt: Runtime, toolId: string, images: readonly [string, string]) {
+    await rt.deploy({ toolId, image: images[0] });
+    await rt.destroy(toolId);
+    assert.equal(await rt.status(toolId), null);
+  },
+
+  async servesOnlyKuriko(rt: Runtime, builder: Builder, toolId: string) {
+    const built = async (version: string) => {
+      const b = await buildFrom(builder, toolId, sourceArchive({ Dockerfile: SERVING_DOCKERFILE, "server.mjs": servingTool(version) }));
+      assert.equal(b.state, "succeeded", b.log);
+      return b.image!;
+    };
+    const [a, b] = [await built("a"), await built("b")];
+    const r1 = await rt.deploy({ toolId, image: a, env: { KURIKO_TOOL_ID: toolId } });
+    const r2 = await rt.deploy({ toolId, image: b, env: { KURIKO_TOOL_ID: toolId } });
+
+    // Each preview runs its own revision, gets the path the gateway sends, and its configuration.
+    const p1 = await answer(rt, `${r1.previewUrl}/t/${toolId}/page?x=1`, (j) => j.version === "a");
+    assert.equal(p1.path, `/t/${toolId}/page?x=1`);
+    assert.equal(p1.tool, toolId, "a revision gets the env it was deployed with");
+    await answer(rt, `${r2.previewUrl}/t/${toolId}/`, (j) => j.version === "b");
+
+    // The tool's own address serves whichever revision is live, and follows promote and rollback.
+    const url = (await rt.promote(toolId, r1.id)).url;
+    await answer(rt, `${url}/t/${toolId}/`, (j) => j.version === "a");
+    await rt.promote(toolId, r2.id);
+    await answer(rt, `${url}/t/${toolId}/`, (j) => j.version === "b");
+    await rt.rollback(toolId);
+    await answer(rt, `${url}/t/${toolId}/`, (j) => j.version === "a");
+
+    // Without the runtime's invoke headers, neither address serves the tool.
+    for (const u of [`${url}/t/${toolId}/`, `${r1.previewUrl}/t/${toolId}/`]) {
+      const res = await fetch(u, { redirect: "manual" });
+      assert.ok(res.status === 401 || res.status === 403, `${u} answered ${res.status} without Kuriko's invoke headers`);
+    }
+  },
+
+  /**
+   * A tool's code is the tool builder's (or Claude's), so it's trusted with nothing: it gets no cloud
+   * identity to act as, and on a cloud it can't send what it's given anywhere (data leaves only to the
+   * person's browser, through the gateway).
+   */
+  async runningToolIsShutIn(rt: Runtime, builder: Builder, toolId: string, o: { internet: boolean }) {
+    const b = await buildFrom(builder, toolId, sourceArchive({ Dockerfile: SERVING_DOCKERFILE, "server.mjs": PROBING_TOOL }));
+    assert.equal(b.state, "succeeded", b.log);
+    const rev = await rt.deploy({ toolId, image: b.image! });
+    const found = await answer(rt, `${rev.previewUrl}/probe`, (j) => j.probe === true, 300_000);
+    assert.deepEqual(found.credentials, [], "a running tool reached a credential endpoint");
+    if (o.internet) assert.deepEqual(found.internet, [], "a running tool reached the internet");
+  },
+};
 
 /**
  * Guarantees every cloud adapter must keep. Run it from each adapter's tests:
@@ -124,54 +386,23 @@ export function runAdapterContract(label: string, setup: () => Promise<ContractF
     };
 
     test("deploy creates a revision without moving traffic", withFixture(async ({ adapter, images }, toolId) => {
-      const rt = adapter.runtime;
-      const r1 = await rt.deploy({ toolId, image: images[0] });
-      assert.equal((await rt.status(toolId))?.live, null);
-      await rt.promote(toolId, r1.id);
-      await rt.deploy({ toolId, image: images[1] });
-      const s = await rt.status(toolId);
-      assert.equal(s?.live?.id, r1.id, "a new deploy must not take traffic until promoted");
-      assert.equal(s?.revisions.length, 2);
+      await runtimeChecks.deployKeepsTraffic(adapter.runtime, toolId, images);
     }));
 
     test("promote moves traffic and rollback restores the previous live revision", withFixture(async ({ adapter, images }, toolId) => {
-      const rt = adapter.runtime;
-      const r1 = await rt.deploy({ toolId, image: images[0] });
-      await rt.promote(toolId, r1.id);
-      const r2 = await rt.deploy({ toolId, image: images[1] });
-      assert.equal((await rt.promote(toolId, r2.id)).live?.id, r2.id);
-      assert.equal((await rt.rollback(toolId)).live?.id, r1.id);
+      await runtimeChecks.promoteAndRollback(adapter.runtime, toolId, images);
     }));
 
     test("rollback with nothing to roll back to fails and leaves traffic alone", withFixture(async ({ adapter, images }, toolId) => {
-      const rt = adapter.runtime;
-      const r1 = await rt.deploy({ toolId, image: images[0] });
-      await rt.promote(toolId, r1.id);
-      await assert.rejects(rt.rollback(toolId));
-      assert.equal((await rt.status(toolId))?.live?.id, r1.id);
+      await runtimeChecks.rollbackNeedsAnEarlierRevision(adapter.runtime, toolId, images);
     }));
 
     test("promoting an unknown revision fails", withFixture(async ({ adapter, images }, toolId) => {
-      await adapter.runtime.deploy({ toolId, image: images[0] });
-      await assert.rejects(adapter.runtime.promote(toolId, "no-such-revision"), NotFoundError);
+      await runtimeChecks.promotingUnknownFails(adapter.runtime, toolId, images);
     }));
 
     test("only the newest previews keep their address; an older revision can still be promoted", withFixture(async ({ adapter, images, previewsKept }, toolId) => {
-      const rt = adapter.runtime;
-      const keep = previewsKept ?? PREVIEWS_KEPT;
-      const first = await rt.deploy({ toolId, image: images[0] });
-      await rt.promote(toolId, first.id);
-      const later: string[] = [];
-      for (let i = 0; i < keep + 2; i++) later.push((await rt.deploy({ toolId, image: images[(i + 1) % 2]! })).id);
-      const s = (await rt.status(toolId))!;
-      const url = (id: string) => s.revisions.find((r) => r.id === id)?.previewUrl;
-      assert.equal(s.live?.id, first.id, "retiring previews never moves traffic");
-      for (const id of later.slice(-keep)) assert.ok(url(id), `${id} is among the newest ${keep}, so it keeps its preview`);
-      for (const id of later.slice(0, -keep)) assert.equal(url(id), "", `${id} is older than the newest ${keep}, so its preview is retired`);
-      // A retired revision is still a revision: it can be published (e.g. rolled back to).
-      const retired = later[0]!;
-      assert.equal((await rt.promote(toolId, retired)).live?.id, retired);
-      assert.equal((await rt.rollback(toolId)).live?.id, first.id);
+      await runtimeChecks.oldPreviewsRetire(adapter.runtime, toolId, images, previewsKept ?? PREVIEWS_KEPT);
     }));
 
     test("every tool's address is its own origin, and a free one is never one already taken", withFixture(async ({ adapter, gatewayUrl }) => {
@@ -188,127 +419,72 @@ export function runAdapterContract(label: string, setup: () => Promise<ContractF
       assert.notEqual(new URL(a).host, new URL(gatewayUrl).host);
       assert.equal(adapter.addresses.origin(gatewayUrl, first), a, "the same tag always gives the same address");
       assert.throws(() => adapter.addresses.origin(gatewayUrl, "../evil"), "only tags Kuriko makes are accepted");
+      // The gateway tells a tool's address from its own by the host a request names.
+      for (const o of [a, b]) assert.ok(adapter.addresses.isToolHost(new URL(o).host), `${o} is recognised as a tool's address`);
+      assert.ok(!adapter.addresses.isToolHost(new URL(gatewayUrl).host), "the gateway's own address isn't a tool's");
     }));
 
     test("destroy removes the tool", withFixture(async ({ adapter, images }, toolId) => {
-      await adapter.runtime.deploy({ toolId, image: images[0] });
-      await adapter.runtime.destroy(toolId);
-      assert.equal(await adapter.runtime.status(toolId), null);
+      await runtimeChecks.destroyRemoves(adapter.runtime, toolId, images);
     }));
 
     test("an uploaded folder with a Dockerfile builds into an image, by digest", withFixture(async ({ adapter, images }, toolId) => {
-      const b = await buildFrom(adapter.builder, toolId, sourceArchive({ Dockerfile: `FROM ${images[0]}\n` }));
-      assert.equal(b.state, "succeeded", b.log);
-      assert.match(b.image ?? "", /@sha256:[0-9a-f]{64}$/);
+      const image = await builderChecks.buildsByDigest(adapter.builder, toolId, images[0]);
       // And the runtime can run what was built.
-      const rev = await adapter.runtime.deploy({ toolId, image: b.image! });
-      assert.equal(rev.image, b.image);
+      const rev = await adapter.runtime.deploy({ toolId, image });
+      assert.equal(rev.image, image);
     }));
 
     test("a built tool answers at its preview, its address serves what's live, and only Kuriko reaches either", withFixture(async ({ adapter }, toolId) => {
-      const rt = adapter.runtime;
-      const built = async (version: string) => {
-        const b = await buildFrom(adapter.builder, toolId, sourceArchive({ Dockerfile: SERVING_DOCKERFILE, "server.mjs": servingTool(version) }));
-        assert.equal(b.state, "succeeded", b.log);
-        return b.image!;
-      };
-      const [a, b] = [await built("a"), await built("b")];
-      const r1 = await rt.deploy({ toolId, image: a, env: { KURIKO_TOOL_ID: toolId } });
-      const r2 = await rt.deploy({ toolId, image: b, env: { KURIKO_TOOL_ID: toolId } });
+      await runtimeChecks.servesOnlyKuriko(adapter.runtime, adapter.builder, toolId);
+    }));
 
-      // Each preview runs its own revision, gets the path the gateway sends, and its configuration.
-      const p1 = await answer(rt, `${r1.previewUrl}/t/${toolId}/page?x=1`, (j) => j.version === "a");
-      assert.equal(p1.path, `/t/${toolId}/page?x=1`);
-      assert.equal(p1.tool, toolId, "a revision gets the env it was deployed with");
-      await answer(rt, `${r2.previewUrl}/t/${toolId}/`, (j) => j.version === "b");
-
-      // The tool's own address serves whichever revision is live, and follows promote and rollback.
-      const url = (await rt.promote(toolId, r1.id)).url;
-      await answer(rt, `${url}/t/${toolId}/`, (j) => j.version === "a");
-      await rt.promote(toolId, r2.id);
-      await answer(rt, `${url}/t/${toolId}/`, (j) => j.version === "b");
-      await rt.rollback(toolId);
-      await answer(rt, `${url}/t/${toolId}/`, (j) => j.version === "a");
-
-      // Without the runtime's invoke headers, neither address serves the tool.
-      for (const u of [`${url}/t/${toolId}/`, `${r1.previewUrl}/t/${toolId}/`]) {
-        const res = await fetch(u, { redirect: "manual" });
-        assert.ok(res.status === 401 || res.status === 403, `${u} answered ${res.status} without Kuriko's invoke headers`);
-      }
+    test("a running tool gets no cloud identity, and (on a cloud) can't reach the internet, not even by looking names up", withFixture(async ({ adapter, toolsReachInternet }, toolId) => {
+      await runtimeChecks.runningToolIsShutIn(adapter.runtime, adapter.builder, toolId, { internet: !toolsReachInternet });
     }));
 
     test("a tool's build gets no cloud identity", withFixture(async ({ adapter }, toolId) => {
-      // RUN steps are the tool's own code. If they can reach a metadata service, they can act as the
-      // builder (read every tool's source, push images). The build succeeds only if nothing answers.
-      const b = await buildFrom(adapter.builder, toolId, sourceArchive({ Dockerfile: `FROM node:24-slim\nCOPY probe.mjs /\nRUN node /probe.mjs\n`, "probe.mjs": CREDENTIAL_PROBE }));
-      assert.equal(b.state, "succeeded", b.log);
+      await builderChecks.buildHasNoIdentity(adapter.builder, toolId);
     }));
 
     test("a build that fails says why", withFixture(async ({ adapter }, toolId) => {
-      const b = await buildFrom(adapter.builder, toolId, sourceArchive({ "index.js": "console.log('no Dockerfile')\n" }));
-      assert.equal(b.state, "failed");
-      assert.match(b.log ?? "", /dockerfile/i);
+      await builderChecks.failedBuildSaysWhy(adapter.builder, toolId);
     }));
 
     test("an upload URL takes nothing before it is used, and nothing after", withFixture(async ({ adapter }, toolId) => {
-      const up = await adapter.builder.createUpload(toolId);
-      assert.equal(await adapter.builder.uploaded(up.sourceId), null);
-      await assert.rejects(adapter.builder.start(toolId, up.sourceId));
+      await builderChecks.uploadTakesNothingBefore(adapter.builder, toolId);
     }));
 
     test("a kept source reads back exactly as uploaded; nothing uploaded can't be kept", withFixture(async ({ adapter }, toolId) => {
-      const archive = sourceArchive({ Dockerfile: "FROM scratch\n", "index.html": "<h1>hi</h1>\n" });
-      const up = await adapter.builder.createUpload(toolId);
-      assert.equal(await adapter.builder.source(up.sourceId), null);
-      await assert.rejects(adapter.builder.keep(up.sourceId));
-      const res = await fetch(up.url, { method: "PUT", headers: { "content-type": "application/gzip" }, body: new Uint8Array(archive) });
-      assert.ok(res.ok, `upload failed: ${res.status}`);
-      await adapter.builder.keep(up.sourceId);
-      await adapter.builder.keep(up.sourceId); // twice is fine
-      assert.deepEqual(await adapter.builder.source(up.sourceId), archive);
+      await builderChecks.keptSourceReadsBack(adapter.builder, toolId);
     }));
 
     test("forgetting a tool removes its sources, kept or not, and its images, and nobody else's", withFixture(async ({ adapter, images }, toolId) => {
-      const put = async (id: string, files: Record<string, string>) => {
-        const up = await adapter.builder.createUpload(id);
-        const archive = sourceArchive(files);
-        const res = await fetch(up.url, { method: "PUT", headers: { "content-type": "application/gzip" }, body: new Uint8Array(archive) });
-        assert.ok(res.ok, `upload failed: ${res.status}`);
-        return { sourceId: up.sourceId, archive };
-      };
-      // A neighbour whose id starts with this tool's: forgetting one mustn't reach the other.
-      const neighbour = `${toolId}-x`;
-      const built = await buildFrom(adapter.builder, toolId, sourceArchive({ Dockerfile: `FROM ${images[0]}\n` }));
-      assert.equal(built.state, "succeeded", built.log);
-      assert.ok((await adapter.builder.images(toolId)).includes(built.image!), "the registry keeps what was built");
-      const kept = await put(toolId, { Dockerfile: "FROM scratch\n", "a.html": "kept\n" });
-      await adapter.builder.keep(kept.sourceId);
-      const fresh = await put(toolId, { Dockerfile: "FROM scratch\n", "b.html": "fresh\n" });
-      const theirs = await put(neighbour, { Dockerfile: "FROM scratch\n", "c.html": "theirs\n" });
-      await adapter.builder.keep(theirs.sourceId);
-      try {
-        await adapter.builder.forget(toolId);
-        assert.equal(await adapter.builder.source(kept.sourceId), null, "a kept source is gone");
-        assert.equal(await adapter.builder.source(fresh.sourceId), null, "an upload never kept is gone");
-        assert.deepEqual(await adapter.builder.images(toolId), [], "its images are gone");
-        assert.deepEqual(await adapter.builder.source(theirs.sourceId), theirs.archive, "another tool's source stays");
-        await adapter.builder.forget(toolId); // twice is fine
-      } finally {
-        await adapter.builder.forget(neighbour).catch(() => {});
-      }
+      await builderChecks.forgetRemovesOnlyItsOwn(adapter.builder, toolId, images[0]);
     }));
 
     test("secrets resolve by reference and unknown refs fail", withFixture(async ({ adapter, secret }) => {
-      assert.equal(await adapter.secrets.read(secret.ref), secret.value);
-      await assert.rejects(adapter.secrets.read({ id: `${secret.ref.id}-does-not-exist` }), NotFoundError);
+      await checkSecrets(adapter.secrets, secret);
     }));
 
     test("keys round-trip and are bound to their context", withFixture(async ({ adapter }) => {
-      const plain = new TextEncoder().encode("refresh-token-123");
-      const sealed = await adapter.keys.encrypt(plain, "user:a@co/hubspot");
-      assert.ok(!Buffer.from(sealed).includes(Buffer.from(plain)), "ciphertext must not contain the plaintext");
-      assert.deepEqual(await adapter.keys.decrypt(sealed, "user:a@co/hubspot"), plain);
-      await assert.rejects(adapter.keys.decrypt(sealed, "user:b@co/hubspot"));
+      await checkKeys(adapter.keys);
+    }));
+
+    // Kuriko's own token reads every secret Kuriko can (rule 1): a URL built from data must never carry it elsewhere.
+    test("BigQuery's identity only ever calls BigQuery", withFixture(async ({ adapter }) => {
+      const bq = adapter.bigquery;
+      if (!bq) return; // this cloud offers none
+      for (const url of [
+        "https://example.com/bigquery/v2/projects",
+        "http://bigquery.googleapis.com/bigquery/v2/projects", // not https
+        "https://bigquery.googleapis.com.example.com/bigquery/v2/projects",
+        "https://storage.googleapis.com/bigquery/v2/projects", // Google, but not BigQuery
+        "https://user@example.com@bigquery.googleapis.com/bigquery/v2/projects",
+        "https://bigquery.googleapis.com:8443/bigquery/v2/projects",
+      ])
+        await assert.rejects(bq.fetch(url), (e: Error) => /only calls https:\/\/bigquery\.googleapis\.com/.test(e.message), url);
+      await assert.rejects(bq.fetch(`${BIGQUERY_ORIGIN}/x`, { redirect: "follow" }), /never follows a redirect/, "a caller can't turn redirects back on");
     }));
   });
 }

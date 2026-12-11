@@ -23,6 +23,8 @@ if (hasDocker) {
       // Images that exist (a build's FROM pulls the first). Two names, so revisions are told apart.
       images: ["node:24-slim", "docker.io/library/node:24-slim"],
       gatewayUrl: "http://localhost:3939",
+      // Local runs tools on Docker's own network, for trying Kuriko on a laptop: they can reach the internet.
+      toolsReachInternet: true,
       cleanup: async () => {
         await adapter.close();
         rmSync(dataDir, { recursive: true, force: true });
@@ -41,7 +43,7 @@ if (hasDocker) {
         "server.mjs": `import { createServer } from "node:http";\ncreateServer((q, s) => s.end("still here")).listen(Number(process.env.PORT));\n`,
       });
       const up = await first.builder.createUpload(toolId);
-      await fetch(up.url, { method: "PUT", body: new Uint8Array(archive) });
+      await fetch(up.url, { method: "PUT", headers: up.headers, body: new Uint8Array(archive) });
       let b = await first.builder.start(toolId, up.sourceId);
       while (b.state === "running") await new Promise((r) => setTimeout(r, 500)), (b = await first.builder.status(b.id));
       assert.equal(b.state, "succeeded", b.log);
@@ -86,6 +88,14 @@ if (hasDocker) {
 } else {
   test("adapter contract: local", { skip: "Docker isn't running: the local adapter builds and runs tools with it" }, () => {});
 }
+
+test("a tool's address is its tag at the start of a localhost name, and nothing else is", () => {
+  const a = createLocalAdapter({ secrets, baseUrl: "http://127.0.0.1:9" }).addresses;
+  assert.equal(a.isToolHost(new URL(a.origin("http://localhost:3939", "t-0a1b2c3d")).host), true);
+  assert.equal(a.isToolHost("t-0A1B2C3D.localhost:3939"), true, "any case");
+  for (const host of ["", "localhost:3939", "t-0a1b2c3.localhost", "t-0a1b2c3g.localhost", "x.t-0a1b2c3d.localhost", "t-0a1b2c3d-x.localhost", "t-0a1b2c3d---gw.a.run.app"])
+    assert.equal(a.isToolHost(host), false, host);
+});
 
 test("without serve, builds are instant and addresses point at baseUrl (the test double)", async () => {
   const a = createLocalAdapter({ secrets, baseUrl: "http://127.0.0.1:9" });

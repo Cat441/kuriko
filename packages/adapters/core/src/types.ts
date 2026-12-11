@@ -62,10 +62,19 @@ export interface Runtime {
 export interface Upload {
   /** Opaque; pass it back to `uploaded` and `start`. */
   sourceId: string;
-  /** Takes one HTTP PUT of a .tar.gz of the tool's folder. */
+  /** Takes one HTTP PUT of a .tar.gz of the tool's folder, sent with `headers`. */
   url: string;
+  /**
+   * Headers the PUT must carry, as the cloud's storage requires (Azure Blob Storage, for one, refuses
+   * an upload without x-ms-blob-type). Names and values are letters, digits and `-/.+_ ` only, so
+   * they're safe to put in a shell command.
+   */
+  headers: Record<string, string>;
   expiresAt: Date;
 }
+
+/** The headers every upload sends, whatever the cloud adds. */
+export const UPLOAD_HEADERS = { "content-type": "application/gzip" } as const;
 
 export interface Build {
   id: string;
@@ -143,6 +152,32 @@ export interface ToolAddresses {
   origin(gatewayUrl: string, tag: string): string;
   /** A tag the gateway already answers at that isn't one of `taken`, or null if there's none left. */
   free(taken: ReadonlySet<string>): string | null;
+  /**
+   * Whether `host` (a request's Host, maybe with a port) has this cloud's tool address shape, so the
+   * gateway sends the request to its tools proxy. No cloud call. Only routing: the proxy still serves a
+   * tool only at the exact origin stored for it.
+   */
+  isToolHost(host: string): boolean;
+}
+
+/** The only origin a BigQueryIdentity's fetch may call. */
+export const BIGQUERY_ORIGIN = "https://bigquery.googleapis.com";
+
+/**
+ * Kuriko's own identity for reading BigQuery: no secret exists, the cloud vouches for the gateway.
+ * Whoever manages a dataset grants this identity read access in their own Terraform.
+ *
+ * Only for BigQuery, on purpose. When another warehouse reads with the install's own identity
+ * (Redshift with IAM, Fabric with a managed identity), generalise this then.
+ */
+export interface BigQueryIdentity {
+  /** The install's own project: where queries run and are billed, and datasets named without a project. */
+  project: string;
+  /**
+   * fetch, as Kuriko. Refuses any origin but BIGQUERY_ORIGIN before it gets a token, and never follows
+   * a redirect: the token can read every secret Kuriko can, so it must not reach anyone else.
+   */
+  fetch(url: string, init?: RequestInit): Promise<Response>;
 }
 
 /**
@@ -150,8 +185,11 @@ export interface ToolAddresses {
  * CloudAdapter: the gateway never runs as one.
  */
 export interface JobRun {
-  /** The cloud project (or account) the install is in. */
-  project(): Promise<string>;
+  /**
+   * The install's own secret store, where a secret named only by its name lives: the Google Cloud
+   * project's id, or the Azure Key Vault's address (https://<vault>.vault.azure.net).
+   */
+  secretStore(): Promise<string>;
   /**
    * Who started this run, as the cloud itself recorded it: never something the caller passed in.
    * Throws if it can't tell.
@@ -166,6 +204,8 @@ export interface CloudAdapter {
   builder: Builder;
   secrets: Secrets;
   keys: Keys;
+  /** Only on a cloud whose own identity BigQuery accepts (Google Cloud). */
+  bigquery?: BigQueryIdentity;
 }
 
 export class NotFoundError extends Error {

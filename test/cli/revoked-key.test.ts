@@ -49,6 +49,8 @@ test("an upgrade with a revoked key is refused, and neither the cloud nor the in
     { cmd: "gcloud", args: "^secrets versions list kuriko-release-token ", stdout: '[{"name":"v/1"}]' },
     { cmd: "gcloud", args: "^secrets versions access latest --secret=kuriko-release-token ", stdout: `kuriko_${"0".repeat(64)}` },
     // What Kuriko's registry says to a revoked key.
+    // Where it hands out tokens: no header here, so the usual /token.
+    { cmd: "fetch", args: "^GET https://registry\\.kuriko\\.dev/v2/$", status: 401 },
     { cmd: "fetch", args: "^GET https://registry\\.kuriko\\.dev/token\\?", status: 401, stdout: JSON.stringify({ errors: [{ code: "UNAUTHORIZED" }] }) },
   ];
   // No terminal here, so the question about a new key can't be asked and the run ends there.

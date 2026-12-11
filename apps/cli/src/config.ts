@@ -4,8 +4,10 @@
 import type { Warehouse } from "./warehouse.ts";
 
 export interface Answers {
-  /** Where Kuriko runs. Only Google Cloud so far. Missing in installs made before it was asked. */
-  host?: "gcp";
+  /** Where Kuriko runs. Missing in installs made before it was asked (Google Cloud). */
+  host?: "gcp" | "azure";
+  /** Where an Azure install is, and the names it uses (host "azure"). `project` is then its short name, `region` its location. */
+  azure?: AzureAnswers;
   /**
    * Where people sign in: Google Workspace (groups looked up in Workspace), or any other OIDC provider
    * (Okta, Entra, …) that puts groups in the sign-in token. Missing means Google Workspace.
@@ -60,6 +62,193 @@ export interface Answers {
    * password stays through the switch and is rotated after it. Missing means done (or never needed).
    */
   secretsRotated?: boolean;
+}
+
+export interface AzureAnswers {
+  subscription: string;
+  /** The Entra tenant people sign in with: the subscription's own. */
+  tenant: string;
+  resourceGroup: string;
+  toolsResourceGroup: string;
+  /** Kuriko's Key Vault, made by kuriko install. */
+  vault: string;
+  /** The storage account holding Terraform's state. */
+  stateAccount: string;
+  /** The Entra sign-in app's object ID, once kuriko install made it (null: registered by hand). */
+  signInApp?: string | null;
+  /** The two groups' display names, for messages (policy.yaml names them by object ID). */
+  adminsName?: string;
+  buildersName?: string;
+  /** The module's tool_address_count: only ever raised. */
+  toolAddressCount: number;
+  /** The module's data_source_secrets: the secrets policy.yaml names, which the gateway may read. */
+  dataSourceSecrets?: DataSourceSecret[];
+}
+
+/** A secret the gateway may read: by name in Kuriko's own vault, or in another vault by its resource id. */
+export interface DataSourceSecret {
+  name: string;
+  keyVaultId?: string;
+}
+
+/** The module's data_source_secrets, as main.tf writes it. */
+export function dataSourceSecretsSetting(list: readonly DataSourceSecret[]): string {
+  const items = [...list]
+    .sort((x, y) => (x.keyVaultId ?? "").localeCompare(y.keyVaultId ?? "") || x.name.localeCompare(y.name))
+    .map((s) => (s.keyVaultId ? `{ name = ${q(s.name)}, key_vault_id = ${q(s.keyVaultId)} }` : `{ name = ${q(s.name)} }`));
+  return `data_source_secrets = [${items.join(", ")}]`;
+}
+
+const SECRETS_SETTING = /^(\s*)data_source_secrets\s*=\s*\[([\s\S]*?)\]/m;
+
+/**
+ * The data_source_secrets a main.tf has, so a list someone added by hand isn't lost when the file is
+ * written again. Null if main.tf has no such setting, or one this can't read (a variable, say).
+ */
+export function readDataSourceSecrets(mainTf: string): DataSourceSecret[] | null {
+  const m = SECRETS_SETTING.exec(mainTf);
+  if (!m) return null;
+  const body = m[2]!.replace(/#.*$/gm, "");
+  const items = [...body.matchAll(/\{([^}]*)\}/g)].map((x) => x[1]!);
+  if (body.replace(/\{[^}]*\}/g, "").replace(/[\s,]/g, "")) return null;
+  const out: DataSourceSecret[] = [];
+  for (const it of items) {
+    const name = /\bname\s*=\s*"([^"]+)"/.exec(it)?.[1];
+    const vault = /\bkey_vault_id\s*=\s*"([^"]+)"/.exec(it)?.[1];
+    if (!name) return null;
+    out.push(vault ? { name, keyVaultId: vault } : { name });
+  }
+  return out;
+}
+
+/** main.tf with its data_source_secrets set to `list`, everything else in it left as it is. */
+export function withDataSourceSecrets(mainTf: string, list: readonly DataSourceSecret[]): string {
+  if (!SECRETS_SETTING.test(mainTf)) throw new Error("main.tf has no data_source_secrets setting in the Kuriko module to change.");
+  return mainTf.replace(SECRETS_SETTING, (_all, indent: string) => `${indent}${dataSourceSecretsSetting(list)}`);
+}
+
+/** An Azure install's short name: the module's rule (it makes names that must be unique across Azure from it). */
+export const isAzureName = (s: string) => /^[a-z][a-z0-9]{2,10}$/.test(s);
+
+/**
+ * The names an Azure install made from its short name uses. Registries, storage accounts, vaults and
+ * database servers need names unique across all of Azure; the rest only within the subscription.
+ */
+export function azureNames(name: string) {
+  if (!isAzureName(name)) throw new Error(`${name} isn't a short name: 3 to 11 lowercase letters and digits, starting with a letter.`);
+  return {
+    resourceGroup: `kuriko-${name}`,
+    toolsResourceGroup: `kuriko-${name}-tools`,
+    vault: `${name}-kuriko-kv`,
+    stateAccount: `${name}kurikotf`,
+    // The module's own defaults, checked before anything is made.
+    registries: [`${name}kuriko`, `${name}kurikoimages`],
+    storage: `${name}kuriko`,
+    dbServer: `${name}-kuriko`,
+  };
+}
+
+export const azureVaultId = (z: Pick<AzureAnswers, "subscription" | "resourceGroup" | "vault">) =>
+  `/subscriptions/${z.subscription}/resourceGroups/${z.resourceGroup}/providers/Microsoft.KeyVault/vaults/${z.vault}`;
+
+/** Entra's issuer for a tenant. */
+export const entraIssuer = (tenant: string) => `https://login.microsoftonline.com/${tenant}/v2.0`;
+
+/** Kuriko's registry as an Azure install's main.tf names it. */
+export interface AzureRelease {
+  registry: string;
+  repository: string;
+  username: string;
+  reportId?: string;
+}
+
+/** An Azure install's Terraform root: the Azure module, its state in the install's own storage account. */
+export function renderAzureMain(a: Answers & { azure: AzureAnswers }, moduleSource: string, release: AzureRelease): string {
+  const z = a.azure;
+  return `# Kuriko install for ${a.domain}, in Azure, written by \`kuriko install\`. Holds no secrets.
+terraform {
+  required_version = ">= 1.11"
+  backend "azurerm" {
+    subscription_id      = ${q(z.subscription)}
+    resource_group_name  = ${q(z.resourceGroup)}
+    storage_account_name = ${q(z.stateAccount)}
+    container_name       = "tfstate"
+    key                  = "kuriko.tfstate"
+    use_azuread_auth     = true
+  }
+}
+
+variable "kuriko_version" { type = string }
+# Only while kuriko upgrade moves the database first: the new release, ahead of kuriko_version.
+variable "migrate_version" {
+  type    = string
+  default = null
+}
+variable "idp_client_id" { type = string }${release.reportId ? `
+# What kuriko-web sends its daily usage report with (docs/telemetry.md). Not a secret that opens
+# anything: it can send reports, and can't pull images or be turned back into the access key.
+variable "release_report_id" { type = string }` : ""}
+# The owner database user's password, passed in by kuriko install and upgrade from Key Vault
+# (kuriko-database-url) for each run. Write-only: never in this folder or Terraform state.
+variable "db_password" {
+  type      = string
+  sensitive = true
+  ephemeral = true
+  default   = null
+}
+# Only \`kuriko destroy\` turns this off, for the one apply just before it deletes everything.
+variable "deletion_protection" {
+  type    = bool
+  default = true
+}
+
+module "kuriko" {
+  source                    = ${q(moduleSource)}
+  subscription_id           = ${q(z.subscription)}
+  name                      = ${q(a.project)}
+  location                  = ${q(a.region)}
+  resource_group_name       = ${q(z.resourceGroup)}
+  tools_resource_group_name = ${q(z.toolsResourceGroup)}
+  key_vault_id              = ${q(azureVaultId(z))}
+  db_password               = var.db_password
+  deletion_protection       = var.deletion_protection
+
+  release = {
+    version         = var.kuriko_version
+    migrate_version = var.migrate_version
+    registry        = ${q(release.registry)}
+    repository      = ${q(release.repository)}
+    username        = ${q(release.username)}${release.reportId ? `
+    report_id       = var.release_report_id` : ""}
+  }
+  idp = {
+    issuer    = ${q(entraIssuer(z.tenant))}
+    client_id = var.idp_client_id
+    domain    = ${q(a.domain)}
+  }
+
+  # Each tool's own address. Only ever raised: \`kuriko upgrade\` tops up the free ones.
+  tool_address_count = ${z.toolAddressCount}
+  # The secrets policy.yaml names for data sources: the gateway can read these and no others.
+  ${dataSourceSecretsSetting(z.dataSourceSecrets ?? [])}
+}
+
+output "web_url" { value = module.kuriko.web_url }
+output "mcp_url" { value = module.kuriko.mcp_url }
+output "idp_redirect_uri" { value = module.kuriko.idp_redirect_uri }
+output "migrate_job" { value = module.kuriko.migrate_job }
+output "tool_pull_token" { value = module.kuriko.tool_pull_token }
+`;
+}
+
+export function renderAzureTfvars(a: Pick<Answers, "idpClientId">, version: string, release: Pick<AzureRelease, "reportId">, migrateVersion?: string): string {
+  return [
+    `kuriko_version = ${q(version)}`,
+    ...(migrateVersion ? [`migrate_version = ${q(migrateVersion)}`] : []),
+    `idp_client_id  = ${q(a.idpClientId ?? "")}`,
+    ...(release.reportId ? [`release_report_id = ${q(release.reportId)}`] : []),
+    "",
+  ].join("\n");
 }
 
 export interface OidcIdp {
@@ -141,6 +330,17 @@ export function terraformNewEnough(version: string): boolean {
 }
 
 /** Kuriko's own secrets, made by the CLI (never Terraform, so never in its state). */
+/**
+ * A database URL on Azure: the server's private address (only Kuriko's network resolves it), always
+ * over TLS. The owner is kuriko, as Terraform makes it; each app has its own role.
+ */
+export function azureDatabaseUrl(server: string, role: string, password: string) {
+  if (!/^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$/.test(server)) throw new Error(`Not a database server's name: ${server}`);
+  if (!/^[a-z_]+$/.test(role)) throw new Error(`Not a role name: ${role}`);
+  if (!/^[A-Za-z0-9]{32,}$/.test(password)) throw new Error("A database password must be 32+ letters and digits");
+  return `postgres://${role}:${password}@${server}.postgres.database.azure.com:5432/kuriko?sslmode=require`;
+}
+
 export const DATABASE_URL_SECRET = "kuriko-database-url";
 export const AUTH_SECRET = "kuriko-auth-secret";
 
@@ -206,6 +406,16 @@ export function topUpAddressTags(pool: readonly string[], taken: ReadonlySet<str
     free++;
   }
   return out;
+}
+
+/**
+ * An Azure install's tool_address_count with enough free: as it is while ADDRESSES_MIN_FREE of the
+ * gateway's addresses (`pool`) aren't `taken`, else raised to bring the free ones to ADDRESSES_TOP_UP.
+ * Never lowered: lowering it takes addresses away from the tools holding them.
+ */
+export function azureAddressCount(count: number, pool: readonly string[], taken: ReadonlySet<string>): number {
+  const free = pool.filter((t) => !taken.has(t)).length;
+  return free >= ADDRESSES_MIN_FREE ? count : count + ADDRESSES_TOP_UP - free;
 }
 
 /** How a release install reaches Kuriko's images. Null for development installs (built from source). */
@@ -496,9 +706,19 @@ export const RETIRED_GRANTS = new Map([
 ]);
 
 /** Anything a plan would delete or replace. Kuriko never does that on its own, so any of these stops it. */
+/**
+ * Deletes in the Azure module that are safe to make: Terraform forgetting the gateway's finished
+ * switch-off of its previous revision, a time_sleep (a wait between steps, not a resource) made again,
+ * and the gateway's access to a data source's secret that policy.yaml no longer names, which only
+ * takes access away (the secret itself is kept).
+ */
+export const harmlessDelete = (address: string, actions: readonly string[]) =>
+  (/^module\.kuriko\.(azapi_resource_action\.gateway_deactivate_previous|azurerm_role_assignment\.gateway_data_sources)\[/.test(address) && actions.length === 1) ||
+  /^module\.kuriko\.time_sleep\.[a-z_]+$/.test(address);
+
 export function planDeletes(plan: PlanJson): string[] {
   return (plan.resource_changes ?? [])
-    .filter((rc) => rc.change.actions.includes("delete") && !(RETIRED_GRANTS.has(rc.address) && rc.change.actions.length === 1))
+    .filter((rc) => rc.change.actions.includes("delete") && !(RETIRED_GRANTS.has(rc.address) && rc.change.actions.length === 1) && !harmlessDelete(rc.address, rc.change.actions))
     .map((rc) => rc.address);
 }
 

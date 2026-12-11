@@ -3,8 +3,8 @@
 import { parse, YAMLParseError } from "yaml";
 import { PolicyFileError, parsePolicy, secretRefIn, type PolicyState } from "./policy-file.ts";
 
-/** Reads and checks a policy file. Secrets are named in it; this resolves their references in `project`. */
-export function readPolicyFile(text: string, project: string): PolicyState {
+/** Reads and checks a policy file. Secrets are named in it; this resolves their references in `store` (a project id, or a Key Vault address). */
+export function readPolicyFile(text: string, store: string): PolicyState {
   let raw: unknown;
   try {
     raw = parse(text, { prettyErrors: true, uniqueKeys: true });
@@ -12,5 +12,5 @@ export function readPolicyFile(text: string, project: string): PolicyState {
     if (e instanceof YAMLParseError) throw new PolicyFileError([`It isn't valid YAML: ${e.message.split("\n")[0]}`]);
     throw e;
   }
-  return parsePolicy(raw, secretRefIn(project));
+  return parsePolicy(raw, secretRefIn(store));
 }

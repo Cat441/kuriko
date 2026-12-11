@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync, existsSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
-import { policy, readPolicyFile, renderPolicyFile, secretsSetting } from "./policy.ts";
+import { listedAccess, policy, readPolicyFile, renderPolicyFile, secretsSetting } from "./policy.ts";
 import { installsRoot, listInstallDirs } from "./installs.ts";
 
 test("a new install's policy file gives its two groups their roles, and nothing else", () => {
@@ -69,10 +69,30 @@ test("the module setting for secret access: own project by name, others in full,
 
 test("policy with --project says what's wrong before touching the cloud", async () => {
   const bad = (o: Parameters<typeof policy>[1], re: RegExp) => assert.rejects(() => policy("plan", o), re);
-  await bad({ project: "acme-1", dir: "acme-1" }, /--project or by --dir, not both/);
+  await bad({ project: "acme-1", dir: "acme-1" }, /or by --dir, not both/);
+  await bad({ cloud: "azure", dir: "acme-1" }, /or by --dir, not both/);
   await bad({ region: "europe-west2" }, /--region and --file go with --project/);
   await bad({ file: "policy.yaml" }, /--region and --file go with --project/);
   await bad({ project: "Not A Project" }, /Say which Google Cloud project/);
   await bad({ project: "acme-kuriko", region: "mars" }, /isn't a region/);
   await bad({ project: "acme-kuriko", file: "/nonexistent/policy.yaml" }, /no policy file at/);
+});
+
+test("policy on Azure says what's wrong before touching the cloud", async () => {
+  const bad = (o: Parameters<typeof policy>[1], re: RegExp) => assert.rejects(() => policy("plan", o), re);
+  const sub = "00000000-0000-0000-0000-000000000001";
+  await bad({ cloud: "azure" }, /Say which subscription and resource group: kuriko policy plan --cloud azure/);
+  await bad({ cloud: "azure", subscription: "acme", resourceGroup: "kuriko" }, /Say which subscription and resource group/);
+  await bad({ cloud: "azure", subscription: sub, resourceGroup: "no/slashes" }, /isn't a resource group's name/);
+  await bad({ cloud: "azure", subscription: sub, resourceGroup: "kuriko", project: "acme-kuriko" }, /--project and --region are for Google Cloud/);
+  await bad({ subscription: sub, resourceGroup: "kuriko" }, /add --cloud azure/);
+  await bad({ cloud: "aws", project: "acme-kuriko" }, /--cloud is gcp \(the default\) or azure/);
+  await bad({ cloud: "azure", subscription: sub, resourceGroup: "kuriko", file: "/nonexistent/policy.yaml" }, /no policy file at/);
+});
+
+test("on Azure, the gateway's secret access is the module's list: what to add, and what it can drop", () => {
+  const v = "https://acme-kv.vault.azure.net/secrets";
+  assert.deepEqual(listedAccess([], []), { allow: [], disallow: [] });
+  assert.deepEqual(listedAccess([`${v}/hubspot`, `${v}/old-crm`], [`${v}/hubspot`, `${v}/snowflake`]), { allow: [`${v}/snowflake`], disallow: [`${v}/old-crm`] });
+  assert.deepEqual(listedAccess(["https://ACME-KV.vault.azure.net/secrets/HubSpot"], [`${v}/hubspot`]), { allow: [], disallow: [] }, "Key Vault ignores case");
 });

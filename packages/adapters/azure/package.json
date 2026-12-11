@@ -1,0 +1,16 @@
+{
+  "name": "@kuriko/adapter-azure",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./job-run": "./src/job-run.ts"
+  },
+  "dependencies": {
+    "@kuriko/adapter-core": "*"
+  },
+  "devDependencies": {
+    "@kuriko/doorman": "*"
+  }
+}

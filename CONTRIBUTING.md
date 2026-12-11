@@ -20,4 +20,4 @@ By contributing, you agree your contribution is licensed under the [Apache Licen
 
 ## Adding a cloud, sign-in provider or data source
 
-New cloud behaviour goes behind the interfaces in `packages/adapters/core`, and every adapter must pass `runAdapterContract` from `@kuriko/adapter-core`: that suite is how you know an adapter is done. Source runs on Node's type stripping, so use erasable TypeScript only (no enums, namespaces or parameter properties), end relative imports with `.ts`, and use `import type` for types.
+New cloud behaviour goes behind the interfaces in `packages/adapters/core`, and every adapter must pass `runAdapterContract` from `@kuriko/adapter-core`: that suite is how you know an adapter is done. The adapter's package exports `fromEnv`, which reads its own settings, and the gateway picks it by `KURIKO_CLOUD` from the list in `apps/gateway/src/clouds.ts`. Source runs on Node's type stripping, so use erasable TypeScript only (no enums, namespaces or parameter properties), end relative imports with `.ts`, and use `import type` for types.
