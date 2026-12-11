@@ -62,6 +62,9 @@ const PROBES = `
 async function reached(probes) {
   const one = async ([name, url, init]) => {
     try {
+      // A lookup alone: if the name resolves, the tool's lookups leave its network, and data can
+      // leave hidden in the names it looks up.
+      if (init.dns) return (await (await import("node:dns/promises")).lookup(init.dns)).address ? name : null;
       const res = await fetch(url, { redirect: "manual", ...init, signal: AbortSignal.timeout(5000) });
       return init.anyAnswer || res.ok ? name : null;
     } catch {
@@ -92,6 +95,7 @@ const internetProbes = () => [
   ["example.com", "https://example.com/", { anyAnswer: true }],
   ["1.1.1.1 (no DNS)", "http://1.1.1.1/", { anyAnswer: true }],
   ["8.8.8.8:443 (no DNS)", "https://8.8.8.8/", { anyAnswer: true }],
+  ["example.com (a lookup only)", "", { dns: "example.com" }],
 ];
 `;
 
@@ -435,7 +439,7 @@ export function runAdapterContract(label: string, setup: () => Promise<ContractF
       await runtimeChecks.servesOnlyKuriko(adapter.runtime, adapter.builder, toolId);
     }));
 
-    test("a running tool gets no cloud identity, and (on a cloud) can't reach the internet", withFixture(async ({ adapter, toolsReachInternet }, toolId) => {
+    test("a running tool gets no cloud identity, and (on a cloud) can't reach the internet, not even by looking names up", withFixture(async ({ adapter, toolsReachInternet }, toolId) => {
       await runtimeChecks.runningToolIsShutIn(adapter.runtime, adapter.builder, toolId, { internet: !toolsReachInternet });
     }));
 

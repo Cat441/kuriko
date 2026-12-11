@@ -43,6 +43,9 @@ function fakeVault() {
     if (m && init.method === "GET") {
       const versions = secrets[`${u.origin}/secrets/${m[1]}`];
       const value = versions && (m[2] ? versions[m[2]] : Object.values(versions).at(-1));
+      // As Key Vault answers an identity granted secrets one by one: no grant, no word on whether it exists.
+      if (m[1] === "not-granted") return Response.json({ error: { code: "Forbidden", message: "Caller is not authorized to perform action on resource." } }, { status: 403 });
+      if (m[1] === "behind-firewall") return Response.json({ error: { code: "Forbidden", message: "Client address is not authorized and caller is not a trusted service." } }, { status: 403 });
       return value === undefined ? error(404, "SecretNotFound") : Response.json({ value, id: `${u.origin}${u.pathname}` });
     }
     m = /^\/keys\/kuriko-user-tokens(?:\/([0-9a-f]{32}))?\/(wrapkey|unwrapkey)$/.exec(u.pathname);
@@ -74,6 +77,16 @@ describe("azure key vault (offline)", () => {
   test("secrets keep the contract's guarantee", async () => {
     const { secrets } = fakeVault();
     await checkSecrets(secrets, { ref: { id: `${OWN}/secrets/kuriko-auth-secret` }, value: "s3cr3t" });
+  });
+
+  test("a secret this install wasn't granted reads as not found, and says so; a vault firewall's refusal doesn't", async () => {
+    const { secrets } = fakeVault();
+    await assert.rejects(secrets.read({ id: `${OWN}/secrets/not-granted` }), (e: Error) => {
+      assert.ok(e instanceof NotFoundError, e.name);
+      assert.match(e.message, /doesn't exist, or this install isn't allowed to read it.*data_source_secrets/);
+      return true;
+    });
+    await assert.rejects(secrets.read({ id: `${OWN}/secrets/behind-firewall` }), (e: Error) => e.name === "AzureApiError" && /403/.test(e.message));
   });
 
   test("keys keep the contract's guarantee", async () => {
