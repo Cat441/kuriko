@@ -27,11 +27,11 @@ MCP is for building and using tools. Admins get the builder's tools; access, peo
 | `read_tool_records` | anyone who can open the tool | Its collections (with declared fields) and records |
 | `add_tool_records`, `update_tool_records`, `remove_tool_records` | the tool's editors | Add or change up to 100 records a call (1,000 a day each unless `policy.yaml`'s `max_records_per_day` says otherwise), checked against declared fields; take a batch back |
 | `query_data` | builders | Read real rows (masked) to learn data shapes |
-| `register_tool` | builders | Register a tool, its data needs and its collections' fields; refused if outside your grants; private by default |
-| `deploy_files`, `deploy_tool`, `deploy_status` | builders | Build a new revision from files or an uploaded folder, as a preview only you can open, and follow its build |
-| `get_tool_source` | builders | Read back the files a tool was built from |
-| `publish_tool`, `rollback_tool` | builders | Move the tool's traffic to a preview, or back to the version live before |
-| `share_tool` | owner / admin | Share with people and teams (viewers or editors) and everyone; never past anyone's data grants |
+| `register_tool` | builders | Register a tool, its data needs and its collections' fields; refused if outside your grants; private by default. A builder a tool is shared with may change its fields but not its data needs |
+| `deploy_files`, `deploy_tool`, `deploy_status` | builders: the tool's owner, or a builder it's shared with | Build a new revision from files or an uploaded folder, as a preview only you can open, and follow its build |
+| `get_tool_source` | builders: the tool's owner, or a builder it's shared with | Read back the files a tool was built from |
+| `publish_tool`, `rollback_tool` | builders: the tool's owner, or a builder it's shared with | Move the tool's traffic to a preview, or back to the version live before |
+| `share_tool` | owner / admin | Share with people and teams (viewers, editors or builders) and everyone (viewers or editors); never past anyone's data grants |
 | `archive_tool`, `restore_tool` | owner / admin | Close a tool to everyone (records, versions and sharing kept), or open it again as it was. Removing one for good is `kuriko tools remove`, by whoever runs the install |
 | `request_access` | builders | Files a request; grants nothing |
 

@@ -1,6 +1,6 @@
 import type { CSSProperties, ReactNode } from "react";
 import { redirect } from "next/navigation";
-import { SUPPORTED_CLIENTS, canBuild, canManage, dataAccess, toolRole, type Principal } from "@kuriko/access";
+import { SUPPORTED_CLIENTS, canBuild, canBuildTool, dataAccess, toolRole, type Principal } from "@kuriko/access";
 import { listConnectors, myConnections, withDirectoryTeams } from "@kuriko/db/client";
 import type { Tool } from "@kuriko/db/client";
 import { archivedTools, currentPrincipal, db, visibleTools } from "@/lib/principal.ts";
@@ -149,7 +149,7 @@ function ToolGrid({ tools, p }: { tools: Tool[]; p: Principal }) {
   return (
     <ul className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
       {tools.map((t, i) => (
-        <ToolCard key={t.id} tool={t} mine={t.ownerEmail === p.email} manage={canManage(p, t)} index={i} />
+        <ToolCard key={t.id} tool={t} mine={t.ownerEmail === p.email} manage={canBuildTool(p, t)} index={i} />
       ))}
     </ul>
   );
@@ -158,7 +158,7 @@ function ToolGrid({ tools, p }: { tools: Tool[]; p: Principal }) {
 const SHAPE_ORDER = ["circle", "square", "triangle"] as const;
 
 function ToolCard({ tool, mine, manage, index }: { tool: Tool; mine: boolean; manage: boolean; index: number }) {
-  // Every tool opens in Kuriko, on the app itself; owners also get its deployments there.
+  // Every tool opens in Kuriko, on the app itself; owners and builders also get its deployments there.
   const href = manage || tool.liveUrl ? `/tools/${tool.id}` : null;
   const shape = SHAPE_ORDER[index % 3]!;
   return (
