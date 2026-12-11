@@ -76,6 +76,8 @@ Entra sends groups as their object IDs, so `policy.yaml` names groups by object 
 
 ## The module
 
+Copy [`examples/terraform-only`](examples/terraform-only/main.tf) into your repo: it's the module with its settings written as variables, and a state backend to fill in. Or add the module to your own configuration:
+
 ```hcl
 module "kuriko" {
   source = "github.com/UseKuriko/kuriko//infra/terraform/azure?ref=v<release>"
@@ -128,6 +130,58 @@ az containerapp job start -n kuriko-migrate -g <resource group>
 
 Then add `idp_redirect_uri` to the sign-in app (step 3), open `web_url` and sign in.
 
-**Who started a policy apply.** Policy plan and apply run in the migrate job, and the audit log names who started the run as Azure's Activity Log recorded it, never a name the caller gives. Azure only lets the Activity Log be read for a whole subscription, so the module gives the migrate job one custom role there with that one permission: who did what to which resource, never data. A policy apply waits a minute or two for the log to catch up.
+## Who can do what: policy.yaml
 
-Running the migrate job with other arguments (policy plan and apply) needs care: `az containerapp job start --command/--args` replaces the job's whole container for that run, settings and secrets included, so the run can't reach the database. Start it through the API with the job's own container and the arguments added. The guide for this, and for upgrading, is still to come.
+Roles, data sources and who can use them are in `policy.yaml`, kept in your repo. Entra sends groups as object IDs, so the file names groups by object ID:
+
+```yaml
+roles:
+  00000000-0000-0000-0000-000000000001: Admin   # your Kuriko admins group
+  00000000-0000-0000-0000-000000000002: Builder # people who build tools
+```
+
+Copy [`policy.sh`](examples/terraform-only/policy.sh) into your repo. Plan, read it, then apply with the hash the plan printed:
+
+```bash
+SUBSCRIPTION=$SUBSCRIPTION RESOURCE_GROUP=kuriko ./policy.sh plan
+SUBSCRIPTION=$SUBSCRIPTION RESOURCE_GROUP=kuriko ./policy.sh apply <plan hash>
+```
+
+It needs `az` and `jq`. `policy.sh` only starts a run of the install's `kuriko-migrate` job and reads its logs. This is that interface, if you'd rather call it your own way:
+
+- **Starting a run:** POST the job's own container back to `.../jobs/kuriko-migrate/start` (Container Apps API), with `command` `["node"]` and `args` `["scripts/policy.ts", "plan", <file>]` or `["scripts/policy.ts", "apply", <file>, <plan hash>]`. `<file>` is `policy.yaml` in base64, gzipped or not, at most 100,000 characters. Not `az containerapp job start --command/--args`: that replaces the job's whole container for the run, settings and secrets included, so the run can't reach the database.
+- **Result:** in the run's logs, in Log Analytics (`ContainerAppConsoleLogs_CL`, `ContainerGroupName_s` starting with the run's name), a minute or two after it ends. The changes one per line, then one line starting `KURIKO_RESULT ` followed by JSON: `version` (1), `mode`, `changes` (each with `op` and `description`), and for a plan `hash` and `lastApply`, for an apply `appliedBy`.
+- **Failure:** the run fails, with the reason in its logs. That covers an invalid file, a secret that isn't in `data_source_secrets`, an install that changed since the plan, and removing a data source that tools use.
+- **Plan** changes nothing. **Apply** needs the hash from a plan and refuses if the install's access changed since. The hash says nothing about the file, so apply the same file you planned.
+- **Secrets:** every secret the file names must be in the module's `data_source_secrets`, applied first. A secret's name alone is in Kuriko's vault; one in another vault is `https://<vault>.vault.azure.net/secrets/<name>`, listed in the module with its vault's `key_vault_id`.
+- **Who applied it:** the audit log records who started the run as Azure's Activity Log recorded it: a person's sign-in name, or your pipeline identity's ID. Never a name the caller gives. Azure only lets the Activity Log be read for a whole subscription, so the module gives the migrate job one custom role there with that one permission (who did what to which resource, never data). An apply waits a minute or two for the log to catch up.
+- **Never put a credential in `policy.yaml`.** The file is kept in the run's arguments, which anyone who can see the job can read.
+
+## Upgrading
+
+Release notes say if a release changes the database. In order, and each is its own pipeline run (or a reviewed change):
+
+1. Set `release.migrate_version` (`migrate_version` in the example) to the new release and apply, leaving `release.version` and the `?ref=` as they are. This only changes the migrate job, so the running apps are untouched.
+2. Start the migrate job and check it succeeded:
+   ```bash
+   az containerapp job start -n kuriko-migrate -g kuriko
+   az containerapp job execution list -n kuriko-migrate -g kuriko --query "[0].properties.status" -o tsv
+   ```
+3. Change the module's `?ref=` and `release.version` to the new release, remove `migrate_version`, and apply. The upgrade isn't finished until this step is applied.
+
+In step 3 the gateway starts the new version beside the old one, then moves its traffic and every tool's address to it, and switches the old one off two minutes later: people and tools see no gap. The web app replaces itself the same way. (The next apply's plan shows a `gateway_deactivate_previous` being destroyed: that's only Terraform forgetting the finished switch-off, and changes nothing in Azure.)
+
+## What your pipeline's identity needs
+
+The module was tested applied by a subscription Owner. What it does, so you can give a pipeline less:
+
+| Where | What | Built-in roles that cover it |
+| --- | --- | --- |
+| Both resource groups | Create and change resources; assign roles; create custom roles | Contributor, and Role Based Access Control Administrator (or Owner) |
+| The subscription | Create one custom role (Activity Log read) and assign it to the migrate job | A custom role with `Microsoft.Authorization/roleDefinitions/write` and `roleAssignments/write`, or Role Based Access Control Administrator |
+| Kuriko's vault | Make the two keys, read the access key during apply, manage single secrets' access | Key Vault Crypto Officer, Key Vault Secrets Officer |
+| Running `policy.sh` | Read and start the migrate job; read its logs | Contributor on Kuriko's group (or a role with `Microsoft.App/jobs/*`), Log Analytics Reader on the workspace |
+
+The commands in "Before the first apply" need the vault and Entra (registering the sign-in app), so a person usually runs them once.
+
+**Usage report.** An install set up this way sends Kuriko no usage report unless `release.report_id` is set. See [what the report sends](../../../docs/telemetry.md).
