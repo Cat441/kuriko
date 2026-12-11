@@ -14,7 +14,7 @@
 // with `kuriko tools remove`, which removes each from the cloud (with their own rights: the gateway
 // has none that delete) and then from the database.
 import type { CloudAdapter } from "@kuriko/adapter-core";
-import { canAdminister, canManage, canSee, canView, type Principal, type ShareRole, type ToolShare } from "@kuriko/access";
+import { canAdminister, canBuildTool, canManage, canSee, canView, type EveryoneRole, type Principal, type ShareRole, type ToolShare } from "@kuriko/access";
 import {
   decideReview, deploymentForRevision, exportRecords, getDeployment, getReview, getTool, reviewsRequired, latestReadyDeployment, listPublications,
   recordAudit, recordPublication, reopenReview, requestReview, setToolShare, setToolStatus, setToolVisibility, shareLiveWithEveryone, wasLiveForOrg,
@@ -43,6 +43,14 @@ export async function manageableTool(sql: Sql, p: Principal, id: string, action:
   if (tool && canSee(p, tool) && canManage(p, tool)) return tool;
   await recordAudit(sql, { actor: p.email, action, target: id, result: "denied" });
   throw new NotYoursError(`No tool "${id}" found that you own.`);
+}
+
+/** The tool, if this person may change the tool itself (deploy, publish, roll back): its owner, an admin, or a builder. */
+export async function buildableTool(sql: Sql, p: Principal, id: string, action: string): Promise<Tool> {
+  const tool = await getTool(sql, id);
+  if (tool && canBuildTool(p, tool)) return tool;
+  await recordAudit(sql, { actor: p.email, action, target: id, result: "denied" });
+  throw new NotYoursError(`No tool "${id}" found that you own or build.`);
 }
 
 async function readyDeploy(sql: Sql, tool: Tool, deploy?: string) {
@@ -95,7 +103,7 @@ export async function setVisibility(sql: Sql, p: Principal, tool: Tool, visibili
 
 /** A change to who a tool is shared with. Everyone off makes it private to its owner and the people and teams it lists. */
 export interface SharingChange {
-  everyone?: "off" | ShareRole;
+  everyone?: "off" | EveryoneRole;
   /** People and teams to share with (or change), and, with role null, to stop sharing with. */
   share?: { kind: ToolShare["kind"]; who: string; role: ShareRole | null }[];
 }
@@ -119,8 +127,8 @@ export function readSharingChange(body: Record<string, unknown>): SharingChange 
     if (!Array.isArray(body.share) || body.share.length > 50) return "share is a list of at most 50 { kind, who, role }";
     c.share = [];
     for (const x of body.share as Record<string, unknown>[]) {
-      if (!x || (x.kind !== "person" && x.kind !== "team") || typeof x.who !== "string" || (x.role !== "viewer" && x.role !== "editor" && x.role !== null))
-        return "each share is { kind: person | team, who, role: viewer | editor | null }";
+      if (!x || (x.kind !== "person" && x.kind !== "team") || typeof x.who !== "string" || (x.role !== "viewer" && x.role !== "editor" && x.role !== "builder" && x.role !== null))
+        return "each share is { kind: person | team, who, role: viewer | editor | builder | null }";
       c.share.push({ kind: x.kind, who: x.who.trim(), role: x.role });
     }
   }

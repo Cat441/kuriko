@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { EVERYONE, MASK, applyMasking, authorize, canBuild, canEdit, canSee, canView, manifestViolations, resolvePrincipal, toolRole, withTeams, type ToolAccess } from "./policy.ts";
+import { EVERYONE, MASK, applyMasking, authorize, canBuild, canBuildTool, canEdit, canManage, canSee, canView, manifestViolations, resolvePrincipal, sameNeeds, toolRole, withTeams, type ToolAccess } from "./policy.ts";
 import type { AccessGroup, RoleRule } from "./types.ts";
 
 const groups: AccessGroup[] = [
@@ -91,6 +91,43 @@ test("sharing: a tool's owner and admins, then the best of everyone, the person 
   const everyoneViews = tool({ visibility: "org", everyoneRole: "viewer", shares: [{ kind: "team", who: "sales-team", role: "editor" }] });
   assert.deepEqual([canSee(as("b@co"), everyoneViews), canEdit(as("b@co"), everyoneViews)], [true, false]);
   assert.equal(canEdit(as("d@co", ["sales-team"]), everyoneViews), true);
+});
+
+test("builders: editors who may change the tool itself, if policy.yaml lets them build at all", () => {
+  const as = (email: string, idpGroups: string[] = []) => resolvePrincipal({ email, name: email, idpGroups }, { groups, roleRules });
+  const t: ToolAccess = {
+    ownerEmail: "owner@co",
+    visibility: "org",
+    everyoneRole: "editor",
+    needs: [],
+    shares: [{ kind: "person", who: "a@co", role: "builder" }, { kind: "team", who: "sales-team", role: "viewer" }],
+  };
+  // The best of everything it's shared as: builder beats editor and viewer.
+  assert.equal(toolRole(as("a@co", ["sales-team"]), t), "builder");
+  assert.equal(canEdit(as("a@co"), t), true);
+  // Changing the tool needs the Builder role too; sharing alone doesn't make someone a builder.
+  assert.equal(canBuildTool(as("a@co", ["kuriko-builders"]), t), true);
+  assert.equal(canBuildTool(as("a@co"), t), false);
+  assert.equal(canBuildTool(as("b@co", ["kuriko-builders"]), t), false, "everyone are editors here, not builders");
+  // Owners and admins can, Builder role or not.
+  assert.equal(canBuildTool(as("owner@co"), t), true);
+  assert.equal(canBuildTool(as("x@co", ["kuriko-admins"]), t), true);
+  // Sharing, data needs, archiving: still only its owner and admins.
+  assert.equal(canManage(as("a@co", ["kuriko-builders"]), t), false);
+  // Their data grants are still the ceiling, and an archived tool is closed to them as to everyone.
+  const needsDeals: ToolAccess = { ...t, needs: [{ connector: "hubspot", resource: "deals", access: "write" }] };
+  assert.equal(canBuildTool(as("a@co", ["kuriko-builders"]), needsDeals), false);
+  assert.equal(canBuildTool(as("a@co", ["kuriko-builders", "sales-team"]), needsDeals), true);
+  assert.equal(canBuildTool(as("a@co", ["kuriko-builders"]), { ...t, status: "archived" }), false);
+});
+
+test("the same needs in any order, listed once or twice, are the same needs", () => {
+  const deals = { connector: "hubspot", resource: "deals", access: "write" as const };
+  const sales = { connector: "warehouse", resource: "sales", access: "read" as const };
+  assert.equal(sameNeeds([deals, sales], [sales, deals, sales]), true);
+  assert.equal(sameNeeds([deals], [{ ...deals, access: "read" }]), false);
+  assert.equal(sameNeeds([deals], [deals, sales]), false);
+  assert.equal(sameNeeds([], []), true);
 });
 
 test("an archived tool is closed to everyone, its owner and admins included, however it's shared", () => {
