@@ -4,7 +4,8 @@
 // sign-in app and the two groups; then the module, the database, the tools' pull token and the first
 // policy. Nothing is made before the plan is shown and accepted. Safe to run again: it picks up where
 // it stopped.
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { readIfExists } from "./files.ts";
 import { join } from "node:path";
 import { DEFAULT_CLIENTS } from "@kuriko/access";
 import { IDP_SECRET, azureNames, entraIssuer, isAzureName, readDataSourceSecrets, renderAzureMain, renderAzureTfvars, type Answers, type AzureAnswers, type AzureRelease } from "./config.ts";
@@ -222,7 +223,8 @@ export const azureRelease = (reportId: string | undefined): AzureRelease => ({
  */
 export function writeAzureConfig(dir: string, a: AzureInstall, version: string, release: AzureRelease, migrateVersion?: string) {
   const main = join(dir, "main.tf");
-  const listed = existsSync(main) ? readDataSourceSecrets(readFileSync(main, "utf8")) : null;
+  const before = readIfExists(main);
+  const listed = before === null ? null : readDataSourceSecrets(before);
   if (listed && !a.azure.dataSourceSecrets) a.azure.dataSourceSecrets = listed;
   writeFileSync(main, renderAzureMain(a, prepareModule(dir, "azure"), release));
   writeFileSync(join(dir, "terraform.tfvars"), renderAzureTfvars(a, version, release, migrateVersion));
