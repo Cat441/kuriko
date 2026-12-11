@@ -23,6 +23,8 @@ if (hasDocker) {
       // Images that exist (a build's FROM pulls the first). Two names, so revisions are told apart.
       images: ["node:24-slim", "docker.io/library/node:24-slim"],
       gatewayUrl: "http://localhost:3939",
+      // Local runs tools on Docker's own network, for trying Kuriko on a laptop: they can reach the internet.
+      toolsReachInternet: true,
       cleanup: async () => {
         await adapter.close();
         rmSync(dataDir, { recursive: true, force: true });
@@ -41,7 +43,7 @@ if (hasDocker) {
         "server.mjs": `import { createServer } from "node:http";\ncreateServer((q, s) => s.end("still here")).listen(Number(process.env.PORT));\n`,
       });
       const up = await first.builder.createUpload(toolId);
-      await fetch(up.url, { method: "PUT", body: new Uint8Array(archive) });
+      await fetch(up.url, { method: "PUT", headers: up.headers, body: new Uint8Array(archive) });
       let b = await first.builder.start(toolId, up.sourceId);
       while (b.state === "running") await new Promise((r) => setTimeout(r, 500)), (b = await first.builder.status(b.id));
       assert.equal(b.state, "succeeded", b.log);

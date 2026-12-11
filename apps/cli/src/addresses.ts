@@ -1,18 +1,22 @@
 // kuriko addresses: how many tool addresses an install has, how many tools hold one, and how many are
-// free. Each tool gets an address of its own (a tag on the gateway), and a new tool can't open once none
+// free. Each tool gets an address of its own (a tag on the gateway's Cloud Run service, or a label on its
+// Container App on Azure), and a new tool can't open once none
 // is free. kuriko install and upgrade keep a supply; with the Terraform module the team raises
 // tool_address_count, and this says when. It also catches the one dangerous change: addresses in use that
 // the gateway no longer has (the count was lowered).
-import { ADDRESSES_MIN_FREE, ADDRESSES_TOP_UP, DEFAULT_REGION, isProjectId, isRegion } from "./config.ts";
+import { ADDRESSES_MIN_FREE, ADDRESSES_TOP_UP } from "./config.ts";
+import * as azure from "./azure.ts";
 import * as gcp from "./gcp.ts";
+import { chooseWhere, isAzure, nameOf, requireSignIn, type WhereOptions } from "./jobs.ts";
 import { task } from "./policy.ts";
 import { bold, dim, done, say, spinning, step, warn } from "./ui.ts";
 
 const TAG = /^t-[0-9a-f]{8}$/;
 
 /**
- * The tool address tags on a Cloud Run service, from its description. Cloud Run's two APIs name the
- * traffic list differently (spec/status.traffic, traffic/trafficStatuses), so every list is read.
+ * The tool address tags on a Cloud Run service, or labels on a Container App, from its description.
+ * Cloud Run's two APIs name the traffic list differently (spec/status.traffic, traffic/trafficStatuses),
+ * so every list is read; Container Apps' is properties.configuration.ingress.traffic, with a label each.
  */
 export function poolTags(service: unknown): string[] {
   const found = new Set<string>();
@@ -20,7 +24,7 @@ export function poolTags(service: unknown): string[] {
     if (Array.isArray(v)) return v.forEach((x) => visit(x, key));
     if (!v || typeof v !== "object") return;
     for (const [k, x] of Object.entries(v)) {
-      if (k === "tag" && typeof x === "string" && TAG.test(x)) found.add(x);
+      if ((k === "tag" || k === "label") && typeof x === "string" && TAG.test(x)) found.add(x);
       else if (typeof x === "object") visit(x, k);
     }
   };
@@ -48,15 +52,13 @@ export function usage(pool: readonly string[], taken: readonly string[]): Usage 
 /** The module setting that puts addresses back: tool_address_tags keeps exactly these, whatever tool_address_count is. */
 export const restoreSetting = (missing: readonly string[]) => `tool_address_tags = [${[...missing].sort().map((t) => `"${t}"`).join(", ")}]`;
 
-export async function addresses(opts: { project?: string; region?: string }) {
-  const { project, region = DEFAULT_REGION } = opts;
-  if (!project || !isProjectId(project)) throw new Error("Say which Google Cloud project: kuriko addresses --project <project-id>");
-  if (!isRegion(region)) throw new Error(`${region} isn't a region (like europe-west2).`);
-  await gcp.requireSignIn({ gcloudOnly: true });
+export async function addresses(opts: WhereOptions) {
+  const a = chooseWhere(opts, "addresses");
+  await requireSignIn(a);
 
-  step(`Tool addresses in ${project}`);
-  const a = { project, region };
-  const pool = poolTags(await spinning("Reading the gateway's addresses", () => gcp.gatewayService(project, region)));
+  step(`Tool addresses in ${nameOf(a)}`);
+  const gateway = () => (isAzure(a) ? azure.containerApp(a, "kuriko-gateway") : gcp.gatewayService(a.project, a.region));
+  const pool = poolTags(await spinning("Reading the gateway's addresses", gateway));
   const { taken } = await task<{ taken: string[] }>(a, "Checking which tools hold one", ["tool-addresses"], "tool addresses");
   const u = usage(pool, taken);
 

@@ -24,8 +24,10 @@ const REGISTRY_HOST = process.env.KURIKO_REGISTRY_HOST || "registry.kuriko.dev";
 export const RELEASE_REGISTRY = {
   upstream: `https://${REGISTRY_HOST}`,
   host: REGISTRY_HOST,
-  owner: "usekuriko",
-  username: "kuriko",
+  // A test registry may keep the images elsewhere, and sign in with another name and another kind of key.
+  owner: process.env.KURIKO_REGISTRY_HOST && process.env.KURIKO_REGISTRY_OWNER ? process.env.KURIKO_REGISTRY_OWNER : "usekuriko",
+  username: process.env.KURIKO_REGISTRY_HOST && process.env.KURIKO_REGISTRY_USERNAME ? process.env.KURIKO_REGISTRY_USERNAME : "kuriko",
+  test: !!process.env.KURIKO_REGISTRY_HOST,
 } as const;
 /**
  * The ID an install sends its usage report with (docs/telemetry.md), made from its access key. It
@@ -41,6 +43,8 @@ export const RELEASE_TOKEN_SECRET = "kuriko-release-token";
 
 /** The Terraform module: inside the package for a release, the checkout's own otherwise. */
 export let MODULE_DIR = RELEASE ? fileURLToPath(new URL("./module", import.meta.url)) : join(REPO, "infra/terraform/gcp");
+/** The Azure module, the same way. */
+const AZURE_MODULE_DIR = () => (RELEASE ? fileURLToPath(new URL("./module-azure", import.meta.url)) : join(REPO, "infra/terraform/azure"));
 
 /**
  * Makes this process behave as release `version`, with the module at `moduleDir`. Only for Kuriko's
@@ -60,13 +64,14 @@ export const VENDORED_MODULE = ".kuriko/module";
  * A release writes its module into the install folder, so the installs repo shows exactly what is
  * applied and needs nothing else to run; a checkout points at its own copy.
  */
-export function prepareModule(installDir: string): string {
-  if (!RELEASE) return relative(installDir, MODULE_DIR);
+export function prepareModule(installDir: string, cloud: "gcp" | "azure" = "gcp"): string {
+  const from = cloud === "azure" ? AZURE_MODULE_DIR() : MODULE_DIR;
+  if (!RELEASE) return relative(installDir, from);
   const target = join(installDir, VENDORED_MODULE);
   rmSync(target, { recursive: true, force: true });
   mkdirSync(target, { recursive: true });
-  cpSync(MODULE_DIR, target, { recursive: true, filter: (src) => !/[/\\]\.terraform([/\\]|$)/.test(src) });
-  if (!existsSync(join(target, "main.tf"))) throw new Error(`The Terraform module wasn't found in this package (${MODULE_DIR}).`);
+  cpSync(from, target, { recursive: true, filter: (src) => !/[/\\]\.terraform([/\\]|$)/.test(src) });
+  if (!existsSync(join(target, "main.tf"))) throw new Error(`The Terraform module wasn't found in this package (${from}).`);
   return `./${VENDORED_MODULE}`;
 }
 

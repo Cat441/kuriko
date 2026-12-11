@@ -54,6 +54,8 @@ function cloud(opts: { version?: string; changes?: Change[]; project?: object } 
     { cmd: "gcloud", args: "^secrets versions access latest --secret=kuriko-release-token --project=acme-kuriko$", stdout: ACCESS_KEY },
     { cmd: "gcloud", args: "^secrets versions access latest --secret=kuriko-database-url --project=acme-kuriko$", stdout: `postgres://kuriko:${OWNER_PASSWORD}@/kuriko?host=/cloudsql/acme-kuriko:europe-west2:kuriko` },
     // Kuriko's registry: the key works and this version is published.
+    // Where it hands out tokens: no header here, so the usual /token.
+    { cmd: "fetch", args: "^GET https://registry\\.kuriko\\.dev/v2/$", status: 401 },
     { cmd: "fetch", args: "^GET https://registry\\.kuriko\\.dev/token\\?", stdout: JSON.stringify({ token: "registry-token" }) },
     { cmd: "fetch", args: `^HEAD https://registry\\.kuriko\\.dev/v2/usekuriko/gateway/manifests/${esc(v)}$` },
     { cmd: "fetch", args: "^POST https://serviceusage\\.googleapis\\.com/v1beta1/projects/acme-kuriko/services/artifactregistry\\.googleapis\\.com:generateServiceIdentity$", stdout: "{}" },

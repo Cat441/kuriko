@@ -4,10 +4,12 @@ import { cpSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { REPO } from "./installs.ts";
-import { ADDRESSES_TOP_UP, APP_DB_ROLES, AUTH_SECRET, SQL_USER, ownerSecretsPlan, TERRAFORM_MIN, terraformNewEnough, DATABASE_URL_SECRET, ownerDatabaseUrl, passwordInUrl, roleDatabaseUrl, planChanges, planDeletes, isProjectId, renderMain, renderTfvars, stillPropagating, topUpAddressTags, type Answers, type PlanJson, type ReleaseImages } from "./config.ts";
+import { ADDRESSES_TOP_UP, APP_DB_ROLES, AUTH_SECRET, SQL_USER, ownerSecretsPlan, TERRAFORM_MIN, terraformNewEnough, DATABASE_URL_SECRET, ownerDatabaseUrl, passwordInUrl, roleDatabaseUrl, planChanges, planDeletes, isAzureName, isProjectId, renderMain, renderTfvars, stillPropagating, topUpAddressTags, type Answers, type PlanJson, type ReleaseImages } from "./config.ts";
 import { randomBytes } from "node:crypto";
 import { CommandError, run, runJson } from "./exec.ts";
 import * as gcp from "./gcp.ts";
+import { runJobIn, type Where } from "./jobs.ts";
+import { isResourceGroup, isSubscriptionId, isVaultName } from "./azure.ts";
 import { RELEASE, RELEASE_REGISTRY, RELEASE_TOKEN_SECRET, VENDORED_MODULE, prepareModule, usageReportId } from "./release.ts";
 import { askSecret, done, manual, select, spinning, warn, ask, bold, dim } from "./ui.ts";
 import { createKey, signedIn } from "./keys.ts";
@@ -24,12 +26,22 @@ export function save(dir: string, a: Answers) {
   writeFileSync(join(dir, ANSWERS), JSON.stringify(a, null, 2) + "\n");
   saved?.(a);
 }
-export function loadAnswers(dir: string): Answers {
+/** `azure`: the command works on an Azure install too (the others say they don't yet). */
+export function loadAnswers(dir: string, opts: { azure?: boolean } = {}): Answers {
   let a: Answers;
   try {
     a = JSON.parse(readFileSync(join(dir, ANSWERS), "utf8")) as Answers;
   } catch {
     throw new Error(`${dir} has no ${ANSWERS}, so it wasn't made by kuriko install. Upgrade it by hand (terraform apply).`);
+  }
+  if (a.host === "azure" && !opts.azure)
+    throw new Error(`${a.project} is in Azure, where this command doesn't work yet. On Azure: kuriko install, policy, migrate and addresses.`);
+  if (a.host === "azure") {
+    // Its names go into Azure's API addresses, so they're held to Azure's rules.
+    const z = a.azure;
+    if (!z || !isAzureName(a.project) || !isSubscriptionId(z.subscription) || !isSubscriptionId(z.tenant) || ![z.resourceGroup, z.toolsResourceGroup].every(isResourceGroup) || !isVaultName(z.vault) || !/^[a-z0-9]{3,24}$/.test(z.stateAccount))
+      throw new Error(`${join(dir, ANSWERS)} doesn't describe an Azure install kuriko install made.`);
+    return a;
   }
   // It goes into Google's API addresses, so it's held to Google's rules for one.
   if (typeof a.project !== "string" || !isProjectId(a.project)) throw new Error(`${join(dir, ANSWERS)} has a project that isn't a Google Cloud project ID (${JSON.stringify(a.project).slice(0, 80)}).`);
@@ -75,6 +87,9 @@ export async function requireTerraform() {
  * user's password), so they're never in a file, an argument, or Terraform state.
  */
 let terraformEnv: Record<string, string> = {};
+
+/** Sets what Terraform runs get in their environment, for an install whose secrets are made elsewhere (Azure). */
+export const useTerraformEnv = (env: Record<string, string>) => (terraformEnv = env);
 
 /** Kuriko's own secrets for this run (see prepareOwnerSecrets). */
 export interface OwnerSecrets {
@@ -230,10 +245,10 @@ export function writeVars(dir: string, a: Answers, version: string) {
 export function writeMain(dir: string, a: Answers) {
   writeFileSync(join(dir, "main.tf"), renderMain(a, prepareModule(dir), `${a.project}-tfstate`, images, !!RELEASE));
 }
-/** The version the install's config points at (what's deployed, once applied). */
+/** The version the install's config points at (what's deployed, once applied). Azure's is kuriko_version. */
 export function configuredVersion(dir: string): string | null {
   try {
-    return /^version_tag\s*=\s*"([^"]+)"/m.exec(readFileSync(join(dir, "terraform.tfvars"), "utf8"))?.[1] ?? null;
+    return /^(?:version_tag|kuriko_version)\s*=\s*"([^"]+)"/m.exec(readFileSync(join(dir, "terraform.tfvars"), "utf8"))?.[1] ?? null;
   } catch {
     return null;
   }
@@ -313,16 +328,16 @@ export async function applySettled(dir: string, name: string, targets: string[] 
 }
 
 /** Runs the migrate job (optionally with other arguments) in the cloud, as kuriko-migrate. */
-export async function job(a: Pick<Answers, "project" | "region">, name: string, args: string[] | undefined, what: string) {
-  let r = await spinning(`${what}, in the cloud`, () => gcp.runJob(a.project, a.region, name, args));
+export async function job(a: Where, name: string, args: string[] | undefined, what: string) {
+  let r = await spinning(`${what}, in the cloud`, () => runJobIn(a, name, args));
   // A job that never started ran nothing, so trying again is safe. The usual reason is a grant made
-  // moments before (a new service account's secret or Cloud SQL access) that hasn't reached Cloud Run yet.
+  // moments before (a new identity's secret or database access) that hasn't reached the job yet.
   // One that ran out of time did start, and would only run out again: that's reported, not retried.
   const neverStarted = () => r.code === null && !r.logs.some((l) => /timeout/i.test(l));
   for (let attempt = 1; neverStarted() && attempt <= 3; attempt++) {
     warn(`${what} didn't start (${r.logs[0] ?? "no reason given"}); trying again in a minute.`);
     await new Promise((res) => setTimeout(res, 60_000));
-    r = await spinning(`${what}, in the cloud (again)`, () => gcp.runJob(a.project, a.region, name, args));
+    r = await spinning(`${what}, in the cloud (again)`, () => runJobIn(a, name, args));
   }
   if (r.code !== 0) throw new Error(`${what} failed in the cloud:\n${r.logs.slice(-10).map((l) => `  ${l}`).join("\n")}`);
   done(what);
@@ -357,14 +372,50 @@ export async function buildImages(region: string, registry: string, version: str
  * revoked key is caught before anything changes.
  */
 export async function ensureReleaseAccess(a: Answers, version: string): Promise<ReleaseImages> {
+  const store: KeyStore = {
+    name: "Secret Manager",
+    readers: "only Artifact Registry can read it",
+    has: async () => !!(await gcp.secretHasVersion(a.project, RELEASE_TOKEN_SECRET)),
+    read: () => gcp.readSecret(a.project, RELEASE_TOKEN_SECRET),
+    store: (key) => gcp.storeSecret(a.project, RELEASE_TOKEN_SECRET, key),
+  };
+  const { reportId } = await ensureAccessKey(a, version, store);
+  await spinning("Setting up Artifact Registry's service account", () => gcp.ensureServiceIdentity(a.project, "artifactregistry.googleapis.com"));
+  const tokenVersion = await gcp.latestSecretVersion(a.project, RELEASE_TOKEN_SECRET);
+  if (!tokenVersion) throw new Error(`${RELEASE_TOKEN_SECRET} has no enabled version.`);
+  return {
+    upstream: RELEASE_REGISTRY.upstream,
+    owner: RELEASE_REGISTRY.owner,
+    username: a.releaseUsername!,
+    tokenSecret: RELEASE_TOKEN_SECRET,
+    tokenVersion,
+    reportId,
+  };
+}
+
+/** Where an install keeps its access key (RELEASE_TOKEN_SECRET): Secret Manager, or Kuriko's Key Vault. */
+export interface KeyStore {
+  name: string;
+  /** Who can read it there, for the explanation. */
+  readers: string;
+  has(): Promise<boolean>;
+  read(): Promise<string>;
+  store(key: string): Promise<void>;
+}
+
+/**
+ * The install's access key to Kuriko's images: the stored one if it still works for `version`, or a new
+ * one (made, or pasted) checked and stored. Sets a.releaseUsername. Returns the usage report's ID.
+ */
+export async function ensureAccessKey(a: Answers, version: string, keys: KeyStore): Promise<{ reportId: string }> {
   const check = (secret: string) =>
     spinning("Checking access to Kuriko's images", () => gcp.registryAccess(RELEASE_REGISTRY, RELEASE_REGISTRY.username, secret, "gateway", version));
-  const stored = await gcp.secretHasVersion(a.project, RELEASE_TOKEN_SECRET);
+  const stored = await keys.has();
   let ok = false;
   /** The usage report's ID, from whichever key this run ends up with. */
   let reportId = "";
   if (stored && a.releaseUsername === RELEASE_REGISTRY.username) {
-    const current = await gcp.readSecret(a.project, RELEASE_TOKEN_SECRET);
+    const current = await keys.read();
     const result = await check(current);
     if (result === "ok") {
       ok = true;
@@ -382,9 +433,9 @@ export async function ensureReleaseAccess(a: Answers, version: string): Promise<
       "Kuriko's images are private. This install pulls them with an access key, one per install.",
       `Keys are free: sign in with GitHub or Google and one is made for ${bold(a.project)}, or paste one you have.`,
       "",
-      `It goes straight into this project's Secret Manager (${RELEASE_TOKEN_SECRET}), where only Artifact`,
-      "Registry can read it. It never goes into a file or the installs repo. The key says which install",
-      "this is; it never stops a running install. See and revoke your keys with kuriko keys.",
+      `It goes straight into this install's ${keys.name} (${RELEASE_TOKEN_SECRET}), where ${keys.readers}.`,
+      "It never goes into a file or the installs repo. The key says which install this is; it never stops",
+      "a running install. See and revoke your keys with kuriko keys.",
       "",
       "Kuriko sends us a usage report once a day: your Kuriko version, and how many people built tools,",
       "how many tools are published, and how many people opened one. Counts only, never names or data.",
@@ -404,7 +455,8 @@ export async function ensureReleaseAccess(a: Answers, version: string): Promise<
       } else {
         secret = (await askSecret("\n   Access key (hidden as you type or paste):")).trim();
         if (!secret) continue;
-        if (!/^kuriko_[0-9a-f]{64}$/.test(secret)) {
+        // A test registry (KURIKO_REGISTRY_HOST) may use another kind of key.
+        if (!RELEASE_REGISTRY.test && !/^kuriko_[0-9a-f]{64}$/.test(secret)) {
           warn("That isn't an access key: they start with kuriko_ and have 64 letters and digits after it. Paste the whole key.");
           continue;
         }
@@ -421,24 +473,14 @@ export async function ensureReleaseAccess(a: Answers, version: string): Promise<
         if (how === "make") throw new Error(`Couldn't reach ${RELEASE_REGISTRY.host}. Run kuriko install again; the key it made is listed in kuriko keys (revoke it if you like).`);
         continue;
       }
-      await spinning("Storing the access key", () => gcp.storeSecret(a.project, RELEASE_TOKEN_SECRET, secret));
+      await spinning("Storing the access key", () => keys.store(secret));
       a.releaseUsername = RELEASE_REGISTRY.username;
       reportId = usageReportId(secret);
-      done(`Access key works and is stored in Secret Manager (${RELEASE_TOKEN_SECRET})`);
+      done(`Access key works and is stored in ${keys.name} (${RELEASE_TOKEN_SECRET})`);
       break;
     }
   } else done(`Kuriko's images ${version}: access checked`);
-  await spinning("Setting up Artifact Registry's service account", () => gcp.ensureServiceIdentity(a.project, "artifactregistry.googleapis.com"));
-  const tokenVersion = await gcp.latestSecretVersion(a.project, RELEASE_TOKEN_SECRET);
-  if (!tokenVersion) throw new Error(`${RELEASE_TOKEN_SECRET} has no enabled version.`);
-  return {
-    upstream: RELEASE_REGISTRY.upstream,
-    owner: RELEASE_REGISTRY.owner,
-    username: a.releaseUsername!,
-    tokenSecret: RELEASE_TOKEN_SECRET,
-    tokenVersion,
-    reportId,
-  };
+  return { reportId };
 }
 
 /**

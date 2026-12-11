@@ -62,10 +62,19 @@ export interface Runtime {
 export interface Upload {
   /** Opaque; pass it back to `uploaded` and `start`. */
   sourceId: string;
-  /** Takes one HTTP PUT of a .tar.gz of the tool's folder. */
+  /** Takes one HTTP PUT of a .tar.gz of the tool's folder, sent with `headers`. */
   url: string;
+  /**
+   * Headers the PUT must carry, as the cloud's storage requires (Azure Blob Storage, for one, refuses
+   * an upload without x-ms-blob-type). Names and values are letters, digits and `-/.+_ ` only, so
+   * they're safe to put in a shell command.
+   */
+  headers: Record<string, string>;
   expiresAt: Date;
 }
+
+/** The headers every upload sends, whatever the cloud adds. */
+export const UPLOAD_HEADERS = { "content-type": "application/gzip" } as const;
 
 export interface Build {
   id: string;
@@ -176,8 +185,11 @@ export interface BigQueryIdentity {
  * CloudAdapter: the gateway never runs as one.
  */
 export interface JobRun {
-  /** The cloud project (or account) the install is in. */
-  project(): Promise<string>;
+  /**
+   * The install's own secret store, where a secret named only by its name lives: the Google Cloud
+   * project's id, or the Azure Key Vault's address (https://<vault>.vault.azure.net).
+   */
+  secretStore(): Promise<string>;
   /**
    * Who started this run, as the cloud itself recorded it: never something the caller passed in.
    * Throws if it can't tell.

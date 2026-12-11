@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { gzipSync } from "node:zlib";
-import { parsePolicy } from "@kuriko/access";
+import { parsePolicy, secretRefIn } from "@kuriko/access";
 import { appliedBy, checkSecretsListed, policyTask } from "./policy-task.ts";
 
 const file = "roles:\n  admins@acme.com: Admin\n";
@@ -32,6 +32,13 @@ test("every secret the file names must be one the module lets the gateway read",
   assert.throws(() => checkSecretsListed(crm("crm-token"), "acme-1", "[]"), /isn't allowed to read projects\/acme-1\/secrets\/crm-token[\s\S]*data_source_secrets = \["crm-token"\]/);
   // The same name in another project is another secret.
   assert.throws(() => checkSecretsListed(crm("projects/data-prod/secrets/crm-token"), "acme-1", '["crm-token"]'), /isn't allowed to read/);
+});
+
+test("on Azure the module lists full Key Vault addresses, and a missing one is asked for in the module's form", () => {
+  const vault = "https://acme-kv.vault.azure.net";
+  const want = parsePolicy({ connectors: { crm: { name: "CRM", kind: "api", base_url: "https://api.crm.example", secret: "crm-token", resources: { deals: "/deals" } } } }, secretRefIn(vault));
+  checkSecretsListed(want, vault, `["${vault}/secrets/crm-token"]`);
+  assert.throws(() => checkSecretsListed(want, vault, `["https://data-kv.vault.azure.net/secrets/crm-token"]`), /isn't allowed to read https:\/\/acme-kv[\s\S]*data_source_secrets = \[\{ name = "crm-token" \}\]/);
 });
 
 test("a module older than the image can't check secrets, and says so only when the file has some", () => {

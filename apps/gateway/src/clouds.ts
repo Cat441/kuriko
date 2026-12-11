@@ -8,6 +8,7 @@ import type { AdapterFromEnv, CloudAdapter, Env } from "@kuriko/adapter-core";
 const CLOUDS: Record<string, () => Promise<{ fromEnv: AdapterFromEnv }>> = {
   local: () => import("@kuriko/adapter-local"),
   gcp: () => import("@kuriko/adapter-gcp"),
+  azure: () => import("@kuriko/adapter-azure"),
 };
 
 export async function cloudAdapter(cloud: string, env: Env): Promise<CloudAdapter> {

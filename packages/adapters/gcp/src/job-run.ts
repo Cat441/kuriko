@@ -33,14 +33,19 @@ export class GcpJobRun implements JobRun {
     this.#wait = cfg.wait ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
   }
 
-  project() {
+  /** Secrets named by their name alone are in the install's own project. */
+  secretStore() {
+    return this.#project();
+  }
+
+  #project() {
     return this.#metadata("project/project-id");
   }
 
   async startedBy() {
     const { CLOUD_RUN_JOB: job, CLOUD_RUN_EXECUTION: execution } = this.#env;
     if (!job || !execution) throw new Error("This isn't running as a Cloud Run job.");
-    const project = await this.project();
+    const project = await this.#project();
     const region = (await this.#metadata("instance/region")).split("/").pop();
     const url = `https://run.googleapis.com/v2/projects/${project}/locations/${region}/jobs/${job}/executions/${execution}`;
     // The grant is new right after an install or upgrade, and Google can take a little to honour it.

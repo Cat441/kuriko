@@ -4,8 +4,9 @@
 // here, the way the installer makes them. Safe to run again: a secret that exists is never replaced.
 import { randomBytes } from "node:crypto";
 import {
-  AUTH_SECRET, DATABASE_URL_SECRET, DEFAULT_REGION, isProjectId, isRegion, ownerDatabaseUrl, roleDatabaseUrl, APP_DB_ROLES, type Answers,
+  AUTH_SECRET, DATABASE_URL_SECRET, DEFAULT_REGION, isProjectId, isRegion, ownerDatabaseUrl, roleDatabaseUrl, APP_DB_ROLES, azureDatabaseUrl, type Answers,
 } from "./config.ts";
+import * as azure from "./azure.ts";
 import * as gcp from "./gcp.ts";
 import { bold, dim, done, say, spinning, step } from "./ui.ts";
 
@@ -67,7 +68,52 @@ export async function ensureKurikoSecrets(a: Where): Promise<SecretsResult> {
   return { made, kept: KURIKO_SECRETS.map((s) => s.name).filter((n) => !made.includes(n)) };
 }
 
-export async function secrets(opts: { project?: string; region?: string; dbInstance?: string }) {
+/** As dbPasswordCommand, for Azure: the password from the owner's URL in Kuriko's vault. */
+export function azureDbPasswordCommand(vault: string): string {
+  return `export TF_VAR_db_password="$(az keyvault secret show --vault-name ${vault} --name ${DATABASE_URL_SECRET} --query value -o tsv | sed -E 's|^postgres://[^:]+:([A-Za-z0-9]+)@.*|\\1|')"`;
+}
+
+/** As ensureKurikoSecrets, in an Azure install's Key Vault, for the module's database server. */
+export async function ensureAzureSecrets(a: { subscription: string; vault: string; dbServer: string }): Promise<SecretsResult> {
+  const have = new Map<string, boolean>();
+  for (const s of KURIKO_SECRETS) have.set(s.name, await azure.secretExists(a.vault, s.name));
+  if (!have.get(DATABASE_URL_SECRET) && (await azure.postgresServers(a.subscription)).includes(a.dbServer))
+    throw new Error(
+      `The database server ${a.dbServer} already exists, but ${DATABASE_URL_SECRET} isn't in ${a.vault}. ` +
+        `A new one would hold a password the server doesn't have, and Kuriko would be locked out of it. ` +
+        `Restore the secret, or pick a different server name (--db-server, and the module's db_server_name).`,
+    );
+  const made: string[] = [];
+  const store = async (name: string, value: string) => {
+    await azure.storeSecret(a.vault, name, value);
+    made.push(name);
+  };
+  const password = () => randomBytes(20).toString("hex");
+  if (!have.get(DATABASE_URL_SECRET)) await store(DATABASE_URL_SECRET, azureDatabaseUrl(a.dbServer, "kuriko", password()));
+  if (!have.get(AUTH_SECRET)) await store(AUTH_SECRET, randomBytes(36).toString("base64url"));
+  for (const r of APP_DB_ROLES) if (!have.get(r.secret)) await store(r.secret, azureDatabaseUrl(a.dbServer, r.role, password()));
+  return { made, kept: KURIKO_SECRETS.map((s) => s.name).filter((n) => !made.includes(n)) };
+}
+
+async function azureSecrets(opts: { subscription?: string; vault?: string; dbServer?: string }) {
+  const { subscription, vault, dbServer } = opts;
+  if (!subscription || !azure.isSubscriptionId(subscription)) throw new Error("Say which Azure subscription: kuriko secrets --cloud azure --subscription <id> --vault <name> --db-server <name>");
+  if (!vault || !azure.isVaultName(vault)) throw new Error("Say which Key Vault holds Kuriko's secrets: --vault <name> (the module's key_vault_id).");
+  if (!dbServer || !azure.isPostgresServerName(dbServer)) throw new Error("Say the database server's name: --db-server <name> (the module's db_server_name, or <name>-kuriko).");
+  await azure.requireSignIn();
+  step(`Kuriko's own secrets in ${vault}`);
+  say(dim(`  For the Terraform module's database server ${dbServer}: the URLs name it, so they have to match.`));
+  const r = await spinning("Making what's missing", () => ensureAzureSecrets({ subscription, vault, dbServer }));
+  for (const s of KURIKO_SECRETS) done(`${s.name} ${dim(`(${s.what}; ${r.made.includes(s.name) ? "made" : "already there, left as it is"})`)}`);
+  say("");
+  say(`  Before ${bold("terraform apply")}, give Terraform the database password (it's sent to the database once and never kept in state):`);
+  say(`    ${azureDbPasswordCommand(vault)}`);
+  say(dim("  A pipeline runs the same line in the step before apply. Nothing here changes a secret that already exists."));
+}
+
+export async function secrets(opts: { cloud?: string; project?: string; region?: string; dbInstance?: string; subscription?: string; vault?: string; dbServer?: string }) {
+  if (opts.cloud === "azure") return azureSecrets(opts);
+  if (opts.cloud && opts.cloud !== "gcp") throw new Error(`--cloud is gcp (the default) or azure, not ${opts.cloud}.`);
   const { project, region = DEFAULT_REGION, dbInstance = "kuriko" } = opts;
   if (!project || !isProjectId(project)) throw new Error("Say which Google Cloud project: kuriko secrets --project <project-id>");
   if (!isRegion(region)) throw new Error(`${region} isn't a region (like europe-west2).`);

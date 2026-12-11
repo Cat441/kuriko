@@ -1,7 +1,6 @@
 // kuriko list: your installs, and how far each got.
-import { requireSignIn } from "./gcp.ts";
 import { NO_INSTALLS_REPO, installsRoot, listInstallDirs, shortPath } from "./installs.ts";
-import { inspectAll } from "./status.ts";
+import { inspectAll, requireStateSignIn } from "./status.ts";
 import { bold, dim, green, say, yellow } from "./ui.ts";
 
 export async function list() {
@@ -14,7 +13,7 @@ export async function list() {
     say(`No Kuriko installs yet. Start one with: ${bold("kuriko install")}`);
     return;
   }
-  await requireSignIn({ terraformOnly: true });
+  await requireStateSignIn(dirs);
   const rows = await inspectAll(dirs);
   const label = {
     installed: green("● installed"),

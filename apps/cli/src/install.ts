@@ -14,17 +14,18 @@ import { POLICY_FILE, applyInitialPolicy, readPolicyFile } from "./policy.ts";
 import { renderGroups, workspaceGroups } from "./groups.ts";
 import { chooseWarehouse, type Warehouse } from "./warehouse.ts";
 import { chooseInstallsFolder } from "./where.ts";
-import { STATUS_TEXT, inspectAll } from "./status.ts";
+import { STATUS_TEXT, inspectAll, requireStateSignIn } from "./status.ts";
 import {
   APIS, BOOTSTRAP, DB_INSTANCE, DEFAULT_REGION, IDP_SECRET, KMS, freeInstanceName, instanceNameTaken, stillPropagating, isClientId, isEmail, isProjectId, isRegion,
   matchGroups, nextInstanceName, renderImports, renderMain, suggestGroups, urls, SERVICE_ACCOUNTS, type Answers, type ServiceAccountKey,
 } from "./config.ts";
 import { CommandError, has, run } from "./exec.ts";
 import {
-  ANSWERS, applySettled, buildImages, ensureEventsAgent, ensureRoleDatabaseUrls, requireTerraform, prepareOwnerSecrets, storeOwnerSecrets, ensureReleaseAccess, inState, job, save, topUpToolAddresses, useReleaseImages, versionTag, writeMain, writeVars,
+  ANSWERS, applySettled, buildImages, loadAnswers, ensureEventsAgent, ensureRoleDatabaseUrls, requireTerraform, prepareOwnerSecrets, storeOwnerSecrets, ensureReleaseAccess, inState, job, save, topUpToolAddresses, useReleaseImages, versionTag, writeMain, writeVars,
 } from "./steps.ts";
 import { RELEASE } from "./release.ts";
 import { installHosted } from "./hosted.ts";
+import { installAzure } from "./install-azure.ts";
 import * as gcp from "./gcp.ts";
 import { ask, askSecret, bold, choose, confirm, select, selectMany, dim, done, elapsed, manual, say, setBackground, spinning, step, warn } from "./ui.ts";
 
@@ -42,13 +43,14 @@ it picks up where it stopped.`);
 
   // ------------------------------------------------------------ where it runs
   // Kuriko can run it instead (hosted.ts): no installs folder, Terraform or Google Cloud bill needed.
+  let where = "gcp";
   if (!opts.dir) {
     say("");
-    const where = await select("Where should Kuriko run?", [
+    where = await select("Where should Kuriko run?", [
       { label: "Your Google Cloud", value: "gcp", hint: "in a project of yours" },
+      { label: "Your Azure", value: "azure", hint: "in a subscription of yours, signing in with Entra ID" },
       { label: "Managed by Kuriko", value: "managed", hint: "Kuriko runs it for you; you need an access key" },
       { label: "AWS", value: "aws", hint: "coming soon", disabled: true },
-      { label: "Azure", value: "azure", hint: "coming soon", disabled: true },
     ]);
     if (where === "managed") return installHosted();
   }
@@ -59,6 +61,8 @@ it picks up where it stopped.`);
   await ensureUpToDate(installs);
   let dir = opts.dir ? findInstallDir(opts.dir) : await pickInstall();
   let a: Answers | null = dir && existsSync(join(dir, ANSWERS)) ? JSON.parse(readFileSync(join(dir, ANSWERS), "utf8")) : null;
+  // An Azure install signs in with Entra ID, so there's nothing more to ask here.
+  if (a?.host === "azure" || (!a && where === "azure")) return installAzure(installs, dir, a ? loadAnswers(dir!, { azure: true }) : null);
 
   // ------------------------------------------------------------ where, and how people sign in
   if (!a) {
@@ -592,7 +596,7 @@ export async function readyGroups(a: Answers) {
  * Which AI apps people may connect to Kuriko with. Written into policy.yaml with every other known
  * app commented out, so allowing one later is a one-line change there.
  */
-async function chooseClients(installDir: string): Promise<string[]> {
+export async function chooseClients(installDir: string): Promise<string[]> {
   step("Choosing which AI apps can connect");
   // A policy.yaml from an earlier run (or edited by hand) already says; don't ask over it.
   const file = join(installDir, POLICY_FILE);
@@ -675,7 +679,7 @@ export async function chooseRegion(): Promise<string> {
 async function pickInstall(): Promise<string | null> {
   const dirs = listInstallDirs().filter((d) => existsSync(join(d, ANSWERS)));
   if (!dirs.length) return null;
-  await gcp.requireSignIn({ terraformOnly: true });
+  await requireStateSignIn(dirs);
   const infos = await inspectAll(dirs);
   return select("Continue an install, or start a new one?", [
     { label: "Start a new install", value: null as string | null },

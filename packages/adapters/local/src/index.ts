@@ -5,6 +5,7 @@ import { gunzipSync } from "node:zlib";
 import {
   NotFoundError,
   PREVIEWS_KEPT,
+  UPLOAD_HEADERS,
   type Build,
   type Builder,
   type CloudAdapter,
@@ -240,7 +241,7 @@ class LocalBuilder implements Builder {
     const expires = Date.now() + UPLOAD_TTL_MS;
     this.#uploads.set(sourceId, { toolId, token, expires });
     this.#save();
-    return { sourceId, url: `${base}/uploads/${sourceId}/${token}`, expiresAt: new Date(expires) };
+    return { sourceId, url: `${base}/uploads/${sourceId}/${token}`, headers: { ...UPLOAD_HEADERS }, expiresAt: new Date(expires) };
   }
 
   async uploaded(sourceId: string) {
