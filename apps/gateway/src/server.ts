@@ -2,7 +2,7 @@ import { isUtf8 } from "node:buffer";
 import { randomBytes } from "node:crypto";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
-import { apiConfig, applyMasking, authorize, describeApiResource, requestProblem, rowFilter, canBuild, canEdit, canManage, canSee, canView, manifestViolations, type Principal } from "@kuriko/access";
+import { apiConfig, applyMasking, authorize, describeApiResource, requestProblem, rowFilter, sameNeeds, canBuild, canBuildTool, canEdit, canManage, canSee, canView, manifestViolations, type Principal } from "@kuriko/access";
 import type { CloudAdapter } from "@kuriko/adapter-core";
 import {
   addRecords,
@@ -45,7 +45,7 @@ import { toolOrigin } from "./origins.ts";
 
 /** How much file content get_tool_source hands back in one call; the rest is asked for by path. */
 const MAX_SOURCE_CHARS = 1_000_000;
-import { LifecycleError, WAITING, archive, manageableTool, publish, restore, rollback, share, sharingOf } from "./lifecycle.ts";
+import { LifecycleError, WAITING, archive, buildableTool, manageableTool, publish, restore, rollback, share, sharingOf } from "./lifecycle.ts";
 
 export interface Deps {
   sql: Sql;
@@ -121,7 +121,7 @@ export const BUILD_GUIDE = `Building on Kuriko:
 4. deploy_files: pass the files themselves (path and content) with a short message saying what changed. It works everywhere and needs no shell or network setup. Write each file once, straight into the deploy_files call: don't write it to a local file first and then copy it into the call, which writes the whole tool twice. (deploy_tool is the alternative for big folders from a terminal: it returns a command that uploads to the install's own cloud storage.)
    To change a tool that's already deployed, from any conversation: get_tool_source gives its files (the live version unless you name a deploy). Edit them, then deploy_files with base set to that deploy (or "live") and only the files you changed (remove lists any to delete): a fix to one file sends that file, not the tool. Never rewrite a tool from memory.
 5. Call deploy_status until it's ready (about a minute). Each call waits up to 45 seconds for the deploy to move on, so call it again straight away, without pausing. Then share the preview link. If the build failed, its log says why: fix it and deploy again.
-6. Only when the person asks: publish_tool makes the latest ready deploy live, and share_tool shares it: with people (by email) and teams (their identity provider's groups, e.g. sales@example.com), each as viewers (read its records) or editors (also change them), and with everyone. Whoever it's shared with, people only open it if policy.yaml grants them every data source it reads. rollback_tool puts the previous version back. A change everyone in the company would see (publishing an org-wide tool, sharing a published one with everyone) waits for a Kuriko admin's review unless the person is an admin: the answer says waitingForReview; tell them, and don't retry.
+6. Only when the person asks: publish_tool makes the latest ready deploy live, and share_tool shares it: with people (by email) and teams (their identity provider's groups, e.g. sales@example.com), each as viewers (read its records), editors (also change them) or builders (also change the tool: its code, deploys, publishing), and with everyone (as viewers or editors). Builders can deploy and publish a tool from get_tool_source like its owner, but only its owner shares it or changes the data it needs. Whoever it's shared with, people only open it if policy.yaml grants them every data source it reads. rollback_tool puts the previous version back. A change everyone in the company would see (publishing an org-wide tool, sharing a published one with everyone) waits for a Kuriko admin's review unless the person is an admin: the answer says waitingForReview; tell them, and don't retry.
 
 Each tool has a page in Kuriko (the manage link) with its live version, every deploy, previews, publish and rollback.`;
 
@@ -391,7 +391,7 @@ export function createServer(p: Principal, { sql, connectors, cloud, publicUrl, 
         // Nobody declared this one: keep to what its records already hold, and with none, don't guess.
         const known = knownFields(await listRecords(sql, id, collection, { limit: 100 }));
         if (!known.length) {
-          const who = canManage(p, tool) ? "You own it: declare its fields with register_tool's collections (keep needs as they are), then add these." : `Ask its owner (${tool.ownerEmail}) to declare its fields in register_tool.`;
+          const who = canBuildTool(p, tool) ? "You can change it: declare its fields with register_tool's collections (keep needs as they are), then add these." : `Ask its owner (${tool.ownerEmail}) to declare its fields in register_tool.`;
           return refuse(`${tool.name} hasn't said what "${collection}" holds, and it has no records to go by, so Kuriko won't guess its fields. ${who}`);
         }
         check = (data) => Object.keys(data).filter((k) => !RESERVED.has(k) && !known.includes(k)).map((k) => `"${k}" isn't a field its records use (${known.join(", ")})`);
@@ -610,10 +610,16 @@ export function createServer(p: Principal, { sql, connectors, cloud, publicUrl, 
           // A removed tool's id (and address) is never handed to another tool, so history stays clear.
           return text(`The id "${id}" belonged to a tool that was removed; choose another.`, true);
         }
-        if (existing && !canManage(p, existing)) {
+        if (existing && !canManage(p, existing) && !canBuildTool(p, existing)) {
           await audit("register_tool", id, "denied", "not owner");
           // Don't reveal who owns it if they can't see it.
           return text(canSee(p, existing) ? `"${id}" is owned by ${existing.ownerEmail}.` : `The id "${id}" is taken.`, true);
+        }
+        if (existing && !canManage(p, existing) && !sameNeeds(existing.needs, needs)) {
+          // A builder changes the tool, not what data it reads: a need its owner lacks would hide
+          // the tool from its owner, and the people it's shared with chose it for the data it reads.
+          await audit("register_tool", id, "denied", "builder changing needs");
+          return text(`Only ${existing.name}'s owner (${existing.ownerEmail}) can change the data it needs. Keep needs as they are: ${JSON.stringify(existing.needs)}`, true);
         }
         await upsertTool(sql, { id, name, description, kind, ownerEmail: existing?.ownerEmail ?? p.email, needs, collections });
         await audit("register_tool", id, "allowed");
@@ -630,10 +636,10 @@ export function createServer(p: Principal, { sql, connectors, cloud, publicUrl, 
       },
     );
 
-    /** The tool, if this caller may deploy it; else null (with the same answer for "missing" and "not yours"). */
+    /** The tool, if this caller may deploy it (its owner, an admin, or a builder); else null (with the same answer for "missing" and "not yours"). */
     const ownTool = async (action: string, id: string) => {
       const tool = await getTool(sql, id);
-      if (tool && canSee(p, tool) && canManage(p, tool)) return tool;
+      if (tool && canBuildTool(p, tool)) return tool;
       await audit(action, id, "denied");
       return null;
     };
@@ -693,7 +699,7 @@ export function createServer(p: Principal, { sql, connectors, cloud, publicUrl, 
       },
       async ({ id, message }) => {
         const tool = await ownTool("deploy_tool", id);
-        if (!tool) return text(`No tool "${id}" found that you own. Register it first with register_tool.`, true);
+        if (!tool) return text(`No tool "${id}" found that you own or build. Register it first with register_tool.`, true);
         const d = await startDeploy(sql, cloud, id, p.email, message);
         await audit("deploy_tool", id, "allowed", d.id);
         return text({
@@ -737,7 +743,7 @@ export function createServer(p: Principal, { sql, connectors, cloud, publicUrl, 
       },
       async ({ id, message, base, files, remove }) => {
         const tool = await ownTool("deploy_files", id);
-        if (!tool) return text(`No tool "${id}" found that you own. Register it first with register_tool.`, true);
+        if (!tool) return text(`No tool "${id}" found that you own or build. Register it first with register_tool.`, true);
         if (!base && remove?.length) return text("remove only works with base: without one, the files you send are the whole tool.", true);
         if (!base && !files.length) return text("No files to deploy.", true);
         const given: SourceFile[] = files.map((f) => ({ path: f.path.replace(/^\.\//, ""), content: Buffer.from(f.content, f.encoding ?? "utf8") }));
@@ -781,7 +787,7 @@ export function createServer(p: Principal, { sql, connectors, cloud, publicUrl, 
       },
       async ({ id, deploy }) => {
         const tool = await ownTool("deploy_status", id);
-        if (!tool) return text(`No tool "${id}" found that you own.`, true);
+        if (!tool) return text(`No tool "${id}" found that you own or build.`, true);
         const d = deploy ? await getDeployment(sql, id, deploy) : await latestDeployment(sql, id);
         if (!d) return text(deploy ? `No deploy "${deploy}" for ${id}.` : `${id} hasn't been deployed yet. Call deploy_tool.`, true);
         const v = await settle(sql, cloud, d, (done) =>
@@ -800,7 +806,7 @@ export function createServer(p: Principal, { sql, connectors, cloud, publicUrl, 
       "get_tool_source",
       {
         description:
-          "The files of a tool you own, as deployed: the live version unless you name a deploy. Use it to change a tool from any " +
+          "The files of a tool you own or build, as deployed: the live version unless you name a deploy. Use it to change a tool from any " +
           "conversation: edit what you need, then deploy_files with base set to the deploy this returns and only the changed files. " +
           `Text files come back in full (up to ${MAX_SOURCE_CHARS / 1e6} MB a call); binary files and any past that are listed, and paths fetches them.`,
         inputSchema: {
@@ -811,7 +817,7 @@ export function createServer(p: Principal, { sql, connectors, cloud, publicUrl, 
       },
       async ({ id, deploy, paths }) => {
         const tool = await ownTool("get_tool_source", id);
-        if (!tool) return text(`No tool "${id}" found that you own.`, true);
+        if (!tool) return text(`No tool "${id}" found that you own or build.`, true);
         const from = await filesOf(tool, deploy);
         if (typeof from === "string") return text(from, true);
         const wanted = paths && new Set(paths.map((x) => x.replace(/^\.\//, "")));
@@ -853,7 +859,7 @@ export function createServer(p: Principal, { sql, connectors, cloud, publicUrl, 
       },
       async ({ id, deploy }) => {
         try {
-          const tool = await manageableTool(sql, p, id, "publish_tool");
+          const tool = await buildableTool(sql, p, id, "publish_tool");
           const r = await publish(sql, cloud, p, tool, deploy);
           if ("review" in r) return text({ waitingForReview: r.review.id, why: WAITING, manage: manageUrl(id) });
           const d = r.done;
@@ -879,7 +885,7 @@ export function createServer(p: Principal, { sql, connectors, cloud, publicUrl, 
       },
       async ({ id }) => {
         try {
-          const tool = await manageableTool(sql, p, id, "rollback_tool");
+          const tool = await buildableTool(sql, p, id, "rollback_tool");
           const r = await rollback(sql, cloud, p, tool);
           if ("review" in r) return text({ waitingForReview: r.review.id, why: WAITING, manage: manageUrl(id) });
           return text({ live: r.done.id, open: openUrl(id) });
@@ -895,14 +901,15 @@ export function createServer(p: Principal, { sql, connectors, cloud, publicUrl, 
       {
         description:
           "See and change who a tool you own is shared with. Call it with only id to see. People (by email) and teams (identity-provider groups, " +
-          "exactly as people's sign-in sends them, e.g. sales@example.com) are viewers, who read its records, or editors, who also add and change them; " +
+          "exactly as people's sign-in sends them, e.g. sales@example.com) are viewers, who read its records, editors, who also add and change them, " +
+          "or builders, editors who may also change the tool itself (its code, deploying, publishing and rolling back; they need the Builder role too); " +
           "role null stops sharing with them. everyone shares it with the whole company (as viewers or editors), off takes that away. Whoever it's shared with " +
           "only opens it if policy.yaml grants them every data source it reads. Sharing a published tool with everyone may wait for an admin's review. Only when the person asks.",
         inputSchema: {
           id: z.string(),
           everyone: z.enum(["off", "viewer", "editor"]).optional(),
           share: z
-            .array(z.object({ kind: z.enum(["person", "team"]), who: z.string().min(1).max(320), role: z.enum(["viewer", "editor"]).nullable() }))
+            .array(z.object({ kind: z.enum(["person", "team"]), who: z.string().min(1).max(320), role: z.enum(["viewer", "editor", "builder"]).nullable() }))
             .max(50)
             .optional(),
         },

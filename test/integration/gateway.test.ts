@@ -901,6 +901,50 @@ describe("gateway", () => {
     assert.equal((await maya("/tools/hello/visibility", { visibility: "private" })).status, 404);
   });
 
+  test("a tool shared as builder: its code, deploys, publishing and rollback, but not its sharing, data needs or archiving", async () => {
+    const d = await as("dan"), maya = await as("maya");
+    await d.call("register_tool", { id: "co-built", name: "Co-built", description: "Two builders", needs: [] });
+    await d.call("deploy_files", { id: "co-built", files: [{ path: "index.html", content: "<h1>v1</h1>" }] });
+    assert.equal((await d.call("publish_tool", { id: "co-built" })).error, false);
+    const shared = await d.call("share_tool", { id: "co-built", share: [{ kind: "person", who: "maya@kuriko.test", role: "builder" }, { kind: "person", who: "priya@kuriko.test", role: "builder" }] });
+    assert.deepEqual(shared.body.people, [{ email: "maya@kuriko.test", role: "builder" }, { email: "priya@kuriko.test", role: "builder" }]);
+    // Everyone is never builders.
+    assert.equal((await d.call("share_tool", { id: "co-built", everyone: "builder" })).error, true);
+
+    // Maya (Builder role) reads the source back, changes it, previews it and makes it live.
+    const src = await maya.call("get_tool_source", { id: "co-built" });
+    assert.equal(src.error, false, JSON.stringify(src.body));
+    const v2 = await maya.call("deploy_files", { id: "co-built", base: "live", message: "Maya's change", files: [{ path: "index.html", content: "<h1>v2</h1>" }] });
+    assert.equal(v2.body.state, "ready", JSON.stringify(v2.body));
+    assert.equal((await maya.call("deploy_status", { id: "co-built" })).error, false);
+    assert.equal((await maya.call("publish_tool", { id: "co-built", deploy: v2.body.deploy })).body.published, v2.body.deploy);
+    assert.equal((await maya.call("rollback_tool", { id: "co-built" })).error, false);
+    // She can declare record fields, but not change the data it reads, or who it's shared with, or archive it.
+    const fields = await maya.call("register_tool", { id: "co-built", name: "Co-built", description: "Two builders", needs: [], collections: { notes: { fields: { text: "string" } } } });
+    assert.equal(fields.error, false, JSON.stringify(fields.body));
+    const wider = await maya.call("register_tool", { id: "co-built", name: "Co-built", description: "x", needs: [{ connector: "demo-db", resource: "deals", access: "read" }] });
+    assert.match(wider.body, /Only Co-built's owner \(dan@kuriko\.test\) can change the data it needs/);
+    assert.equal((await sql`select count(*)::int as n from tool_needs where tool_id = 'co-built'`)[0]!.n, 0);
+    assert.match((await maya.call("share_tool", { id: "co-built", everyone: "viewer" })).body, /No tool "co-built" found that you own/);
+    assert.equal((await maya.call("archive_tool", { id: "co-built" })).error, true);
+    assert.equal((await sql`select owner_email from tools where id = 'co-built'`)[0]!.owner_email, "dan@kuriko.test");
+
+    // The web app's API: the same split.
+    const web = await api("maya");
+    assert.equal((await web("/tools/co-built/publish", { deploy: v2.body.deploy })).status, 200);
+    assert.equal((await web(`/tools/co-built/deploys/${v2.body.deploy}`)).status, 200);
+    assert.equal((await web("/tools/co-built/sharing", { everyone: "viewer" })).status, 404);
+    assert.equal((await web("/tools/co-built/visibility", { visibility: "org" })).status, 404);
+
+    // Priya is shared as a builder but policy.yaml doesn't make her one: she can edit records, not the tool.
+    const priya = await api("priya");
+    assert.equal((await priya("/tools/co-built/publish", {})).status, 404);
+    assert.equal((await priya("/tools/co-built/rollback", {})).status, 404);
+
+    const log = await sql<{ actor: string; action: string }[]>`select actor, action from audit_events where target = 'co-built' and result = 'allowed' and action in ('publish_tool', 'rollback_tool') order by id`;
+    assert.deepEqual(log.map((r) => `${r.actor} ${r.action}`), ["dan@kuriko.test publish_tool", "maya@kuriko.test publish_tool", "maya@kuriko.test rollback_tool", "maya@kuriko.test publish_tool"]);
+  });
+
   test("policy.yaml's reviews: off lets owners share and publish without an admin; back on, they wait again", async () => {
     const call = await api("dan");
     // As kuriko policy apply stores it (applying a whole policy here would replace the seed's groups;
@@ -1099,7 +1143,7 @@ describe("gateway", () => {
     // Undeclared and empty: Kuriko won't guess the fields, and tells the owner how to declare them.
     const empty = await d.call("add_tool_records", { id: "crm", collection: "deals", records: [{ name: "Big one" }] });
     assert.equal(empty.error, true);
-    assert.match(empty.body, /hasn't said what "deals" holds.*You own it: declare its fields with register_tool/);
+    assert.match(empty.body, /hasn't said what "deals" holds.*You can change it: declare its fields with register_tool/);
     // Undeclared with records: only the fields they already use (hello's contacts hold name, status, note).
     const hello = await d.call("add_tool_records", { id: "hello", collection: "contacts", records: [{ name: "Fay", status: "lead" }] });
     assert.equal(hello.body.added, 1);

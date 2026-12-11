@@ -85,7 +85,7 @@ export function DeploysView({ initial, onChange, onPreview }: { initial: ToolVie
           <p className="mt-1 max-w-xl text-sm text-muted-foreground">{view.description}</p>
         </div>
         <div className="flex shrink-0 items-center gap-2">
-          <SharePanel view={view} onChanged={refresh} />
+          {view.canShare && <SharePanel view={view} onChanged={refresh} />}
           {view.live ? (
             <button type="button" onClick={() => onPreview(view.live!.deploy)} className={buttonClass("primary")}>
               Visit

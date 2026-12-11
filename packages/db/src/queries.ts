@@ -1,4 +1,4 @@
-import { withTeams, type Access, type AccessGroup, type Need, type PolicyConfig, type Principal, type Role, type ShareRole, type ToolShare } from "@kuriko/access";
+import { withTeams, type Access, type AccessGroup, type Need, type PolicyConfig, type Principal, type Role, type EveryoneRole, type ShareRole, type ToolShare } from "@kuriko/access";
 import type { PendingQuery, Row, Sql, TransactionSql } from "postgres";
 
 /** Everything resolvePrincipal needs, in two queries. */
@@ -51,7 +51,7 @@ export interface Tool {
   visibility: "private" | "org";
   needs: Need[];
   /** What everyone may do when it's shared with everyone (visibility org), and who else it's shared with (migrations/0021). */
-  everyoneRole: ShareRole;
+  everyoneRole: EveryoneRole;
   shares: (ToolShare & { addedBy: string; addedAt: Date })[];
   /** The fields its collections hold, where its owner declared them (migrations/0020). */
   collections: CollectionSchemas;
@@ -244,7 +244,7 @@ export async function deploymentForRevision(sql: Sql, toolId: string, revisionId
   return d ?? null;
 }
 
-export async function setToolVisibility(sql: Sql, id: string, visibility: Tool["visibility"], everyoneRole?: ShareRole) {
+export async function setToolVisibility(sql: Sql, id: string, visibility: Tool["visibility"], everyoneRole?: EveryoneRole) {
   await sql`update tools set visibility = ${visibility}, everyone_role = coalesce(${everyoneRole ?? null}, everyone_role), updated_at = now() where id = ${id}`;
 }
 
