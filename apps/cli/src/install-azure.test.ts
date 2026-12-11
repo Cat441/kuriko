@@ -107,3 +107,16 @@ test("a guest in the tenant isn't one of its people, though their sign-in name e
   assert.equal(signsInAt({ upn: "ana_gmail.com#EXT#@acme.com", mail: null }, "acme.com"), false);
   assert.equal(signsInAt({ upn: "ops@other.com", mail: "ops@other.com" }, "acme.com"), false);
 });
+
+test("an Azure install's folder is known by its state backend, and read for the install list", async () => {
+  const { installStatus, isAzureInstall, readConfig } = await import("./installs.ts");
+  const dir = mkdtempSync(join(tmpdir(), "kuriko-azure-"));
+  writeFileSync(join(dir, "main.tf"), renderAzureMain(a, "./.kuriko/module", release));
+  assert.equal(isAzureInstall(dir), true);
+  assert.deepEqual(readConfig(dir), { project: "acme", region: "uksouth" });
+  assert.equal(installStatus(["module.kuriko.azurerm_container_app.web", "module.kuriko.azurerm_container_app.gateway"]), "installed");
+  assert.equal(installStatus(["module.kuriko.azurerm_container_app.web"]), "partial");
+  const gcp = mkdtempSync(join(tmpdir(), "kuriko-gcp-"));
+  writeFileSync(join(gcp, "main.tf"), 'terraform {\n  backend "gcs" {}\n}\nmodule "kuriko" {\n  project_id = "acme-kuriko"\n  region = "europe-west2"\n}\n');
+  assert.equal(isAzureInstall(gcp), false);
+});

@@ -294,7 +294,7 @@ export interface PolicyOptions {
 /** The install's folder in the installs repo, kept up to date with the team's git. */
 async function chooseOwnInstall(dir?: string) {
   await ensureUpToDate(requireInstallsRoot(process.cwd(), dir));
-  return chooseInstall(dir, `Which install's policy?`, ["installed"], { partial: "finish it with kuriko install" });
+  return chooseInstall(dir, `Which install's policy?`, ["installed"], { partial: "finish it with kuriko install" }, { azure: true });
 }
 
 export async function policy(mode: "plan" | "apply", opts: PolicyOptions) {

@@ -13,6 +13,8 @@ export type Status = ReturnType<typeof installStatus> | "gone" | "unknown";
 
 export interface InstallInfo {
   dir: string;
+  /** In Azure, where only some commands work so far. */
+  azure?: boolean;
   project: string;
   region: string;
   status: Status;
@@ -31,7 +33,7 @@ export const STATUS_TEXT: Record<Status, { mark: string; text: string }> = {
 
 export async function inspectInstall(dir: string): Promise<InstallInfo> {
   const { project, region } = readConfig(dir);
-  const info: InstallInfo = { dir, project: project ?? basename(dir), region: region ?? "?", status: "unknown" };
+  const info: InstallInfo = { dir, project: project ?? basename(dir), region: region ?? "?", status: "unknown", ...(isAzureInstall(dir) ? { azure: true } : {}) };
   // Kuriko runs it: there's no state here to read, and Kuriko keeps it installed and up to date.
   const byKuriko = kurikoRunConfig(dir);
   if (byKuriko) return { ...info, status: "installed", web: byKuriko.web, mcp: byKuriko.mcp, detail: "run by Kuriko (Managed by Kuriko)" };
@@ -70,29 +72,33 @@ export const inspectAll = (dirs: string[]) =>
 
 /**
  * The install a command acts on: `--dir` if given, else a menu of every install with its status.
- * Installs whose status isn't in `usable` are shown dimmed with `why[status]`, and can't be picked.
+ * Installs whose status isn't in `usable` are shown dimmed with `why[status]`, and can't be picked;
+ * so are installs in Azure, unless the command works there (`azure`).
  */
 export async function chooseInstall(
   explicit: string | undefined,
   question: string,
   usable: Status[],
   why: Partial<Record<Status, string>> = {},
+  opts: { azure?: boolean } = {},
 ): Promise<string> {
   if (explicit) return findInstallDir(explicit);
   const dirs = listInstallDirs();
   if (!dirs.length) return findInstallDir(undefined); // throws "no installs yet"
   await requireStateSignIn(dirs);
   const infos = await inspectAll(dirs);
-  const ok = infos.filter((i) => usable.includes(i.status));
+  const notHere = (i: InstallInfo) => !!i.azure && !opts.azure;
+  const ok = infos.filter((i) => usable.includes(i.status) && !notHere(i));
   if (!ok.length)
-    throw new Error(`None of your installs can be used for this:\n${infos.map((i) => `  ${i.project}: ${STATUS_TEXT[i.status].text}`).join("\n")}`);
+    throw new Error(`None of your installs can be used for this:\n${infos.map((i) => `  ${i.project}: ${notHere(i) ? "in Azure, where this command doesn't work yet" : STATUS_TEXT[i.status].text}`).join("\n")}`);
   if (infos.length === 1) return infos[0]!.dir;
   return select(
     question,
     infos.map((i) => {
       const s = STATUS_TEXT[i.status];
-      const can = usable.includes(i.status);
-      return { label: i.project, value: i.dir, disabled: !can, hint: `${i.region}  ${s.mark} ${s.text}${!can && why[i.status] ? `: ${why[i.status]}` : ""}` };
+      const can = usable.includes(i.status) && !notHere(i);
+      const reason = notHere(i) ? "not on Azure yet" : why[i.status];
+      return { label: i.project, value: i.dir, disabled: !can, hint: `${i.region}  ${s.mark} ${s.text}${!can && reason ? `: ${reason}` : ""}` };
     }),
   );
 }
