@@ -60,7 +60,8 @@ test("main.tf uses only settings the Azure module has, and holds no secrets", ()
   assert.ok(names.length > 8);
   for (const name of names) if (name !== "source") assert.match(vars, new RegExp(`variable "${name}"`), `the module has no setting ${name}`);
   assert.match(main, /backend "azurerm" \{[\s\S]*storage_account_name = "acmekurikotf"[\s\S]*use_azuread_auth\s+= true/);
-  assert.match(main, new RegExp(`key_vault_id\\s+= "${azureVaultId(a.azure).replace(/[/.]/g, "\\$&")}"`));
+  assert.match(main, /^\s+key_vault_id\s+= "(.*)"$/m);
+  assert.equal(/^\s+key_vault_id\s+= "(.*)"$/m.exec(main)![1], azureVaultId(a.azure));
   assert.match(main, /issuer\s+= "https:\/\/login\.microsoftonline\.com\/00000000-0000-0000-0000-0000000000aa\/v2\.0"/);
   assert.match(main, /variable "db_password" \{[\s\S]*?ephemeral = true/);
   assert.match(main, /report_id\s+= var\.release_report_id/);
