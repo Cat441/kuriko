@@ -141,6 +141,17 @@ export function terraformNewEnough(version: string): boolean {
 }
 
 /** Kuriko's own secrets, made by the CLI (never Terraform, so never in its state). */
+/**
+ * A database URL on Azure: the server's private address (only Kuriko's network resolves it), always
+ * over TLS. The owner is kuriko, as Terraform makes it; each app has its own role.
+ */
+export function azureDatabaseUrl(server: string, role: string, password: string) {
+  if (!/^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$/.test(server)) throw new Error(`Not a database server's name: ${server}`);
+  if (!/^[a-z_]+$/.test(role)) throw new Error(`Not a role name: ${role}`);
+  if (!/^[A-Za-z0-9]{32,}$/.test(password)) throw new Error("A database password must be 32+ letters and digits");
+  return `postgres://${role}:${password}@${server}.postgres.database.azure.com:5432/kuriko?sslmode=require`;
+}
+
 export const DATABASE_URL_SECRET = "kuriko-database-url";
 export const AUTH_SECRET = "kuriko-auth-secret";
 

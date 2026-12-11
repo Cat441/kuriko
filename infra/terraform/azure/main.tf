@@ -36,15 +36,28 @@ data "azurerm_key_vault" "kuriko" {
 }
 
 locals {
-  location     = coalesce(var.location, data.azurerm_resource_group.kuriko.location)
-  tags         = merge({ "managed-by" = "kuriko" }, var.tags)
-  registry     = coalesce(var.registry_name, "${var.name}kuriko")
-  storage      = coalesce(var.storage_account_name, "${var.name}kuriko")
-  db_server    = coalesce(var.db_server_name, "${var.name}-kuriko")
-  gateway_cidr = cidrsubnet(var.address_space, 2, 0)        # a /24 in the default /22
-  db_cidr      = cidrsubnet(var.address_space, 4, 4)        # a /26
-  tools_cidr   = cidrsubnet(var.tools_address_space, 1, 0)  # a /23: tools' apps scale out in here
-  endpoints    = cidrsubnet(var.tools_address_space, 5, 16) # a /27, for the registry's private endpoint
+  location        = coalesce(var.location, data.azurerm_resource_group.kuriko.location)
+  tags            = merge({ "managed-by" = "kuriko" }, var.tags)
+  registry        = coalesce(var.registry_name, "${var.name}kuriko")
+  images_registry = coalesce(var.images_registry_name, "${var.name}kurikoimages")
+  storage         = coalesce(var.storage_account_name, "${var.name}kuriko")
+  db_server       = coalesce(var.db_server_name, "${var.name}-kuriko")
+  gateway_cidr    = cidrsubnet(var.address_space, 2, 0)        # a /24 in the default /22
+  db_cidr         = cidrsubnet(var.address_space, 4, 4)        # a /26
+  tools_cidr      = cidrsubnet(var.tools_address_space, 1, 0)  # a /23: tools' apps scale out in here
+  endpoints       = cidrsubnet(var.tools_address_space, 5, 16) # a /27, for the registry's private endpoint
+  log_workspace   = coalesce(var.log_analytics_workspace_id, one(azurerm_log_analytics_workspace.kuriko[*].id))
+}
+
+# Kuriko's and tools' logs, kept 30 days, unless you give a workspace of your own.
+resource "azurerm_log_analytics_workspace" "kuriko" {
+  count               = var.log_analytics_workspace_id == null ? 1 : 0
+  name                = "kuriko-logs"
+  resource_group_name = data.azurerm_resource_group.kuriko.name
+  location            = local.location
+  sku                 = "PerGB2018"
+  retention_in_days   = 30
+  tags                = local.tags
 }
 
 check "key_vault" {
@@ -352,8 +365,8 @@ resource "azurerm_container_app_environment" "tools" {
   location                       = local.location
   infrastructure_subnet_id       = azurerm_subnet.tools.id
   internal_load_balancer_enabled = true
-  logs_destination               = var.log_analytics_workspace_id == null ? null : "log-analytics"
-  log_analytics_workspace_id     = var.log_analytics_workspace_id
+  logs_destination               = "log-analytics"
+  log_analytics_workspace_id     = local.log_workspace
   tags                           = local.tags
   workload_profile {
     name                  = "Consumption"
@@ -391,8 +404,8 @@ resource "azurerm_container_app_environment" "kuriko" {
   resource_group_name        = data.azurerm_resource_group.kuriko.name
   location                   = local.location
   infrastructure_subnet_id   = azurerm_subnet.gateway.id
-  logs_destination           = var.log_analytics_workspace_id == null ? null : "log-analytics"
-  log_analytics_workspace_id = var.log_analytics_workspace_id
+  logs_destination           = "log-analytics"
+  log_analytics_workspace_id = local.log_workspace
   tags                       = local.tags
   workload_profile {
     name                  = "Consumption"

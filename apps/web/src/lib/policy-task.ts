@@ -48,20 +48,20 @@ function decode(b64: string) {
  * The secrets the file names must be in the module's data_source_secrets, which is what lets the gateway
  * read them (and Terraform can't apply a secret that doesn't exist). The job itself sees no secrets.
  */
-export function checkSecretsListed(want: PolicyState, project: string, listed: string | undefined) {
+export function checkSecretsListed(want: PolicyState, store: string, listed: string | undefined) {
   const named = secretsOf(want);
   if (!named.length) return;
   if (listed === undefined)
     throw new Error("This install's Terraform module is older than its migrate image, so the job can't check the secrets the file names. Apply the module at the same release, then run this again.");
-  const readable = new Set((JSON.parse(listed) as string[]).map(secretRefIn(project)));
+  const readable = new Set((JSON.parse(listed) as string[]).map(secretRefIn(store)));
   const missing = named.filter((s) => !readable.has(s));
   if (missing.length)
     throw new Error(
-      `Kuriko isn't allowed to read ${missing.join(", ")}. Add this to the Kuriko module in your Terraform and apply it, then run this again:\n  ${secretsSetting(named, project)}`,
+      `Kuriko isn't allowed to read ${missing.join(", ")}. Add this to the Kuriko module in your Terraform and apply it, then run this again:\n  ${secretsSetting(named, store)}`,
     );
 }
 
-/** Who the audit log names: who Google says started the run, and anyone the caller says it's for. */
+/** Who the audit log names: who the cloud says started the run, and anyone the caller says it's for. */
 export async function appliedBy(job: Pick<JobRun, "startedBy">, claimed: string | undefined): Promise<string> {
   let started: string;
   try {
@@ -76,9 +76,9 @@ export async function appliedBy(job: Pick<JobRun, "startedBy">, claimed: string 
 
 /** Runs one task and gives back the lines to print, the result line last. */
 export async function runPolicyTask(task: PolicyTask, deps: { sql: Sql; job: JobRun; dataSourceSecrets: string | undefined }): Promise<string[]> {
-  const project = await deps.job.project();
-  const want = readPolicyFile(task.text, project);
-  if (!task.accessChecked) checkSecretsListed(want, project, deps.dataSourceSecrets);
+  const store = await deps.job.secretStore();
+  const want = readPolicyFile(task.text, store);
+  if (!task.accessChecked) checkSecretsListed(want, store, deps.dataSourceSecrets);
   const result = (r: object) => RESULT_PREFIX + JSON.stringify({ version: 1, mode: task.mode, ...r });
   const lines = (changes: ReturnType<typeof diffPolicy>) => changes.map((c) => `${{ add: "+", change: "~", remove: "-" }[c.op]} ${describeChange(c)}`);
 

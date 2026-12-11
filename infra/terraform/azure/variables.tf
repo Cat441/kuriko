@@ -69,7 +69,7 @@ variable "tools_egress_lockdown" {
 }
 
 variable "log_analytics_workspace_id" {
-  description = "An existing Log Analytics workspace for Kuriko's and tools' logs. Null: logs are only streamed live, never kept."
+  description = "An existing Log Analytics workspace for Kuriko's and tools' logs. Null: the module makes one (kuriko-logs, 30 days' retention)."
   type        = string
   default     = null
 }
@@ -118,6 +118,12 @@ variable "registry_name" {
   default     = null
 }
 
+variable "images_registry_name" {
+  description = "The registry for Kuriko's own images, if not <name>kurikoimages."
+  type        = string
+  default     = null
+}
+
 variable "storage_account_name" {
   description = "The storage account for uploaded sources, if not <name>kuriko."
   type        = string
@@ -134,4 +140,61 @@ variable "tags" {
   description = "Tags for every resource Kuriko's Terraform makes."
   type        = map(string)
   default     = {}
+}
+
+variable "release" {
+  description = <<-EOT
+    The Kuriko release this install runs. Its images are copied from Kuriko's registry into this
+    install's own registry with the install's access key, which stays in Kuriko's vault
+    (token_secret_name) and reaches Terraform only as an ephemeral value: never state or the plan.
+    migrate_version is for upgrades: the migrate job runs it while the apps stay on version (README).
+  EOT
+  type = object({
+    version           = string
+    migrate_version   = optional(string)
+    registry          = optional(string, "registry.kuriko.dev")
+    repository        = optional(string, "usekuriko")
+    username          = optional(string, "kuriko")
+    token_secret_name = optional(string, "kuriko-release-token") # null: the registry needs no sign-in
+    # Sends the daily usage report (docs/telemetry.md); can't pull images. Null: no report.
+    report_id = optional(string)
+  })
+  validation {
+    condition     = alltrue([for v in compact([var.release.version, var.release.migrate_version]) : can(regex("^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$", v))])
+    error_message = "version and migrate_version are image tags, e.g. 0.19.0."
+  }
+}
+
+variable "idp" {
+  description = <<-EOT
+    The company's identity provider (OIDC), e.g. Entra ID: issuer https://login.microsoftonline.com/<tenant id>/v2.0.
+    The client secret is not passed here: it's stored in Kuriko's vault as client_secret_name first.
+  EOT
+  type = object({
+    issuer             = string
+    client_id          = string
+    client_secret_name = optional(string, "kuriko-idp-client-secret")
+    domain             = string # email domain(s) that sign in, comma-separated
+    groups_claim       = optional(string, "groups")
+  })
+}
+
+variable "tool_address_tags" {
+  description = "Labels on the gateway's app, one per tool's own address (https://kuriko-gateway---<tag>.<environment domain>). Kept by kuriko install and upgrade; never remove one a tool has."
+  type        = list(string)
+  default     = []
+  validation {
+    condition     = alltrue([for t in var.tool_address_tags : can(regex("^t-[0-9a-f]{8}$", t))]) && length(var.tool_address_tags) == length(distinct(var.tool_address_tags))
+    error_message = "Each tool address tag is t- and 8 hex digits, listed once."
+  }
+}
+
+variable "tool_address_count" {
+  description = "How many tool addresses this module makes, on top of tool_address_tags: how many tools the install can hold at once. Raise it, never lower it (lowering drops the last ones, and Terraform can't see whether a tool has them). Installing with Terraform only, 200 is a good start."
+  type        = number
+  default     = 0
+  validation {
+    condition     = var.tool_address_count == floor(var.tool_address_count) && var.tool_address_count >= 0 && var.tool_address_count <= 1000
+    error_message = "tool_address_count is a whole number from 0 to 1000."
+  }
 }
