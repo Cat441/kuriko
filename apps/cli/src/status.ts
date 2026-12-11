@@ -4,8 +4,9 @@
 import { existsSync } from "node:fs";
 import { basename, join } from "node:path";
 import { CommandError, run } from "./exec.ts";
+import * as azure from "./azure.ts";
 import { requireSignIn } from "./gcp.ts";
-import { findInstallDir, installStatus, kurikoRunConfig, listInstallDirs, projectGone, readConfig, shortPath } from "./installs.ts";
+import { findInstallDir, installStatus, isAzureInstall, kurikoRunConfig, listInstallDirs, projectGone, readConfig, shortPath } from "./installs.ts";
 import { select, spinning } from "./ui.ts";
 
 export type Status = ReturnType<typeof installStatus> | "gone" | "unknown";
@@ -54,6 +55,16 @@ export async function inspectInstall(dir: string): Promise<InstallInfo> {
   return info;
 }
 
+/**
+ * Signs in to what reading these installs' state needs: Terraform's Google sign-in for installs in
+ * Google Cloud, az for installs in Azure. Installs Kuriko runs have no state here to read.
+ */
+export async function requireStateSignIn(dirs: string[]) {
+  const own = dirs.filter((d) => !kurikoRunConfig(d));
+  if (own.some((d) => !isAzureInstall(d))) await requireSignIn({ terraformOnly: true });
+  if (own.some(isAzureInstall)) await azure.requireSignIn();
+}
+
 export const inspectAll = (dirs: string[]) =>
   spinning(`Reading ${dirs.length} install${dirs.length === 1 ? "" : "s"}`, () => Promise.all(dirs.map(inspectInstall)));
 
@@ -70,8 +81,7 @@ export async function chooseInstall(
   if (explicit) return findInstallDir(explicit);
   const dirs = listInstallDirs();
   if (!dirs.length) return findInstallDir(undefined); // throws "no installs yet"
-  // Reading Terraform state needs Terraform's sign-in; installs Kuriko runs have none to read.
-  if (!dirs.every((d) => kurikoRunConfig(d))) await requireSignIn({ terraformOnly: true });
+  await requireStateSignIn(dirs);
   const infos = await inspectAll(dirs);
   const ok = infos.filter((i) => usable.includes(i.status));
   if (!ok.length)

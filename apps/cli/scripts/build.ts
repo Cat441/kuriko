@@ -30,6 +30,7 @@ await build({
 
 // The module ships inside the package; each install gets its own copy in the installs repo.
 cpSync(join(repo, "infra/terraform/gcp"), join(dist, "module"), { recursive: true, filter: (src) => !/[/\\]\.terraform([/\\]|$)/.test(src) });
+cpSync(join(repo, "infra/terraform/azure"), join(dist, "module-azure"), { recursive: true, filter: (src) => !/[/\\]\.terraform([/\\]|$)/.test(src) && !/[/\\]examples([/\\]|$)/.test(src) });
 cpSync(join(repo, "LICENSE"), join(dist, "LICENSE"));
 cpSync(join(repo, "NOTICE"), join(dist, "NOTICE"));
 writeFileSync(
@@ -58,7 +59,7 @@ writeFileSync(
       description,
       type: "module",
       bin: { kuriko: "kuriko.mjs" },
-      files: ["kuriko.mjs", "module", "LICENSE", "NOTICE", "README.md"],
+      files: ["kuriko.mjs", "module", "module-azure", "LICENSE", "NOTICE", "README.md"],
       engines: { node: ">=22.18" },
       license: "Apache-2.0",
       // npm checks provenance against this: it must name the repo the release workflow runs in.

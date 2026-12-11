@@ -2,6 +2,11 @@
 
 This module installs Kuriko into your own Azure subscription: the web app people sign in to, the gateway Claude connects to, the migrate job, the database, and everywhere tools run. It's written to be applied the way you apply the rest of your infrastructure: added to your repo, reviewed in a pull request, applied by your pipeline. Nothing secret goes in its settings or in Terraform state.
 
+There are two ways to set it up, and they make the same thing:
+
+- **`npx kuriko install`**, choosing Azure, asks some questions and does every step on this page from your machine, with `az` signed in. That includes making the vault, the state storage, the Entra sign-in app and the two groups. It needs rights to register apps and create groups in Entra; without them, it shows the sign-in app steps and checks them. Its config goes in your installs repo, as on Google Cloud. See the main [README](../../../README.md).
+- **Terraform only** (this page): the module in your own repo, applied by your pipeline.
+
 A few things can't be Terraform, because they need a person (making the access key, creating the sign-in app) or because their values must never pass through Terraform (passwords, the access key). They're the steps under "Before the first apply", done once.
 
 ## What it makes, and why
