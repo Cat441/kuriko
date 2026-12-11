@@ -87,7 +87,16 @@ export function readConfig(dir: string): { project: string | null; region: strin
   if (run) return run;
   const main = readFileSync(join(dir, "main.tf"), "utf8");
   const field = (k: string) => new RegExp(`^\\s*${k}\\s*=\\s*"([^"]+)"`, "m").exec(main)?.[1] ?? null;
+  // An Azure install names itself and its location instead.
+  if (isAzureConfig(main)) return { project: field("name"), region: field("location") };
   return { project: field("project_id"), region: field("region") };
+}
+
+const isAzureConfig = (main: string) => /backend\s+"azurerm"/.test(main);
+/** Whether an install's state is in Azure (so reading it needs az, not gcloud). */
+export function isAzureInstall(dir: string) {
+  const main = join(dir, "main.tf");
+  return existsSync(main) && isAzureConfig(readFileSync(main, "utf8"));
 }
 
 /** The install's project (and the state bucket in it) has been deleted. */
@@ -97,6 +106,7 @@ export const projectGone = (error: string) => /requested project was not found|p
 export function installStatus(addresses: string[]): "installed" | "partial" | "empty" {
   const managed = addresses.filter((a) => a && !/(^|\.)data\./.test(a));
   if (managed.includes("module.kuriko.google_cloud_run_v2_service.web") && managed.includes("module.kuriko.google_cloud_run_v2_service.gateway")) return "installed";
+  if (managed.includes("module.kuriko.azurerm_container_app.web") && managed.includes("module.kuriko.azurerm_container_app.gateway")) return "installed";
   return managed.length ? "partial" : "empty";
 }
 

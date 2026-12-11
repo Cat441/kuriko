@@ -9,6 +9,10 @@ export type Where = GcpInstall | azure.AzureInstall;
 
 export const isAzure = (a: Where): a is azure.AzureInstall => (a as { cloud?: string }).cloud === "azure";
 
+/** Where an install in the installs folder is, from its answers. */
+export const installWhere = (a: Answers): Where =>
+  a.host === "azure" && a.azure ? { cloud: "azure", subscription: a.azure.subscription, resourceGroup: a.azure.resourceGroup } : { project: a.project, region: a.region };
+
 /** What to call the install in messages: its project, or its resource group. */
 export const nameOf = (a: Where) => (isAzure(a) ? a.resourceGroup : a.project);
 

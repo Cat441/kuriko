@@ -67,7 +67,7 @@ const LOGS = "https://api.loganalytics.io";
 const appsUrl = (at: AzureInstall, path: string) => `${ARM}/subscriptions/${at.subscription}/resourceGroups/${at.resourceGroup}/providers/Microsoft.App/${path}`;
 const withApi = (url: string) => `${url}${url.includes("?") ? "&" : "?"}${APPS_API}`;
 
-async function rest<T>(az: Az, method: "get" | "post", url: string, body?: unknown, resource?: string): Promise<T> {
+async function rest<T>(az: Az, method: "get" | "post" | "patch", url: string, body?: unknown, resource?: string): Promise<T> {
   const out = await az(
     ["rest", "--method", method, "--url", url, ...(resource ? ["--resource", resource] : []), ...(body === undefined ? [] : ["--body", "@/dev/stdin"]), "-o", "json"],
     // On stdin: a policy file can be bigger than one argument may be.
@@ -173,4 +173,201 @@ export async function runJob(at: AzureInstall, name: string, args?: string[], de
   if (status === "Succeeded") return { code: 0, logs };
   if (!logs.length) return { code: null, logs: [`run ${execution}: ${status}, and it wrote nothing (the job's execution history in the Azure portal may say why)`] };
   return { code: 1, logs };
+}
+
+// ---------------------------------------------------------------- kuriko install: the subscription, its tenant, and what's made first
+
+const GRAPH = "https://graph.microsoft.com/v1.0";
+const az = realAz;
+const azJson = <T>(args: string[]) => runJson<T>("az", [...args, "-o", "json"]);
+/** Azure refusing for lack of permission, or a role assignment that hasn't reached the service yet. */
+const forbidden = (e: unknown) => e instanceof CommandError && /Forbidden|AuthorizationFailed|AuthorizationPermissionMismatch|does not have (secrets|keys) .* permission|403/i.test(e.stderr);
+
+/** Waits out a new role assignment: Azure can take a few minutes to honour one. */
+export async function whenGranted<T>(f: () => Promise<T>, tries = 20, sleep = realSleep): Promise<T> {
+  for (let i = 1; ; i++) {
+    try {
+      return await f();
+    } catch (e) {
+      if (!forbidden(e) || i >= tries) throw e;
+      await sleep(15_000);
+    }
+  }
+}
+
+export interface Subscription {
+  id: string;
+  name: string;
+  tenantId: string;
+  isDefault: boolean;
+}
+export const subscriptions = () => azJson<Subscription[]>(["account", "list", "--query", "[?state=='Enabled'].{id:id,name:name,tenantId:tenantId,isDefault:isDefault}"]);
+
+/** The subscription az uses when none is named: Entra and Microsoft Graph calls act in its tenant. */
+export const currentSubscription = () => azJson<Subscription>(["account", "show", "--query", "{id:id,name:name,tenantId:tenantId,isDefault:isDefault}"]);
+
+/** Who az is signed in as, in its current tenant. */
+export const signedInUser = () => azJson<{ id: string; upn: string; mail: string | null }>(["ad", "signed-in-user", "show", "--query", "{id:id,upn:userPrincipalName,mail:mail}"]);
+
+/** The tenant's verified domains, its default one first. */
+export async function tenantDomains(): Promise<string[]> {
+  const r = await azJson<{ value: { id: string; isDefault: boolean; isVerified: boolean }[] }>(["rest", "--method", "get", "--url", `${GRAPH}/domains`]);
+  return r.value.filter((d) => d.isVerified).sort((x, y) => Number(y.isDefault) - Number(x.isDefault)).map((d) => d.id);
+}
+
+/** The resource providers Kuriko's Terraform uses: a new subscription has some of them off. */
+export const PROVIDERS = [
+  "Microsoft.App", "Microsoft.Network", "Microsoft.ContainerRegistry", "Microsoft.KeyVault", "Microsoft.ManagedIdentity",
+  "Microsoft.Storage", "Microsoft.DBforPostgreSQL", "Microsoft.OperationalInsights", "Microsoft.Insights", "Microsoft.Authorization",
+];
+export async function registerProviders(subscription: string) {
+  for (const p of PROVIDERS) await az(["provider", "register", "--subscription", subscription, "-n", p, "--wait", "-o", "none"]);
+}
+
+/**
+ * Which of an install's names are taken somewhere in Azure: registries, storage accounts, the vault and
+ * the database server must be unique across all of it. A vault deleted in the last 90 days still holds
+ * its name.
+ */
+export async function takenNames(subscription: string, n: { registries: string[]; storage: string[]; vault: string; dbServer: string }): Promise<string[]> {
+  const taken: string[] = [];
+  const check = async (name: string, f: () => Promise<boolean>) => (await f()) || taken.push(name);
+  for (const r of n.registries) await check(r, async () => (await az(["acr", "check-name", "--subscription", subscription, "-n", r, "--query", "nameAvailable", "-o", "tsv"])).trim() === "true");
+  for (const s of n.storage) await check(s, async () => (await az(["storage", "account", "check-name", "--subscription", subscription, "-n", s, "--query", "nameAvailable", "-o", "tsv"])).trim() === "true");
+  const available = async (provider: string, type: string, name: string, api: string) =>
+    (await rest<{ nameAvailable?: boolean }>(realAz, "post", `${ARM}/subscriptions/${subscription}/providers/${provider}/checkNameAvailability?api-version=${api}`, { name, type })).nameAvailable === true;
+  await check(n.vault, () => available("Microsoft.KeyVault", "Microsoft.KeyVault/vaults", n.vault, "2023-07-01"));
+  await check(n.dbServer, () => available("Microsoft.DBforPostgreSQL", "Microsoft.DBforPostgreSQL/flexibleServers", n.dbServer, "2024-08-01"));
+  return taken;
+}
+
+export async function ensureResourceGroup(subscription: string, name: string, location: string) {
+  await az(["group", "create", "--subscription", subscription, "-n", name, "-l", location, "--tags", "managed-by=kuriko", "-o", "none"]);
+}
+
+/** Gives a person a role on one resource. Assigning one they already have changes nothing. */
+export async function grant(subscription: string, principal: string, role: string, scope: string, type: "User" | "ServicePrincipal" = "User") {
+  try {
+    await az(["role", "assignment", "create", "--subscription", subscription, "--assignee-object-id", principal, "--assignee-principal-type", type, "--role", role, "--scope", scope, "-o", "none"]);
+  } catch (e) {
+    if (!(e instanceof CommandError && /RoleAssignmentExists|already exists/i.test(e.stderr))) throw e;
+  }
+}
+
+/**
+ * Kuriko's vault: Azure RBAC permissions (Kuriko grants single keys and secrets) and purge protection
+ * (losing the user-tokens key makes every stored token unreadable). Returns its resource id.
+ */
+export async function ensureVault(subscription: string, group: string, name: string, location: string): Promise<string> {
+  try {
+    return (await az(["keyvault", "show", "--subscription", subscription, "-g", group, "-n", name, "--query", "id", "-o", "tsv"])).trim();
+  } catch (e) {
+    if (!notFound(e) && !(e instanceof CommandError && /was not found|ResourceNotFound/i.test(e.stderr))) throw e;
+  }
+  return (
+    await az(["keyvault", "create", "--subscription", subscription, "-g", group, "-n", name, "-l", location,
+      "--enable-rbac-authorization", "true", "--enable-purge-protection", "true", "--tags", "managed-by=kuriko", "--query", "id", "-o", "tsv"])
+  ).trim();
+}
+
+/** The storage account for Terraform's state: private, signed into with Entra only (no shared keys), versioned. */
+export async function ensureStateStorage(subscription: string, group: string, account: string, location: string, me: string) {
+  let id = "";
+  try {
+    id = (await az(["storage", "account", "show", "--subscription", subscription, "-g", group, "-n", account, "--query", "id", "-o", "tsv"])).trim();
+  } catch (e) {
+    if (!(e instanceof CommandError && /ResourceNotFound|was not found/i.test(e.stderr))) throw e;
+    id = (
+      await az(["storage", "account", "create", "--subscription", subscription, "-g", group, "-n", account, "-l", location, "--sku", "Standard_LRS", "--kind", "StorageV2",
+        "--min-tls-version", "TLS1_2", "--allow-blob-public-access", "false", "--allow-shared-key-access", "false", "--tags", "managed-by=kuriko", "--query", "id", "-o", "tsv"])
+    ).trim();
+    await az(["storage", "account", "blob-service-properties", "update", "--subscription", subscription, "-g", group, "--account-name", account, "--enable-versioning", "true", "-o", "none"]);
+  }
+  await grant(subscription, me, "Storage Blob Data Contributor", id);
+  await whenGranted(async () => {
+    const exists = (await az(["storage", "container", "exists", "--account-name", account, "-n", "tfstate", "--auth-mode", "login", "--query", "exists", "-o", "tsv"])).trim() === "true";
+    if (!exists) await az(["storage", "container", "create", "--account-name", account, "-n", "tfstate", "--auth-mode", "login", "-o", "none"]);
+  });
+}
+
+/** A secret's value, read with the person's own access (for Terraform's write-only inputs and checks; never printed). */
+export async function readSecret(vault: string, name: string): Promise<string> {
+  return (await az(["keyvault", "secret", "show", "--vault-name", vault, "-n", name, "--query", "value", "-o", "tsv"])).replace(/\n$/, "");
+}
+
+/**
+ * Whether the tools' pull secret holds a real password yet: the module makes it as {} (read in memory
+ * to check, never printed). One set by hand with the guide's command counts too, so it's never replaced.
+ */
+export async function toolPullTokenSet(vault: string, secret: string): Promise<boolean> {
+  try {
+    const v = JSON.parse(await readSecret(vault, secret)) as { username?: unknown; password?: unknown };
+    return typeof v.username === "string" && typeof v.password === "string" && v.password.length > 0;
+  } catch (e) {
+    if (e instanceof SyntaxError) return false;
+    throw e;
+  }
+}
+
+/**
+ * Gives the tools' registry token a password, straight into the vault as the pull secret tools' apps
+ * use. Terraform made the token and the secret with a placeholder; it never sees the password.
+ */
+export async function storeToolPullToken(subscription: string, registry: string, token: string, vault: string, secret: string) {
+  const password = (await az(["acr", "token", "credential", "generate", "--subscription", subscription, "-r", registry, "-n", token, "--password1", "--query", "passwords[0].value", "-o", "tsv"])).trim();
+  await az(["keyvault", "secret", "set", "--vault-name", vault, "-n", secret, "--content-type", "application/json", "--file", "/dev/stdin", "--tags", "managed-by=kuriko", "-o", "none"], JSON.stringify({ username: token, password }));
+}
+
+// ---------------------------------------------------------------- kuriko install: Entra sign-in and groups
+
+/**
+ * Kuriko's sign-in app in Entra, for this tenant only: the ID token carries the person's email and
+ * their security groups (as object IDs), which is all Kuriko reads. Returns its app (client) ID and object ID.
+ */
+export async function createSignInApp(displayName: string): Promise<{ appId: string; id: string }> {
+  const app = await azJson<{ appId: string; id: string }>(["ad", "app", "create", "--display-name", displayName, "--sign-in-audience", "AzureADMyOrg", "--query", "{appId:appId,id:id}"]);
+  await rest(realAz, "patch", `${GRAPH}/applications/${app.id}`, { groupMembershipClaims: "SecurityGroup", optionalClaims: { idToken: [{ name: "email", essential: false }] } });
+  try {
+    await az(["ad", "sp", "create", "--id", app.appId, "-o", "none"]);
+  } catch (e) {
+    if (!(e instanceof CommandError && /already exist|conflict/i.test(e.stderr))) throw e;
+  }
+  return app;
+}
+
+/** The sign-in app's (client) ID, if it still exists. */
+export async function signInAppId(objectId: string): Promise<string | null> {
+  try {
+    return (await az(["ad", "app", "show", "--id", objectId, "--query", "appId", "-o", "tsv"])).trim() || null;
+  } catch (e) {
+    if (e instanceof CommandError && /does not exist|ResourceNotFound|Request_ResourceNotFound/i.test(e.stderr)) return null;
+    throw e;
+  }
+}
+
+/** A new client secret for the sign-in app, straight into the vault: never printed or written down. */
+export async function storeSignInSecret(appId: string, vault: string, secret: string) {
+  const value = (await az(["ad", "app", "credential", "reset", "--id", appId, "--display-name", "kuriko", "--years", "2", "--query", "password", "-o", "tsv"])).trim();
+  await whenGranted(() => storeSecret(vault, secret, value));
+}
+
+/** Where Entra sends people back after they sign in: the install's web address, once it has one. */
+export async function setRedirectUri(objectId: string, uri: string) {
+  await rest(realAz, "patch", `${GRAPH}/applications/${objectId}`, { web: { redirectUris: [uri] } });
+}
+
+export interface EntraGroup {
+  id: string;
+  displayName: string;
+}
+export async function securityGroups(): Promise<EntraGroup[]> {
+  const r = await azJson<EntraGroup[]>(["ad", "group", "list", "--filter", "securityEnabled eq true", "--query", "[].{id:id,displayName:displayName}"]);
+  return r.sort((x, y) => x.displayName.localeCompare(y.displayName));
+}
+export async function createGroup(name: string): Promise<EntraGroup> {
+  return azJson<EntraGroup>(["ad", "group", "create", "--display-name", name, "--mail-nickname", name, "--query", "{id:id,displayName:displayName}"]);
+}
+export async function addToGroup(group: string, member: string) {
+  const inIt = (await az(["ad", "group", "member", "check", "--group", group, "--member-id", member, "--query", "value", "-o", "tsv"])).trim() === "true";
+  if (!inIt) await az(["ad", "group", "member", "add", "--group", group, "--member-id", member]);
 }

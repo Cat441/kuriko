@@ -4,8 +4,10 @@
 import type { Warehouse } from "./warehouse.ts";
 
 export interface Answers {
-  /** Where Kuriko runs. Only Google Cloud so far. Missing in installs made before it was asked. */
-  host?: "gcp";
+  /** Where Kuriko runs. Missing in installs made before it was asked (Google Cloud). */
+  host?: "gcp" | "azure";
+  /** Where an Azure install is, and the names it uses (host "azure"). `project` is then its short name, `region` its location. */
+  azure?: AzureAnswers;
   /**
    * Where people sign in: Google Workspace (groups looked up in Workspace), or any other OIDC provider
    * (Okta, Entra, …) that puts groups in the sign-in token. Missing means Google Workspace.
@@ -60,6 +62,149 @@ export interface Answers {
    * password stays through the switch and is rotated after it. Missing means done (or never needed).
    */
   secretsRotated?: boolean;
+}
+
+export interface AzureAnswers {
+  subscription: string;
+  /** The Entra tenant people sign in with: the subscription's own. */
+  tenant: string;
+  resourceGroup: string;
+  toolsResourceGroup: string;
+  /** Kuriko's Key Vault, made by kuriko install. */
+  vault: string;
+  /** The storage account holding Terraform's state. */
+  stateAccount: string;
+  /** The Entra sign-in app's object ID, once kuriko install made it (null: registered by hand). */
+  signInApp?: string | null;
+  /** The two groups' display names, for messages (policy.yaml names them by object ID). */
+  adminsName?: string;
+  buildersName?: string;
+  /** The module's tool_address_count: only ever raised. */
+  toolAddressCount: number;
+}
+
+/** An Azure install's short name: the module's rule (it makes names that must be unique across Azure from it). */
+export const isAzureName = (s: string) => /^[a-z][a-z0-9]{2,10}$/.test(s);
+
+/**
+ * The names an Azure install made from its short name uses. Registries, storage accounts, vaults and
+ * database servers need names unique across all of Azure; the rest only within the subscription.
+ */
+export function azureNames(name: string) {
+  if (!isAzureName(name)) throw new Error(`${name} isn't a short name: 3 to 11 lowercase letters and digits, starting with a letter.`);
+  return {
+    resourceGroup: `kuriko-${name}`,
+    toolsResourceGroup: `kuriko-${name}-tools`,
+    vault: `${name}-kuriko-kv`,
+    stateAccount: `${name}kurikotf`,
+    // The module's own defaults, checked before anything is made.
+    registries: [`${name}kuriko`, `${name}kurikoimages`],
+    storage: `${name}kuriko`,
+    dbServer: `${name}-kuriko`,
+  };
+}
+
+export const azureVaultId = (z: Pick<AzureAnswers, "subscription" | "resourceGroup" | "vault">) =>
+  `/subscriptions/${z.subscription}/resourceGroups/${z.resourceGroup}/providers/Microsoft.KeyVault/vaults/${z.vault}`;
+
+/** Entra's issuer for a tenant. */
+export const entraIssuer = (tenant: string) => `https://login.microsoftonline.com/${tenant}/v2.0`;
+
+/** Kuriko's registry as an Azure install's main.tf names it. */
+export interface AzureRelease {
+  registry: string;
+  repository: string;
+  username: string;
+  reportId?: string;
+}
+
+/** An Azure install's Terraform root: the Azure module, its state in the install's own storage account. */
+export function renderAzureMain(a: Answers & { azure: AzureAnswers }, moduleSource: string, release: AzureRelease): string {
+  const z = a.azure;
+  return `# Kuriko install for ${a.domain}, in Azure, written by \`kuriko install\`. Holds no secrets.
+terraform {
+  required_version = ">= 1.11"
+  backend "azurerm" {
+    subscription_id      = ${q(z.subscription)}
+    resource_group_name  = ${q(z.resourceGroup)}
+    storage_account_name = ${q(z.stateAccount)}
+    container_name       = "tfstate"
+    key                  = "kuriko.tfstate"
+    use_azuread_auth     = true
+  }
+}
+
+variable "kuriko_version" { type = string }
+# Only while kuriko upgrade moves the database first: the new release, ahead of kuriko_version.
+variable "migrate_version" {
+  type    = string
+  default = null
+}
+variable "idp_client_id" { type = string }${release.reportId ? `
+# What kuriko-web sends its daily usage report with (docs/telemetry.md). Not a secret that opens
+# anything: it can send reports, and can't pull images or be turned back into the access key.
+variable "release_report_id" { type = string }` : ""}
+# The owner database user's password, passed in by kuriko install and upgrade from Key Vault
+# (kuriko-database-url) for each run. Write-only: never in this folder or Terraform state.
+variable "db_password" {
+  type      = string
+  sensitive = true
+  ephemeral = true
+  default   = null
+}
+# Only \`kuriko destroy\` turns this off, for the one apply just before it deletes everything.
+variable "deletion_protection" {
+  type    = bool
+  default = true
+}
+
+module "kuriko" {
+  source                    = ${q(moduleSource)}
+  subscription_id           = ${q(z.subscription)}
+  name                      = ${q(a.project)}
+  location                  = ${q(a.region)}
+  resource_group_name       = ${q(z.resourceGroup)}
+  tools_resource_group_name = ${q(z.toolsResourceGroup)}
+  key_vault_id              = ${q(azureVaultId(z))}
+  db_password               = var.db_password
+  deletion_protection       = var.deletion_protection
+
+  release = {
+    version         = var.kuriko_version
+    migrate_version = var.migrate_version
+    registry        = ${q(release.registry)}
+    repository      = ${q(release.repository)}
+    username        = ${q(release.username)}${release.reportId ? `
+    report_id       = var.release_report_id` : ""}
+  }
+  idp = {
+    issuer    = ${q(entraIssuer(z.tenant))}
+    client_id = var.idp_client_id
+    domain    = ${q(a.domain)}
+  }
+
+  # Each tool's own address. Only ever raised: \`kuriko upgrade\` tops up the free ones.
+  tool_address_count = ${z.toolAddressCount}
+  # The secrets policy.yaml names for data sources: the gateway can read these and no others.
+  data_source_secrets = []
+}
+
+output "web_url" { value = module.kuriko.web_url }
+output "mcp_url" { value = module.kuriko.mcp_url }
+output "idp_redirect_uri" { value = module.kuriko.idp_redirect_uri }
+output "migrate_job" { value = module.kuriko.migrate_job }
+output "tool_pull_token" { value = module.kuriko.tool_pull_token }
+`;
+}
+
+export function renderAzureTfvars(a: Pick<Answers, "idpClientId">, version: string, release: Pick<AzureRelease, "reportId">, migrateVersion?: string): string {
+  return [
+    `kuriko_version = ${q(version)}`,
+    ...(migrateVersion ? [`migrate_version = ${q(migrateVersion)}`] : []),
+    `idp_client_id  = ${q(a.idpClientId ?? "")}`,
+    ...(release.reportId ? [`release_report_id = ${q(release.reportId)}`] : []),
+    "",
+  ].join("\n");
 }
 
 export interface OidcIdp {

@@ -16,7 +16,7 @@ import { isKurikoRun, urls, type Answers, type KurikoRun } from "./config.ts";
 import { remotePolicy, remoteTask } from "./kuriko-run.ts";
 import * as azure from "./azure.ts";
 import * as gcp from "./gcp.ts";
-import { chooseWhere, isAzure, nameOf, runJobIn, whereFlags, type GcpInstall, type Where } from "./jobs.ts";
+import { chooseWhere, installWhere, isAzure, nameOf, runJobIn, whereFlags, type GcpInstall, type Where } from "./jobs.ts";
 import { offerCommit, ensureUpToDate } from "./gitops.ts";
 import { requireInstallsRoot, shortPath } from "./installs.ts";
 import { chooseInstall } from "./status.ts";
@@ -56,7 +56,26 @@ ${body.join("\n")}
  * The policy a new install starts with: its two groups' roles, the chosen AI apps, and no data yet.
  * `groups`: the company's other groups, written in as comments to copy from.
  */
-export function renderPolicyFile(a: Pick<Answers, "project" | "adminsGroup" | "buildersGroup" | "clients" | "warehouse">, groups = ""): string {
+export function renderPolicyFile(a: Pick<Answers, "project" | "adminsGroup" | "buildersGroup" | "clients" | "warehouse" | "host">, groups = ""): string {
+  if (a.host === "azure") return azurePolicyFile(renderPolicyFileGcp({ ...a, warehouse: { kind: "none" } }, groups), a);
+  return renderPolicyFileGcp(a, groups);
+}
+
+/**
+ * An Azure install's: the same file, where credentials are in Kuriko's Key Vault, groups are Entra's (by
+ * object ID, with their names alongside), and there's no BigQuery.
+ */
+function azurePolicyFile(text: string, a: Pick<Answers, "adminsGroup" | "buildersGroup"> & { azure?: { adminsName?: string; buildersName?: string } }): string {
+  return text
+    .replace(/Secret Manager/g, "Key Vault")
+    .replace("# Groups (as your sign-in provider names them) -> Kuriko role.", "# Entra groups, by object ID -> Kuriko role.")
+    .replace(`  ${a.adminsGroup}: Admin\n`, `  ${a.adminsGroup}: Admin${a.azure?.adminsName ? `     # ${a.azure.adminsName}` : ""}\n`)
+    .replace(`  ${a.buildersGroup}: Builder\n`, `  ${a.buildersGroup}: Builder${a.azure?.buildersName ? `   # ${a.azure.buildersName}` : ""}\n`)
+    .replace(/#   warehouse: +# BigQuery[\s\S]*?#\n(?=#   snowflake:)/, "")
+    .replace("is fine); Kuriko's gateway can read only the ones named here.", "is fine); Kuriko's gateway can read only the ones named here and in the\n# Terraform module's data_source_secrets.");
+}
+
+function renderPolicyFileGcp(a: Pick<Answers, "project" | "adminsGroup" | "buildersGroup" | "clients" | "warehouse">, groups = ""): string {
   const warehouse = renderWarehouse(a.warehouse, a.project);
   return `# Who can do what in Kuriko (${a.project}). This file is the source of truth: change it here,
 # then run  kuriko policy apply  (it shows the changes and asks first).
@@ -275,7 +294,7 @@ export interface PolicyOptions {
 /** The install's folder in the installs repo, kept up to date with the team's git. */
 async function chooseOwnInstall(dir?: string) {
   await ensureUpToDate(requireInstallsRoot(process.cwd(), dir));
-  return chooseInstall(dir, `Which install's policy?`, ["installed"], { partial: "finish it with kuriko install" });
+  return chooseInstall(dir, `Which install's policy?`, ["installed"], { partial: "finish it with kuriko install" }, { azure: true });
 }
 
 export async function policy(mode: "plan" | "apply", opts: PolicyOptions) {
@@ -288,8 +307,8 @@ export async function policy(mode: "plan" | "apply", opts: PolicyOptions) {
   step("Checking this machine");
   // The install's folder and answers, or just where it is. With a folder Kuriko can also be the one running it.
   const dir = byProject ? null : await chooseOwnInstall(opts.dir);
-  const full = dir ? loadAnswers(dir) : null;
-  const a: Where = full ?? where!;
+  const full = dir ? loadAnswers(dir, { azure: true }) : null;
+  const a: Where = full ? installWhere(full) : where!;
   const remote = full && isKurikoRun(full) ? full : null;
   if (isAzure(a)) await azure.requireSignIn();
   else await gcp.requireSignIn(remote || byProject ? { gcloudOnly: true } : {});
@@ -328,8 +347,10 @@ export async function policy(mode: "plan" | "apply", opts: PolicyOptions) {
     : await planInCloud(a, want);
   const { plan, missing } = planned;
   // With no install folder, the team's Terraform grants secret access (the module's data_source_secrets), so
-  // here it's only checked: nothing to give or take away, and what's missing is shown instead.
-  const access: SourceAccess = byProject ? { allow: [], disallow: [] } : planned.access;
+  // here it's only checked: nothing to give or take away, and what's missing is shown instead. On Azure the
+  // module is always what grants it, folder or not.
+  const moduleGrants = byProject || isAzure(a);
+  const access: SourceAccess = moduleGrants ? { allow: [], disallow: [] } : planned.access;
   if (missing.length) {
     const names = missing.map((s) => secretLabel(s, store)).join(", ");
     if (isAzure(a)) {
@@ -353,7 +374,7 @@ export async function policy(mode: "plan" | "apply", opts: PolicyOptions) {
   const datasets = isAzure(a) ? null : await spinning("Checking which BigQuery datasets the gateway can read", () => datasetAccess(a, have, want));
   if (plan.lastApply) say(dim(`  Last applied ${new Date(plan.lastApply.at).toLocaleString()} by ${plan.lastApply.appliedBy}`));
   else say(dim("  This would be the first apply. After it, access changes only go through this file."));
-  if (byProject) showSecretAccess(store, secrets, planned.access.allow, planned.access.disallow);
+  if (moduleGrants) showSecretAccess(store, secrets, planned.access.allow, planned.access.disallow, dir ? join(dir, "main.tf") : null);
   const nothing = !plan.changes.length && !access.allow.length && !access.disallow.length;
   if (nothing) {
     done(`${nameOf(a)} already matches ${POLICY_FILE}.`);
@@ -528,15 +549,26 @@ function showDatasetAccess(a: GcpInstall, d: DatasetAccess) {
  * For an install whose secret access is in the team's own Terraform: secrets the file names that the gateway
  * can't read yet, and ones it no longer names. Changes nothing, like datasets: the module's list is what grants.
  */
-function showSecretAccess(store: string, wanted: readonly string[], waiting: readonly string[], unused: readonly string[]) {
+function showSecretAccess(store: string, wanted: readonly string[], waiting: readonly string[], unused: readonly string[], mainTf: string | null = null) {
   if (waiting.length) {
     const names = waiting.map((s) => secretLabel(s, store)).join(", ");
     warn(`Kuriko can't read ${names} yet. Data sources using ${waiting.length === 1 ? "it" : "them"} get "no access yet" until it's granted.`);
-    say(dim("  Add this to the Kuriko module in your Terraform (it lets the gateway read exactly the secrets the file names):\n"));
+    say(dim(`  Add this to the Kuriko module in ${mainTf ? shortPath(mainTf) : "your Terraform"} (it lets the gateway read exactly the secrets the file names)${mainTf ? ", then apply it" : ""}:\n`));
     say(`    ${secretsSetting(wanted, store)}`);
     say("");
   }
   if (unused.length) say(dim(`  No longer named here, so the module's data_source_secrets can drop: ${unused.map((s) => secretLabel(s, store)).join(", ")}`));
+}
+
+/** As applyInitialPolicy, for an Azure install: its data sources' secret access is the module's, never given here. */
+async function applyInitialAzurePolicy(a: Answers, file: string) {
+  const at = installWhere(a) as azure.AzureInstall;
+  const { vault } = await azureSecrets(at);
+  const want = readPolicyFile(readFileSync(file, "utf8"), vault);
+  const plan = await policyJob<Plan>(at, "Reading the install's access, in the cloud", want);
+  if (plan.lastApply) return done(`Access comes from ${POLICY_FILE} (change it with kuriko policy apply)`);
+  await policyJob(at, `Applying ${POLICY_FILE}, in the cloud`, want, { hash: plan.hash, by: await azure.account() });
+  done(`Roles for your two groups, from ${POLICY_FILE}`);
 }
 
 /** Where people connect to per-person sources, and where those sources send them back: the gateway's and kuriko-web's addresses. */
@@ -629,6 +661,7 @@ export async function ensureSecretAccess(a: Answers, dir: string) {
 export async function applyInitialPolicy(a: Answers, dir: string, groups = "") {
   const file = join(dir, POLICY_FILE);
   writeNew(file, renderPolicyFile(a, groups));
+  if (a.host === "azure") return applyInitialAzurePolicy(a, file);
   const want = readPolicyFile(readFileSync(file, "utf8"), a.project);
   const plan = await policyJob<Plan>(a, "Reading the install's access, in the cloud", want);
   if (plan.lastApply) return done(`Access comes from ${POLICY_FILE} (change it with kuriko policy apply)`);

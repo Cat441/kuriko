@@ -411,6 +411,19 @@ export async function ensureServiceIdentity(projectId: string, service: string, 
  * Whether a registry username and token can pull one of Kuriko's images, asked the way Docker would:
  * get a pull token for the repository, then look the image version up.
  */
+/**
+ * Where a registry hands out pull tokens, from its answer to an unsigned request (Kuriko's registry
+ * says /token; Azure's say /oauth2/token). Only ever an address on the registry's own host.
+ */
+export async function tokenRealm(host: string, f: typeof fetch = fetch): Promise<string> {
+  const fallback = `https://${host}/token`;
+  const r = await f(`https://${host}/v2/`);
+  const realm = /realm="([^"]+)"/.exec(r.headers.get("www-authenticate") ?? "")?.[1];
+  if (!realm) return fallback;
+  const u = new URL(realm);
+  return u.protocol === "https:" && u.host === host ? `${u.origin}${u.pathname}` : fallback;
+}
+
 export async function registryAccess(
   reg: { host: string; owner: string },
   username: string,
@@ -421,10 +434,12 @@ export async function registryAccess(
   try {
     const repo = `${reg.owner}/${image}`;
     const basic = Buffer.from(`${username}:${secret}`).toString("base64");
-    const t = await fetch(`https://${reg.host}/token?service=${reg.host}&scope=repository:${repo}:pull`, { headers: { authorization: `Basic ${basic}` } });
+    const t = await fetch(`${await tokenRealm(reg.host)}?service=${encodeURIComponent(reg.host)}&scope=repository:${repo}:pull`, { headers: { authorization: `Basic ${basic}` } });
     if (t.status === 401 || t.status === 403) return "denied";
     if (!t.ok) return "unreachable";
-    const { token } = (await t.json()) as { token?: string };
+    // The Docker registry spec allows either name (Azure's registries answer access_token).
+    const body = (await t.json()) as { token?: string; access_token?: string };
+    const token = body.token ?? body.access_token;
     const m = await fetch(`https://${reg.host}/v2/${repo}/manifests/${version}`, {
       method: "HEAD",
       headers: {

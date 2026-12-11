@@ -476,7 +476,11 @@ resource "azurerm_key_vault_secret" "tool_pull" {
   content_type     = "application/json"
   value_wo         = "{}" # write-only, and only sent once: the real value is set outside Terraform
   value_wo_version = 1
-  # No tags: they belong to each version, and the password is set as a new version outside Terraform.
+  # No tags: they belong to each version, and the password is set as a new version outside Terraform,
+  # whose own tags (az adds file-encoding) are left alone.
+  lifecycle {
+    ignore_changes = [tags]
+  }
 }
 
 # ---------------------------------------------------------------- uploaded sources
