@@ -11,6 +11,16 @@ test("the pool is the tool address tags on the gateway, however Cloud Run's API 
   assert.deepEqual(poolTags(null), []);
 });
 
+test("on Azure, the pool is the tool address labels on the gateway's Container App", () => {
+  const app = {
+    properties: {
+      latestRevisionName: "kuriko-gateway--88c37b1e",
+      configuration: { ingress: { fqdn: "kuriko-gateway.example.azurecontainerapps.io", traffic: [{ revisionName: "kuriko-gateway--88c37b1e", weight: 100 }, { revisionName: "kuriko-gateway--88c37b1e", weight: 0, label: "t-e339896b" }, { revisionName: "kuriko-gateway--88c37b1e", weight: 0, label: "t-00000001" }] } },
+    },
+  };
+  assert.deepEqual(poolTags(app), ["t-00000001", "t-e339896b"]);
+});
+
 test("used, free, and tools holding an address the gateway doesn't have", () => {
   const pool = ["t-00000001", "t-00000002", "t-00000003", "t-00000004"];
   assert.deepEqual(usage(pool, []), { total: 4, used: 0, free: 4, missing: [] });
@@ -22,6 +32,7 @@ test("used, free, and tools holding an address the gateway doesn't have", () => 
 test("addresses asks for a project and a region before touching the cloud", async () => {
   await assert.rejects(() => addresses({}), /Say which Google Cloud project/);
   await assert.rejects(() => addresses({ project: "acme-kuriko", region: "mars" }), /isn't a region/);
+  await assert.rejects(() => addresses({ cloud: "azure", subscription: "00000000-0000-0000-0000-000000000001" }), /kuriko addresses --cloud azure --subscription <id> --resource-group <group>/);
 });
 
 test("the line that gives lost addresses back lists exactly them", () => {

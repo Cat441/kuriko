@@ -8,6 +8,7 @@ import { ADDRESSES_TOP_UP, APP_DB_ROLES, AUTH_SECRET, SQL_USER, ownerSecretsPlan
 import { randomBytes } from "node:crypto";
 import { CommandError, run, runJson } from "./exec.ts";
 import * as gcp from "./gcp.ts";
+import { runJobIn, type Where } from "./jobs.ts";
 import { RELEASE, RELEASE_REGISTRY, RELEASE_TOKEN_SECRET, VENDORED_MODULE, prepareModule, usageReportId } from "./release.ts";
 import { askSecret, done, manual, select, spinning, warn, ask, bold, dim } from "./ui.ts";
 import { createKey, signedIn } from "./keys.ts";
@@ -313,16 +314,16 @@ export async function applySettled(dir: string, name: string, targets: string[] 
 }
 
 /** Runs the migrate job (optionally with other arguments) in the cloud, as kuriko-migrate. */
-export async function job(a: Pick<Answers, "project" | "region">, name: string, args: string[] | undefined, what: string) {
-  let r = await spinning(`${what}, in the cloud`, () => gcp.runJob(a.project, a.region, name, args));
+export async function job(a: Where, name: string, args: string[] | undefined, what: string) {
+  let r = await spinning(`${what}, in the cloud`, () => runJobIn(a, name, args));
   // A job that never started ran nothing, so trying again is safe. The usual reason is a grant made
-  // moments before (a new service account's secret or Cloud SQL access) that hasn't reached Cloud Run yet.
+  // moments before (a new identity's secret or database access) that hasn't reached the job yet.
   // One that ran out of time did start, and would only run out again: that's reported, not retried.
   const neverStarted = () => r.code === null && !r.logs.some((l) => /timeout/i.test(l));
   for (let attempt = 1; neverStarted() && attempt <= 3; attempt++) {
     warn(`${what} didn't start (${r.logs[0] ?? "no reason given"}); trying again in a minute.`);
     await new Promise((res) => setTimeout(res, 60_000));
-    r = await spinning(`${what}, in the cloud (again)`, () => gcp.runJob(a.project, a.region, name, args));
+    r = await spinning(`${what}, in the cloud (again)`, () => runJobIn(a, name, args));
   }
   if (r.code !== 0) throw new Error(`${what} failed in the cloud:\n${r.logs.slice(-10).map((l) => `  ${l}`).join("\n")}`);
   done(what);
