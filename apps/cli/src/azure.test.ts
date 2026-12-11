@@ -51,7 +51,7 @@ test("a run with arguments is the job's own container, settings and secrets and 
   const start = f.calls.find((c) => c.url.includes("/start"))!;
   assert.deepEqual(start.body, { containers: [{ ...container, command: ["node"], args: ["scripts/policy.ts", "plan", "H4sI"] }] });
   assert.match(start.url, /api-version=2025-01-01/);
-  const query = f.calls.find((c) => c.url.startsWith("https://api.loganalytics.io"))!;
+  const query = f.calls.find((c) => new URL(c.url).origin === "https://api.loganalytics.io")!;
   assert.equal(query.resource, "https://api.loganalytics.io");
   assert.deepEqual(query.body, { query: runLogsQuery("kuriko-migrate-abc1234") });
   assert.equal(f.calls.filter((c) => c.url.includes("/executions/")).length, 2, "it waited for the run to finish");
@@ -74,7 +74,7 @@ test("a failed run is 1 with its logs; one that failed writing nothing is null, 
 test("logs are read until they stop arriving", async () => {
   const f = azure(["Succeeded"], [rows(), rows("a"), rows("a", "b"), rows("a", "b")]);
   assert.deepEqual((await runJob(at, "kuriko-migrate", undefined, f)).logs, ["a", "b"]);
-  assert.equal(f.calls.filter((c) => c.url.startsWith("https://api.loganalytics.io")).length, 4);
+  assert.equal(f.calls.filter((c) => new URL(c.url).origin === "https://api.loganalytics.io").length, 4);
 });
 
 test("no such job is an error, not a run", async () => {
