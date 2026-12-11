@@ -5,9 +5,10 @@
 // policy. Nothing is made before the plan is shown and accepted. Safe to run again: it picks up where
 // it stopped.
 import { mkdirSync, writeFileSync } from "node:fs";
+import { readIfExists } from "./files.ts";
 import { join } from "node:path";
 import { DEFAULT_CLIENTS } from "@kuriko/access";
-import { IDP_SECRET, azureNames, entraIssuer, isAzureName, passwordInUrl, renderAzureMain, renderAzureTfvars, DATABASE_URL_SECRET, type Answers, type AzureAnswers, type AzureRelease } from "./config.ts";
+import { IDP_SECRET, azureNames, entraIssuer, isAzureName, readDataSourceSecrets, renderAzureMain, renderAzureTfvars, type Answers, type AzureAnswers, type AzureRelease } from "./config.ts";
 import * as azure from "./azure.ts";
 import { CommandError, has, run, runJson } from "./exec.ts";
 import { offerCommit } from "./gitops.ts";
@@ -16,11 +17,13 @@ import { installWhere } from "./jobs.ts";
 import { POLICY_FILE, applyInitialPolicy } from "./policy.ts";
 import { RELEASE, RELEASE_REGISTRY, RELEASE_TOKEN_SECRET, isRelease, prepareModule } from "./release.ts";
 import { ensureAzureSecrets } from "./secrets.ts";
-import { applySettled, ensureAccessKey, job, requireTerraform, save, useTerraformEnv } from "./steps.ts";
+import { useDbPassword } from "./azure-secrets.ts";
+export { useDbPassword };
+import { applySettled, ensureAccessKey, job, requireTerraform, save, type KeyStore } from "./steps.ts";
 import { shortPath } from "./installs.ts";
 import { ask, askSecret, bold, choose, confirm, dim, done, manual, say, select, spinning, step, warn } from "./ui.ts";
 
-type AzureInstall = Answers & { azure: AzureAnswers };
+export type AzureInstall = Answers & { azure: AzureAnswers };
 
 /** Places to suggest; any Azure region with Container Apps and PostgreSQL flexible servers works. */
 const LOCATIONS = ["uksouth", "westeurope", "northeurope", "swedencentral", "eastus", "eastus2", "westus2", "centralus", "australiaeast", "southeastasia"];
@@ -63,14 +66,14 @@ async function checkAzureMachine() {
  * The release whose images the install runs: this CLI's own. From a checkout, which published release
  * to use: Azure copies Kuriko's published images, so a checkout can't install its own code there.
  */
-async function releaseVersion(): Promise<string> {
+export async function releaseVersion(): Promise<string> {
   if (RELEASE) return RELEASE.version;
   say(dim("\n  This is a development build. On Azure, Kuriko runs a published release's images, copied into the install."));
   return askUntil("Which release's images?", process.env.KURIKO_AZURE_RELEASE, (v) => isRelease(v) || /^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$/.test(v), "A release version, like 0.19.0.");
 }
 
 /** Entra and Microsoft Graph calls go to the tenant az is using, so it must be the subscription's. */
-function requireTenant(current: azure.Subscription, subscription: string, tenant: string) {
+export function requireTenant(current: azure.Subscription, subscription: string, tenant: string) {
   if (current.tenantId !== tenant)
     throw new Error(
       `az is using a subscription in another Entra tenant (${current.name}). Kuriko's sign-in app and groups go in the subscription's own tenant, so switch first:\n` +
@@ -156,13 +159,7 @@ async function provisionAzure(dir: string, a: AzureInstall, version: string) {
   done(`${z.stateAccount}/tfstate ${dim("(private, Entra sign-in only, versioned)")}`);
 
   step(`Kuriko ${version}`);
-  const { reportId } = await ensureAccessKey(a, version, {
-    name: "Key Vault",
-    readers: "only this install's Terraform reads it, to copy Kuriko's images in",
-    has: () => azure.whenGranted(() => azure.secretExists(z.vault, RELEASE_TOKEN_SECRET)),
-    read: () => azure.readSecret(z.vault, RELEASE_TOKEN_SECRET),
-    store: (key) => azure.whenGranted(() => azure.storeSecret(z.vault, RELEASE_TOKEN_SECRET, key)),
-  });
+  const { reportId } = await ensureAccessKey(a, version, vaultKeys(a));
   save(dir, a);
   const made = await spinning("Kuriko's own secrets (database sign-ins, auth secret)", () => ensureAzureSecrets({ subscription: z.subscription, vault: z.vault, dbServer: a.dbInstanceName }));
   done(`Kuriko's secrets ${dim(made.made.length ? `(made ${made.made.join(", ")})` : "(already there)")}`);
@@ -175,11 +172,9 @@ async function provisionAzure(dir: string, a: AzureInstall, version: string) {
   }
 
   step("Creating Kuriko");
-  const release: AzureRelease = { registry: RELEASE_REGISTRY.host, repository: RELEASE_REGISTRY.owner, username: RELEASE_REGISTRY.username, ...(reportId ? { reportId } : {}) };
-  writeFileSync(join(dir, "main.tf"), renderAzureMain(a, prepareModule(dir, "azure"), release));
-  writeFileSync(join(dir, "terraform.tfvars"), renderAzureTfvars(a, version, release));
-  // The database password, read from the owner's URL in the vault for this run only: write-only in the module.
-  useTerraformEnv({ TF_VAR_db_password: passwordInUrl(await azure.readSecret(z.vault, DATABASE_URL_SECRET)) });
+  const release = azureRelease(reportId);
+  writeAzureConfig(dir, a, version, release);
+  await useDbPassword(a);
   await spinning("Preparing Terraform", () => run("terraform", ["init", "-input=false", "-reconfigure"], { cwd: dir }));
   say(dim("  About 15–20 minutes, mostly the database. Kuriko's images are copied in from its registry meanwhile."));
   await spinning("Creating Kuriko's network, database, registries and apps", () => applySettled(dir, "install", null));
@@ -194,11 +189,7 @@ async function provisionAzure(dir: string, a: AzureInstall, version: string) {
     manual("Kuriko's address, in your sign-in app", [`In Entra admin center → App registrations → your Kuriko app → Authentication, add a Web redirect URI:`, `  ${bold(out.idp_redirect_uri)}`]);
     await ask("   Press Enter when you've added it.");
   }
-  const pull = out.tool_pull_token;
-  if (!(await azure.toolPullTokenSet(pull.vault, pull.secret))) {
-    await spinning("Giving the tools' registry token a password", () => azure.storeToolPullToken(z.subscription, pull.registry, pull.token, pull.vault, pull.secret));
-    done(`Tools' pull token ${dim(`(its password went straight into ${pull.vault})`)}`);
-  }
+  await ensurePullToken(a, out);
 
   step("Setting up Kuriko's database");
   await job(installWhere(a), "kuriko-migrate", undefined, "Database schema");
@@ -207,13 +198,53 @@ async function provisionAzure(dir: string, a: AzureInstall, version: string) {
   await offerCommit([dir], `Install ${a.project} in Azure (Kuriko ${version})`);
 }
 
-interface Outputs {
+/** Where an Azure install keeps its Kuriko access key: its Key Vault. */
+export function vaultKeys(a: AzureInstall): KeyStore {
+  const z = a.azure;
+  return {
+    name: "Key Vault",
+    readers: "only this install's Terraform reads it, to copy Kuriko's images in",
+    has: () => azure.whenGranted(() => azure.secretExists(z.vault, RELEASE_TOKEN_SECRET)),
+    read: () => azure.readSecret(z.vault, RELEASE_TOKEN_SECRET),
+    store: (key) => azure.whenGranted(() => azure.storeSecret(z.vault, RELEASE_TOKEN_SECRET, key)),
+  };
+}
+
+export const azureRelease = (reportId: string | undefined): AzureRelease => ({
+  registry: RELEASE_REGISTRY.host,
+  repository: RELEASE_REGISTRY.owner,
+  username: RELEASE_REGISTRY.username,
+  ...(reportId ? { reportId } : {}),
+});
+
+/**
+ * The install's Terraform root, from its answers, with this CLI's module vendored beside it. The
+ * data_source_secrets already in main.tf are kept (someone may have added them by hand).
+ */
+export function writeAzureConfig(dir: string, a: AzureInstall, version: string, release: AzureRelease, migrateVersion?: string) {
+  const main = join(dir, "main.tf");
+  const before = readIfExists(main);
+  const listed = before === null ? null : readDataSourceSecrets(before);
+  if (listed && !a.azure.dataSourceSecrets) a.azure.dataSourceSecrets = listed;
+  writeFileSync(main, renderAzureMain(a, prepareModule(dir, "azure"), release));
+  writeFileSync(join(dir, "terraform.tfvars"), renderAzureTfvars(a, version, release, migrateVersion));
+}
+
+/** The tools' registry token's password, made once, straight into the vault. */
+export async function ensurePullToken(a: AzureInstall, out: Pick<Outputs, "tool_pull_token">) {
+  const pull = out.tool_pull_token;
+  if (await azure.toolPullTokenSet(pull.vault, pull.secret)) return;
+  await spinning("Giving the tools' registry token a password", () => azure.storeToolPullToken(a.azure.subscription, pull.registry, pull.token, pull.vault, pull.secret));
+  done(`Tools' pull token ${dim(`(its password went straight into ${pull.vault})`)}`);
+}
+
+export interface Outputs {
   web_url: string;
   mcp_url: string;
   idp_redirect_uri: string;
   tool_pull_token: { registry: string; token: string; secret: string; vault: string };
 }
-async function outputs(dir: string): Promise<Outputs> {
+export async function outputs(dir: string): Promise<Outputs> {
   const raw = await runJson<Record<string, { value: unknown }>>("terraform", ["output", "-json"], { cwd: dir });
   return Object.fromEntries(Object.entries(raw).map(([k, v]) => [k, v.value])) as unknown as Outputs;
 }
