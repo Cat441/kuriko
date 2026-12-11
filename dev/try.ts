@@ -9,6 +9,7 @@ import { createRequire } from "node:module";
 import { connect } from "node:net";
 import { fileURLToPath } from "node:url";
 import type { Sql } from "@kuriko/db";
+import { killProcessTree } from "./kill-tree.ts";
 import { startLocalUsage, type FailedAt } from "./local-usage.ts";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
@@ -31,7 +32,7 @@ let db: Sql | undefined;
 const stop = async (code: number, failedAt?: FailedAt): Promise<never> => {
   if (stopping) return new Promise<never>(() => {});
   stopping = true;
-  for (const c of children) c.kill("SIGTERM");
+  for (const c of children) killProcessTree(c);
   if (failedAt) await usage.failed(failedAt);
   else await usage.stopped(db);
   process.exit(code);
