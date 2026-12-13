@@ -7,6 +7,7 @@ Work in progress (#168). So far it reads secrets, seals people's tokens, builds 
 | `Secrets` | Secrets Manager, read-only | Kuriko's own secrets are named in the install's own account and region (`ref(name)` gives just the name). A data source's ref is a secret's full ARN: in the install's own account and region, or listed in the install's `data_source_secrets` (exact ARNs, or prefixes ending in `*`), so a team can keep a secret where it already is, in another account or region. Anything else is refused before AWS is called. A version is a version id or a staging label (`AWSPREVIOUS`). |
 | `Builder` | CodeBuild (ARM, privileged for `docker build`), with sources and built zips in one versioned S3 bucket | The upload link is a presigned `PUT` signed for `If-None-Match: *`: it creates its object once and can't replace it. Each build runs `docker build` on the tool's Dockerfile, as on every cloud, then packs it for Lambda Web Functions, which run Node from a zip rather than images (see "Builds" below). A zip is named by its SHA-256 and written once; its ref is `s3://<bucket>/artifacts/<tool>/<sha256>.zip@sha256:<sha256>`. Kept sources are copied to `kept/`, outside the lifecycle rule for `sources/`. `forget` deletes every version of a tool's files, since the bucket keeps versions. |
 | `Runtime` | Lambda Web Functions: one function per tool, `<prefix>-tool-<id>` | Each deploy is a new revision (which never changes) with its own preview endpoint (`p-<8 hex>`). The tool's own address is a second endpoint, `live`, made by the first promote and pointed at one revision at a time; it never follows new revisions, so a deploy never takes traffic. Promote and rollback move it; the history is a tag on the function. Every endpoint takes IAM-signed requests only (see "Running tools" below). |
+| `ToolAddresses` | Names under a tools domain of the install's own, `https://t-<8 hex>.<tools domain>`, all pointing at a CloudFront distribution in front of the gateway | Web Functions can't take custom domains, and a function has at most 10 endpoints, so tools can't have addresses the way they do on Google Cloud and Azure. A wildcard name and certificate cover every tool, so there's no pool: any unused tag is already an address. The tools domain must be a site apart from the gateway's (checked against the Public Suffix List). See "Tools' addresses and the front door" below. |
 | `DeployEvents` | EventBridge rules for the bucket's uploads to `sources/` and the project's finished builds, sent to `/hooks/aws` by an API destination | The destination's connection sends `Authorization: Bearer <key>`; the gateway compares it (as digests, in constant time) with the key in Secrets Manager, before reading the body. See "Deploy events" below. |
 | `Keys` | Envelope encryption: AES-256-GCM locally, with a data key from KMS (`GenerateDataKey`) | KMS's own `Encrypt` takes at most 4 KB, which a token set can pass. The context is bound twice: as the data key's KMS encryption context, and as GCM's additional data. Decrypt always names the install's key, so a ciphertext from any other key is refused, and nothing in a ciphertext picks a key or an address. KMS's encrypted data key names its key version, so ciphertexts keep opening after the key rotates. |
 
@@ -32,6 +33,56 @@ A tool's zip runs on Node 24 with Kuriko's launcher as its entry point (`AWS_LAM
 - **Shutting tools off from the internet** is an egress network connector (`egress_connector`) into subnets with no route out, in a VPC with DNS turned off and a security group that allows nothing out. Checked: the tool then reaches no address and no name lookup, and its logs still arrive (Lambda delivers them from outside). Without a connector, tools reach the internet.
 - **Limits.** A function holds at most 50 revisions and 10 endpoints. Only the 3 newest previews keep an endpoint, and a tool keeps 40 revisions: older ones are deleted, never the live one or the one rollback goes back to.
 - **Lambda reads zips** with its own service principal, so the bucket's policy lets `lambda.amazonaws.com` read `artifacts/`, for this account's tool functions only. The tools' role never reads the bucket. Lambda reads on behalf of a function's *revision* (`web-function/<name>/revision/…`), so the policy's `aws:SourceArn` must end in `*`: naming a function exactly refuses every deploy.
+
+## Tools' addresses and the front door
+
+Every tool has an origin of its own, so that a tool's pages can't read another tool's data or act as the person in Kuriko. On Google Cloud and Azure, the cloud gives the gateway's own service many hostnames (Cloud Run tags, Container Apps labels), and the gateway serves each tool at one of them. Lambda Web Functions have nothing like that: an endpoint's name is random, a function has at most 10 endpoints, and there are no custom domains. So on AWS, Kuriko's addresses are names the company owns, and CloudFront puts them in front of the gateway. This is the one place AWS installs look different from the others.
+
+**The shape.** The install has two names in DNS, both pointing at one CloudFront distribution:
+
+- the gateway's own name, such as `kuriko.acme.com`
+- a wildcard under the tools domain, `*.acme-tools.com`
+
+The distribution has one certificate (in `us-east-1`, as CloudFront needs) covering both names. A tool's address is `https://t-<8 hex>.acme-tools.com`. Every name under the wildcard reaches the gateway already, so `free()` just picks a random tag that no tool has yet. Nothing is made in AWS when a tool gets an address, and nothing runs out.
+
+**Why the tools domain must be a site of its own.** Browsers let a page set cookies for its whole *site*: the registrable domain, as the [Public Suffix List](https://publicsuffix.org/) defines it (`acme.com`, `acme.co.uk`). If tools lived under `tools.acme.com`, any tool's page could set cookies for all of `acme.com`. Those cookies would reach Kuriko and every other app the company runs there, which is how session fixation and login CSRF start. So `AwsAddresses` refuses a tools domain on the gateway's site, or one that is a public suffix itself, when the gateway starts, and names a domain to use instead. It uses the list as browsers do, private suffixes included (via `tldts`). A subdomain of another domain the company owns (`tools.acme-tools.com`) is fine.
+
+Tools still share their own site with each other, as on Azure (see that adapter's README): one tool's page could set a cookie for `acme-tools.com` that another tool then reads. What Kuriko promises holds, since it's all per origin: `__Host-` cookies that no other host can set, changes accepted only from a tool's own origin, and each address serving one tool. A gateway change that keeps tools' cookies to their own host on every cloud is planned.
+
+**How the gateway is reached.** The distribution's only origin is the gateway's Web Function endpoint, which takes IAM-signed requests only. CloudFront signs every request with origin access control: origin type `lambda`, signing behaviour `always-amz-auth`, the only one CloudFront accepts for Web Functions. The function's resource policy lets `cloudfront.amazonaws.com` invoke that endpoint, for this distribution only (`aws:SourceArn`). Anything that isn't signed gets 403 from Lambda, so the gateway can trust what the distribution adds.
+
+**The front door's headers.** CloudFront has to send the endpoint's own name as `Host`, or Lambda doesn't know where the request is going. It also signs the request, and passing the browser's `Authorization` on GETs would mean putting it in the cache key. That turns caching on, and since `Host` isn't in CloudFront's cache key by default, one tool's page could then be served at another's address. So caching stays off (the managed `CachingDisabled` policy), and a CloudFront Function on viewer requests copies both values into headers of Kuriko's own:
+
+```js
+function handler(event) {
+  var request = event.request;
+  var headers = request.headers;
+  headers['x-forwarded-host'] = { value: headers.host.value };
+  if (headers.authorization) headers['x-kuriko-authorization'] = { value: headers.authorization.value };
+  else delete headers['x-kuriko-authorization'];
+  delete headers.authorization;
+  return request;
+}
+```
+
+It always overwrites, or removes, whatever the browser sent under those names, so a browser can't choose them. The origin request policy, the managed `AllViewerExceptHostHeader`, passes every other header, every cookie and the query string on to the gateway.
+
+The gateway is told about these headers through the adapter's `frontDoor` setting (`{ hostHeader: "x-forwarded-host", authorizationHeader: "x-kuriko-authorization" }`). Before anything else reads a request, it puts them back as `Host` and `Authorization`, drops any `Authorization` that didn't come that way, and answers 421 to a request without the host header. Lambda's own signature never reaches the gateway, since Lambda removes it.
+
+**Limits to know about:**
+
+- CloudFront waits at most 60 seconds between bytes from the origin, unless AWS raises that quota, then ends the response. Kuriko's own pages don't hold responses open (`watch` asks every few seconds), but a tool's own event stream that's quiet for a minute is cut, as is an MCP client's optional stream for messages from the server, which clients open again. A tool that streams should send a comment line (`: keepalive`) every 30 seconds or so.
+- The endpoint's own name stays on the internet. Lambda also accepts requests signed by anyone in the account whose IAM policies allow `lambda:InvokeWebFunctionEndpoint`, and such a request could set the front door's headers itself. Only the account's admins can do that, and they control the gateway already.
+- The checks below used the distribution's own `*.cloudfront.net` name, with no domain of the test account's own. With real names, the function reads the same `Host` header, now the browser's name.
+
+Checked against real CloudFront, with a Web Function standing in for the gateway (see "Against real CloudFront" below):
+
+- A request straight to the endpoint gets 403.
+- Through the distribution, the browser's host arrives as `x-forwarded-host` and its `Authorization` as `x-kuriko-authorization`. Copies the browser sent itself under those names are overwritten or dropped, and `Authorization` never reaches the origin.
+- Cookies reach the origin, and `Set-Cookie` comes back.
+- A response marked `public, max-age=300` is never cached: the same GET twice gets two answers, both `Miss from cloudfront`.
+- A 300 KB POST arrives byte for byte (CloudFront signs the body as `UNSIGNED-PAYLOAD`), and so do PUT, PATCH and DELETE.
+- A 75-second event stream, sending a keepalive every 15 seconds, arrives whole.
 
 ## Deploy events
 
@@ -161,3 +212,27 @@ done
 ```
 
 Then run with `KURIKO_AWS_TEST_ACCOUNT=$A KURIKO_AWS_TEST_EVENTS_RECEIVER=https://<receiver> KURIKO_AWS_TEST_EVENTS_RECEIVER_KEY=$(cat receiver.key) KURIKO_AWS_TEST_EVENTS_KEY=$(cat events.key)` as well as the builder's two. Afterwards, delete the rules' targets and the rules, the destination, the connection, the role, the receiver function and its role.
+
+## Against real CloudFront
+
+There's no automated test for the front door yet: Terraform (#268) will make it, and the gateway's own test covers the headers. To check it by hand, put a Web Function that echoes what it receives behind a distribution, as Terraform will. `$B` is a versioned bucket that Lambda may read from, as above.
+
+```bash
+aws lambda-web create-web-function --function-name kuriko-test-cf-echo --revision-config '<the echo zip, a role, a log group>' \
+  --endpoint-config '{"endpointName":"live","endpointType":"HomeRegion","authType":"IamAuth","autoDeploymentMode":"Disabled"}'
+# fn.js is the function above.
+aws cloudfront create-function --name kuriko-test-cf-front-door --function-config '{"Comment":"front door","Runtime":"cloudfront-js-2.0"}' --function-code fileb://fn.js
+aws cloudfront publish-function --name kuriko-test-cf-front-door --if-match <ETag>
+aws cloudfront create-origin-access-control --origin-access-control-config \
+  '{"Name":"kuriko-test-cf","SigningProtocol":"sigv4","SigningBehavior":"always-amz-auth","OriginAccessControlOriginType":"lambda"}'
+# The distribution: the endpoint's domain as its one origin (https-only, the OAC, OriginReadTimeout 60), all seven methods,
+# cache policy CachingDisabled (4135ea2d-6df8-44a3-9df3-4b5a84be39ad), origin request policy AllViewerExceptHostHeader
+# (b689b0a8-53d0-40ab-baf2-68738e2966ac), and the function on viewer-request.
+aws cloudfront create-distribution --distribution-config file://dist.json
+aws lambda-web put-resource-policy --resource-arn arn:aws:lambda:${AWS_REGION}:${A}:web-function/kuriko-test-cf-echo --policy \
+  "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Principal\":{\"Service\":\"cloudfront.amazonaws.com\"},
+  \"Action\":\"lambda:InvokeWebFunctionEndpoint\",\"Resource\":\"arn:aws:lambda:${AWS_REGION}:${A}:web-function/kuriko-test-cf-echo/endpoint/live\",
+  \"Condition\":{\"StringEquals\":{\"aws:SourceArn\":\"arn:aws:cloudfront::${A}:distribution/<id>\"}}}]}"
+```
+
+Once the distribution is `Deployed`, check what's listed under "Tools' addresses and the front door". Afterwards, disable the distribution, wait for it to deploy again, then delete it, the function, the origin access control and the Web Function.
