@@ -1,6 +1,24 @@
 # @kuriko/adapter-aws
 
-Work in progress (#168). So far it reads secrets, seals people's tokens, builds tools, runs them, and tells the gateway when uploads land and builds finish. It isn't a whole `CloudAdapter` yet: tools' addresses (#267), the Terraform (#268) and the installer (#269) come next.
+Work in progress (#168). It's a whole `CloudAdapter` (`createAwsAdapter`), and the gateway runs it with `KURIKO_CLOUD=aws` (`fromEnv` reads the settings below), but nothing installs Kuriko on AWS yet: the Terraform (#268) and the installer (#269) come next.
+
+## Settings
+
+The install's Terraform gives the gateway these. A missing one, or one that's wrong (a region or account id that isn't one, a tools domain on the gateway's own site), stops the gateway at start, naming it.
+
+| Setting | What it is |
+| --- | --- |
+| `KURIKO_AWS_REGION`, `KURIKO_AWS_ACCOUNT` | Where the install is. Anything in another account or region is refused, apart from data sources' secrets listed below. |
+| `KURIKO_AWS_PREFIX` | Starts every tool's function name (`<prefix>-tool-<id>`). The gateway's role may only act on those functions. |
+| `KURIKO_AWS_BUCKET`, `KURIKO_AWS_BUILD_PROJECT` | The tools' versioned bucket and Kuriko's CodeBuild project. |
+| `KURIKO_AWS_TOOLS_ROLE`, `KURIKO_AWS_TOOLS_LOG_GROUP` | The role every tool runs as, and the tools' log group (with its `.local` companion). |
+| `KURIKO_AWS_EGRESS_CONNECTOR` | Optional: the egress network connector's versioned ARN, which keeps tools off the internet. |
+| `KURIKO_AWS_KMS_KEY` | The KMS key that seals people's tokens. |
+| `KURIKO_AWS_EVENTS_KEY_SECRET` | The Secrets Manager secret holding the deploy events' key, read at each call. |
+| `KURIKO_AWS_DATA_SOURCE_SECRETS` | Optional, comma-separated: data sources' secret ARNs, or prefixes ending in `*`, outside the install's account and region. |
+| `KURIKO_AWS_TOOLS_DOMAIN` | The tools' own domain (see "Tools' addresses and the front door"), checked against `PUBLIC_URL`. |
+
+Credentials are the gateway's own role's, from wherever it runs (`credentialSource`): Lambda's environment, ECS's credentials endpoint, or the AWS CLI on a laptop. The front door's header names are fixed (`FRONT_DOOR`): the CloudFront Function the Terraform writes uses the same ones, and a test checks them against the function in this README.
 
 | Interface | AWS | Notes |
 | --- | --- | --- |
@@ -112,7 +130,7 @@ Without AWS's SDK, which would add megabytes to the gateway image for a few requ
 
 ## Against real AWS
 
-The offline tests run with `npm test`, against a fake KMS and Secrets Manager. The real check (secrets and keys only; the full contract comes with the rest of the adapter) needs a throwaway key and secret, made as an account signed in with the AWS CLI:
+The offline tests run with `npm test`, against fakes of each AWS API. Each part has its own real check, below. The whole adapter contract runs through `createAwsAdapter` when every fixture below is there (`KURIKO_AWS_TEST_ACCOUNT` and all the settings each section names): it builds two tools once, and copies their zips under each test's own tool, since a zip belongs to one tool. It runs from anywhere, since tools' endpoints take signed requests, and took 7 minutes on its last run (with `previewsKept: 2`). The secrets and keys check needs a throwaway key and secret, made as an account signed in with the AWS CLI:
 
 ```bash
 export AWS_PROFILE=<a test account's profile> AWS_REGION=eu-west-2

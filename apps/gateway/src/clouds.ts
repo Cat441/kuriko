@@ -9,6 +9,7 @@ const CLOUDS: Record<string, () => Promise<{ fromEnv: AdapterFromEnv }>> = {
   local: () => import("@kuriko/adapter-local"),
   gcp: () => import("@kuriko/adapter-gcp"),
   azure: () => import("@kuriko/adapter-azure"),
+  aws: () => import("@kuriko/adapter-aws"),
 };
 
 export async function cloudAdapter(cloud: string, env: Env): Promise<CloudAdapter> {
