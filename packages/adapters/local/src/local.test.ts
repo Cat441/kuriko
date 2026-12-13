@@ -57,7 +57,7 @@ if (hasDocker) {
       const s = await second.runtime.status(toolId);
       assert.equal(s?.live?.id, rev.id, "the live revision is remembered");
       assert.equal(s?.url, url, "at the same address");
-      const res = await fetch(`${url}/`, { headers: await second.runtime.invokeHeaders(url) });
+      const res = await fetch(`${url}/`, { headers: await second.runtime.invokeHeaders({ method: "GET", url: `${url}/` }) });
       assert.equal(await res.text(), "still here");
       assert.deepEqual(await second.builder.source(up.sourceId), archive, "kept sources survive too");
     } finally {
@@ -76,7 +76,7 @@ if (hasDocker) {
       const b = await buildFrom(a.builder, toolId, sourceArchive({ Dockerfile: `FROM node:24-slim\nCMD ["node", "-e", "console.error('boom: no server here'); process.exit(3)"]\n` }), 300_000);
       assert.equal(b.state, "succeeded", b.log);
       const rev = await a.runtime.deploy({ toolId, image: b.image! });
-      const res = await fetch(`${rev.previewUrl}/`, { headers: await a.runtime.invokeHeaders(rev.previewUrl) });
+      const res = await fetch(`${rev.previewUrl}/`, { headers: await a.runtime.invokeHeaders({ method: "GET", url: `${rev.previewUrl}/` }) });
       assert.equal(res.status, 502);
       assert.match(await res.text(), /boom: no server here/);
     } finally {

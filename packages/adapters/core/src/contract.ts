@@ -123,7 +123,9 @@ const servingTool = (version: string) => `
 import { createServer } from "node:http";
 createServer((req, res) => {
   res.writeHead(200, { "content-type": "application/json" });
-  res.end(JSON.stringify({ version: ${JSON.stringify(version)}, path: req.url, tool: process.env.KURIKO_TOOL_ID ?? null }));
+  let body = "";
+  req.on("data", (c) => (body += c));
+  req.on("end", () => res.end(JSON.stringify({ version: ${JSON.stringify(version)}, method: req.method, path: req.url, body, tool: process.env.KURIKO_TOOL_ID ?? null })));
 }).listen(Number(process.env.PORT || 8080));
 `;
 
@@ -131,11 +133,19 @@ createServer((req, res) => {
  * Calls a tool as Kuriko does (with the runtime's invoke headers) until it answers with JSON that
  * `ok` accepts. Clouds take a while to start a revision or move traffic, so it retries for a while.
  */
-async function answer(rt: Runtime, url: string, ok: (j: Record<string, unknown>) => boolean, timeoutMs = 180_000) {
+async function answer(
+  rt: Runtime,
+  url: string,
+  ok: (j: Record<string, unknown>) => boolean,
+  timeoutMs = 180_000,
+  send: { method: string; body?: string } = { method: "GET" },
+) {
   let last = "";
   for (const deadline = Date.now() + timeoutMs; Date.now() < deadline; await new Promise((r) => setTimeout(r, 2000))) {
     try {
-      const res = await fetch(url, { headers: await rt.invokeHeaders(url), signal: AbortSignal.timeout(30_000) });
+      // Fresh headers for every call: a cloud may sign each one (AWS does).
+      const headers = { ...(await rt.invokeHeaders({ method: send.method, url })), ...(send.body !== undefined ? { "content-type": "application/json" } : {}) };
+      const res = await fetch(url, { method: send.method, headers, body: send.body, signal: AbortSignal.timeout(30_000) });
       const text = await res.text();
       last = `${res.status} ${text.slice(0, 300)}`;
       if (res.ok) {
@@ -335,6 +345,13 @@ export const runtimeChecks = {
     assert.equal(p1.path, `/t/${toolId}/page?x=1`);
     assert.equal(p1.tool, toolId, "a revision gets the env it was deployed with");
     await answer(rt, `${r2.previewUrl}/t/${toolId}/`, (j) => j.version === "b");
+    // A change goes through too, as the gateway sends it on: method, nested path, query and body. Clouds
+    // that sign each call (AWS) cover the method, path and query, so a mismatch shows up here.
+    const body = JSON.stringify({ name: "Ana" });
+    const changed = await answer(rt, `${r1.previewUrl}/t/${toolId}/api/rows/7?a=1&b=two%20words`, (j) => j.version === "a", 180_000, { method: "POST", body });
+    assert.equal(changed.method, "POST");
+    assert.equal(changed.path, `/t/${toolId}/api/rows/7?a=1&b=two%20words`);
+    assert.equal(changed.body, body);
 
     // The tool's own address serves whichever revision is live, and follows promote and rollback.
     const url = (await rt.promote(toolId, r1.id)).url;

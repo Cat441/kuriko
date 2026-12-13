@@ -237,7 +237,7 @@ describe("azure runtime (offline)", () => {
     const keys = new Map(Object.entries(JSON.parse(env.KURIKO_DOORMAN_KEYS) as Record<string, object>).map(([k, jwk]) => [k, createPublicKey({ key: jwk as never, format: "jwk" })]));
     const nowS = Math.floor(Date.now() / 1000);
     for (const u of [url, rev.previewUrl, `${url}/t/crm/page?x=1`]) {
-      const token = (await rt.invokeHeaders(u))["x-kuriko-invoke"];
+      const token = (await rt.invokeHeaders({ method: "GET", url: u }))["x-kuriko-invoke"];
       assert.ok(validToken(token, "tool-crm", keys, nowS), `${u}'s token opens crm`);
       assert.ok(!validToken(token, "tool-billing", keys, nowS), `${u}'s token doesn't open billing`);
     }
@@ -254,7 +254,7 @@ describe("azure runtime (offline)", () => {
       `https://tool-a--b.${DOMAIN}/`,
       `https://tool-crm---latest.${DOMAIN}/`,
     ])
-      await assert.rejects(rt.invokeHeaders(u), /Not a tool's address/, u);
+      await assert.rejects(rt.invokeHeaders({ method: "GET", url: u }), /Not a tool's address/, u);
   });
 
   test("tokens are kept per tool and signed again before they run out", async () => {
@@ -326,7 +326,7 @@ describe("azure runtime (offline)", () => {
     const long = "quarterly-sales-forecast-for-emea";
     const rev = await rt.deploy({ toolId: long, image: IMAGES[0] });
     assert.equal(arm.apps.get(appName(long))!.app.tags["kuriko-tool"], long);
-    assert.ok((await rt.invokeHeaders(rev.previewUrl))["x-kuriko-invoke"]);
+    assert.ok((await rt.invokeHeaders({ method: "GET", url: rev.previewUrl }))["x-kuriko-invoke"]);
     // An app with this name that's another tool's is never touched.
     arm.apps.get(appName(long))!.app.tags["kuriko-tool"] = "someone-else";
     await assert.rejects(rt.deploy({ toolId: long, image: IMAGES[1] }), /belongs to another tool/);

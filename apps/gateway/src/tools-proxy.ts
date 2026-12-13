@@ -278,7 +278,9 @@ export function createToolsProxy(o: ToolsProxyOptions) {
     if (navigation) await recordAudit(o.sql, { actor: p.email, action: "open", target: toolId, result: "allowed", ...(preview ? { detail: `preview ${preview}` } : {}) });
     if (!preview) activity.note(toolId, p.email, navigation ? "open" : "seen");
     await forward(req, res, {
-      target, prefix, url, viewer: p, preview, tool, invoke: await o.cloud.runtime.invokeHeaders(target), log: o.log,
+      target, prefix, url, viewer: p, preview, tool, log: o.log,
+      // For exactly this call: a cloud may sign its method, path and query (AWS does).
+      invoke: await o.cloud.runtime.invokeHeaders({ method: req.method ?? "GET", url: upstreamUrl(target, url).href }),
       // Inside Kuriko's page the shell already says it's a preview.
       navigation: navigation && req.headers["sec-fetch-dest"] !== "iframe",
       manageUrl: `${o.webUrl}/tools/${toolId}?view=deployments`,
@@ -356,6 +358,15 @@ interface Forward {
   log: (msg: string) => void;
 }
 
+/** The path and query a request is sent on to the tool with: the person's, under the tool's address. */
+const upstreamPath = (target: URL, url: URL) => `${target.pathname.replace(/\/$/, "")}${url.pathname}${url.search}`;
+/** The full address a request is sent on to: what the runtime's invoke headers are for. */
+const upstreamUrl = (target: string, url: URL) => {
+  const t = new URL(target);
+  // Joined, not resolved: a path starting "//" must stay a path on the tool's host.
+  return new URL(`${t.origin}${upstreamPath(t, url)}`);
+};
+
 /** Pages bigger than this are passed through without the preview bar. */
 const MAX_BAR_PAGE = 5 * 1024 * 1024;
 
@@ -385,7 +396,7 @@ function forward(req: IncomingMessage, res: ServerResponse, f: Forward) {
   return new Promise<void>((resolve) => {
     const send = t.protocol === "https:" ? httpsRequest : httpRequest;
     const up = send(
-      { protocol: t.protocol, hostname: t.hostname, port: t.port || undefined, method: req.method, path: `${t.pathname.replace(/\/$/, "")}${f.url.pathname}${f.url.search}`, headers, timeout: UPSTREAM_TIMEOUT_MS },
+      { protocol: t.protocol, hostname: t.hostname, port: t.port || undefined, method: req.method ?? "GET", path: upstreamPath(t, f.url), headers, timeout: UPSTREAM_TIMEOUT_MS },
       (ur) => {
         const out: Record<string, string | string[]> = {};
         for (const [k, v] of Object.entries(ur.headers)) if (v !== undefined && !HOP_BY_HOP.has(k)) out[k] = v;

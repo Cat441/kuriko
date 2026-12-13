@@ -1,6 +1,6 @@
 import { randomBytes } from "node:crypto";
 import { GoogleAuth, type IdTokenClient } from "google-auth-library";
-import { NotFoundError, PREVIEWS_KEPT, type DeployInput, type Revision, type Runtime, type ToolStatus } from "@kuriko/adapter-core";
+import { NotFoundError, PREVIEWS_KEPT, type DeployInput, type InvokeCall, type Revision, type Runtime, type ToolStatus } from "@kuriko/adapter-core";
 import type { Call } from "./api.ts";
 
 export interface GcpRuntimeConfig {
@@ -239,7 +239,7 @@ export class GcpRuntime implements Runtime {
    * which holds run.developer). Cloud Run checks it before the request reaches the tool. The client
    * caches and refreshes the token.
    */
-  async invokeHeaders(url: string) {
+  async invokeHeaders({ url }: InvokeCall) {
     const audience = invokeAudience(url);
     let client = this.#idTokens.get(audience);
     if (!client) this.#idTokens.set(audience, (client = this.#auth.getIdTokenClient(audience)));
