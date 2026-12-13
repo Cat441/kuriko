@@ -2,9 +2,6 @@ import { describe, test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { NotFoundError, buildFrom, builderChecks, putUpload, sourceArchive } from "@kuriko/adapter-core";
 import { AwsBuilder, BUILD_SCRIPT, buildspec } from "./builder.ts";
 import { credentialSource } from "./credentials.ts";
@@ -17,6 +14,24 @@ const PROJECT = "kuriko-tool-builds";
 const HOST = `${BUCKET}.s3.${REGION}.amazonaws.com`;
 const CREDS: AwsCredentials = { accessKeyId: "AKIDEXAMPLE", secretAccessKey: "not-a-real-secret", sessionToken: "tok" };
 const hex = (n: number) => randomBytes(n).toString("hex");
+
+// The names in a zip, from its central directory: read here rather than with
+// pack.ts's own code, so a mistake there can't hide in the check.
+function zipNames(zip: Uint8Array): string[] {
+  const b = Buffer.from(zip);
+  const end = b.lastIndexOf(Buffer.from([0x50, 0x4b, 0x05, 0x06]));
+  assert.ok(end >= 0, "a zip ends with its directory");
+  const count = b.readUInt16LE(end + 10);
+  let at = b.readUInt32LE(end + 16);
+  const names: string[] = [];
+  for (let i = 0; i < count; i++) {
+    assert.equal(b.readUInt32LE(at), 0x02014b50, "a directory entry");
+    const nameLen = b.readUInt16LE(at + 28), extraLen = b.readUInt16LE(at + 30), commentLen = b.readUInt16LE(at + 32);
+    names.push(b.subarray(at + 46, at + 46 + nameLen).toString("utf8"));
+    at += 46 + nameLen + extraLen + commentLen;
+  }
+  return names;
+}
 
 interface FakeBuild {
   id: string;
@@ -328,13 +343,9 @@ if (realBucket && realProject) {
       const m = /^s3:\/\/[^/]+\/(artifacts\/[^@]+)@sha256:([0-9a-f]{64})$/.exec(b.image!)!;
       const zipBytes = await new S3Bucket({ bucket: realBucket, region: process.env.AWS_REGION ?? REGION, credentials: credentialSource() }).get(m[1]!);
       assert.equal(createHash("sha256").update(zipBytes!).digest("hex"), m[2], "the zip is what its name says");
-      // unzip seeks, so it reads a file rather than a pipe.
-      const dir = mkdtempSync(join(tmpdir(), "kuriko-zip-"));
-      writeFileSync(join(dir, "tool.zip"), zipBytes!);
-      const listing = execFileSync("unzip", ["-l", join(dir, "tool.zip")], { encoding: "utf8" });
-      rmSync(dir, { recursive: true, force: true });
-      for (const f of ["app/index.html", "app/kuriko-static-server.mjs", "app/Dockerfile", ".kuriko/launch.mjs", ".kuriko/tool.json"]) assert.match(listing, new RegExp(f.replace(/\./g, "\\.")), f);
-      assert.doesNotMatch(listing, /usr\/local\/bin\/node/, "nothing of the base image");
+      const names = zipNames(zipBytes!);
+      for (const f of ["app/index.html", "app/kuriko-static-server.mjs", "app/Dockerfile", ".kuriko/launch.mjs", ".kuriko/tool.json"]) assert.ok(names.includes(f), f);
+      assert.ok(!names.some((n) => n.startsWith("usr/")), "nothing of the base image");
     }));
 
     const py = id("py");
