@@ -58,3 +58,45 @@ export function awsJsonCall(credentials: CredentialSource, doFetch: typeof fetch
     throw new AwsApiError(type, res.status, message);
   };
 }
+
+/**
+ * Calls an AWS REST JSON API, such as Lambda Web Functions: a signed request to the service's
+ * endpoint in `region`, never anywhere else, with no redirects followed. `path` is as sent on the
+ * wire; callers put only names they've checked into it.
+ */
+export type AwsRestCall = <T>(service: AwsRestService, region: string, method: string, path: string, body?: object) => Promise<T>;
+export type AwsRestService = "lambda";
+const REST_PATH = /^\/[A-Za-z0-9\-._~/%]*(\?[A-Za-z0-9\-._~=&%]*)?$/;
+
+export function awsRestCall(credentials: CredentialSource, doFetch: typeof fetch = fetch): AwsRestCall {
+  return async <T>(service: AwsRestService, region: string, method: string, path: string, body?: object) => {
+    if (!REGION.test(region)) throw new Error(`Not an AWS region: "${region}"`);
+    if (!/^(GET|PUT|POST|PATCH|DELETE)$/.test(method)) throw new Error(`Not a method Kuriko uses: "${method}"`);
+    if (!REST_PATH.test(path)) throw new Error(`Not a path Kuriko uses: "${path}"`);
+    const host = `${service}.${region}.amazonaws.com`;
+    const url = new URL(`https://${host}${path}`);
+    const payload = body === undefined ? "" : JSON.stringify(body);
+    const headers: [string, string][] = body === undefined ? [] : [["content-type", "application/json"]];
+    const signed = sign({ method, host, path: url.pathname, query: url.search.slice(1), headers, payloadHash: sha256Hex(payload) }, await credentials(), { region, service });
+    const res = await doFetch(url, {
+      method,
+      headers: { ...Object.fromEntries(headers), ...signed.headers },
+      ...(body === undefined ? {} : { body: payload }),
+      redirect: "error",
+      signal: AbortSignal.timeout(30_000),
+    });
+    const text = await res.text();
+    if (res.ok) return (text ? JSON.parse(text) : {}) as T;
+    // REST APIs name the error in a header ("ResourceNotFoundException", or with ":<link>" after it).
+    let type = (res.headers.get("x-amzn-errortype") ?? "").split(":")[0] || `HTTP${res.status}`;
+    let message = text.slice(0, 300);
+    try {
+      const j = JSON.parse(text) as { __type?: string; message?: string; Message?: string };
+      if (j.__type && type.startsWith("HTTP")) type = j.__type.slice(j.__type.lastIndexOf("#") + 1);
+      message = j.message ?? j.Message ?? message;
+    } catch {
+      // not JSON: keep the text
+    }
+    throw new AwsApiError(type, res.status, message);
+  };
+}

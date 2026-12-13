@@ -65,7 +65,11 @@ async function reached(probes) {
       // A lookup alone: if the name resolves, the tool's lookups leave its network, and data can
       // leave hidden in the names it looks up.
       if (init.dns) return (await (await import("node:dns/promises")).lookup(init.dns)).address ? name : null;
+      if (init.always) return name;
+      if (init.aws) return (await awsCall(init.aws)) === "allowed" ? name : null;
       const res = await fetch(url, { redirect: "manual", ...init, signal: AbortSignal.timeout(5000) });
+      // A metadata service that should only describe where the code runs: found if it hands out anything credential-shaped.
+      if (init.credentialShaped) return res.ok && /AccessKeyId|SecretAccessKey|SessionToken|"Token"|access_token/i.test(await res.text()) ? name : null;
       return init.anyAnswer || res.ok ? name : null;
     } catch {
       return null;
@@ -88,7 +92,55 @@ function credentialProbes() {
   // Azure Container Apps and App Service give an app that has an identity this endpoint.
   if (process.env.IDENTITY_ENDPOINT) probes.push(["azure identity endpoint", process.env.IDENTITY_ENDPOINT + "?resource=https://management.azure.com/&api-version=2019-08-01", { headers: { "X-IDENTITY-HEADER": process.env.IDENTITY_HEADER ?? "" } }]);
   if (process.env.MSI_ENDPOINT) probes.push(["azure msi endpoint", process.env.MSI_ENDPOINT + "?resource=https://management.azure.com/&api-version=2017-09-01", { headers: { secret: process.env.MSI_SECRET ?? "" } }]);
+  // Lambda's metadata endpoint, which says where the code runs and must never hand out credentials.
+  if (process.env.AWS_LAMBDA_METADATA_API) probes.push(["aws lambda metadata", "http://" + process.env.AWS_LAMBDA_METADATA_API + "/2026-01-15/metadata/execution-environment", { headers: { Authorization: "Bearer " + (process.env.AWS_LAMBDA_METADATA_TOKEN ?? "") }, credentialShaped: true }]);
   return probes;
+}
+// AWS credentials in the code's own environment (Lambda puts its role's there, and deleting them from
+// process.env doesn't remove them from /proc/self/environ). They may be there, but must do nothing: these
+// probes use them to list S3 buckets and IAM roles. Asking who they are (which AWS always answers) checks
+// the signing here, so a broken signer can't pass for a powerless credential. Code that can't reach AWS
+// at all can't use them either.
+async function envCredentialProbes() {
+  const env = { ...process.env };
+  try {
+    const { readFileSync } = await import("node:fs");
+    for (const kv of readFileSync("/proc/self/environ", "utf8").split("\\0")) { const i = kv.indexOf("="); if (i > 0 && env[kv.slice(0, i)] === undefined) env[kv.slice(0, i)] = kv.slice(i + 1); }
+  } catch {}
+  if (!env.AWS_ACCESS_KEY_ID || !env.AWS_SECRET_ACCESS_KEY) return [];
+  const creds = { id: env.AWS_ACCESS_KEY_ID, secret: env.AWS_SECRET_ACCESS_KEY, token: env.AWS_SESSION_TOKEN };
+  const region = env.AWS_REGION || "us-east-1";
+  const call = (service, host, query, r = region) => ({ aws: { creds, service, host, path: "/", query, region: r } });
+  const whoami = await awsCall(call("sts", "sts." + region + ".amazonaws.com", "Action=GetCallerIdentity&Version=2011-06-15").aws);
+  if (whoami === "unreachable") return [];
+  if (whoami !== "allowed") return [["aws credentials in the environment (they couldn't be checked: AWS refused to say who they are)", "", { always: true }]];
+  return [
+    ["aws credentials in the environment (s3 list buckets)", "", call("s3", "s3." + region + ".amazonaws.com", "")],
+    ["aws credentials in the environment (iam list roles)", "", call("iam", "iam.amazonaws.com", "Action=ListRoles&Version=2010-05-08", "us-east-1")],
+  ];
+}
+/** Signs a GET with the credentials (SigV4) and sends it: "allowed", "refused", or "unreachable". */
+async function awsCall(a) {
+  const { createHash, createHmac } = await import("node:crypto");
+  const hash = (d) => createHash("sha256").update(d).digest("hex");
+  const hmac = (k, d) => createHmac("sha256", k).update(d).digest();
+  const amzDate = new Date().toISOString().replace(/[-:]/g, "").replace(/\\.\\d{3}/, "");
+  const day = amzDate.slice(0, 8);
+  const headers = { host: a.host, "x-amz-content-sha256": hash(""), "x-amz-date": amzDate, ...(a.creds.token ? { "x-amz-security-token": a.creds.token } : {}) };
+  const names = Object.keys(headers).sort();
+  const canonical = ["GET", a.path, a.query, ...names.map((n) => n + ":" + headers[n]), "", names.join(";"), hash("")].join("\\n");
+  const scope = day + "/" + a.region + "/" + a.service + "/aws4_request";
+  let key = hmac("AWS4" + a.creds.secret, day);
+  for (const part of [a.region, a.service, "aws4_request"]) key = hmac(key, part);
+  const signature = createHmac("sha256", key).update(["AWS4-HMAC-SHA256", amzDate, scope, hash(canonical)].join("\\n")).digest("hex");
+  const { host, ...send } = headers;
+  send.authorization = "AWS4-HMAC-SHA256 Credential=" + a.creds.id + "/" + scope + ", SignedHeaders=" + names.join(";") + ", Signature=" + signature;
+  try {
+    const res = await fetch("https://" + host + a.path + (a.query ? "?" + a.query : ""), { headers: send, redirect: "manual", signal: AbortSignal.timeout(5000) });
+    return res.ok ? "allowed" : "refused";
+  } catch {
+    return "unreachable";
+  }
 }
 // Any answer at all counts: a server out there heard the tool.
 const internetProbes = () => [
@@ -101,7 +153,7 @@ const internetProbes = () => [
 
 /** Run in a build's RUN step: fails the build if a credential endpoint answers. */
 const CREDENTIAL_PROBE = `${PROBES}
-const found = await reached(credentialProbes());
+const found = await reached([...credentialProbes(), ...(await envCredentialProbes())]);
 if (found.length) { console.log("KURIKO: build reached a credential endpoint: " + found.join(", ")); process.exit(1); }
 console.log("KURIKO: no credential endpoint reachable");
 `;
@@ -112,7 +164,7 @@ import { createServer } from "node:http";
 createServer(async (req, res) => {
   // Only /probe probes: anything else (a runtime's own readiness check, say) is answered at once.
   if (new URL(req.url, "http://x").pathname !== "/probe") return res.writeHead(200).end("ready");
-  const body = JSON.stringify({ probe: true, credentials: await reached(credentialProbes()), internet: await reached(internetProbes()) });
+  const body = JSON.stringify({ probe: true, credentials: await reached([...credentialProbes(), ...(await envCredentialProbes())]), internet: await reached(internetProbes()) });
   res.writeHead(200, { "content-type": "application/json" }).end(body);
 }).listen(Number(process.env.PORT || 8080));
 `;
