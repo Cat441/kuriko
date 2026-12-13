@@ -5,7 +5,11 @@
 
 export interface Revision {
   id: string;
-  /** Immutable image reference, ideally by digest. */
+  /**
+   * What the revision runs: a build's artifact (Build.image), which never changes. A container image by
+   * digest on most clouds; on AWS, whose Web Functions run zips rather than images, a zip in S3 named by
+   * its SHA-256 (s3://<bucket>/artifacts/<tool>/<sha256>.zip@sha256:<sha256>).
+   */
   image: string;
   createdAt: Date;
   /**
@@ -66,8 +70,9 @@ export interface Upload {
   url: string;
   /**
    * Headers the PUT must carry, as the cloud's storage requires (Azure Blob Storage, for one, refuses
-   * an upload without x-ms-blob-type). Names and values are letters, digits and `-/.+_ ` only, so
-   * they're safe to put in a shell command.
+   * an upload without x-ms-blob-type; S3 holds an AWS link to `If-None-Match: *`, so it creates its
+   * object only once). Names are letters, digits and `-`; values letters, digits and `-/.+_ *` only, so
+   * they're safe in a shell command inside single quotes, which is where Kuriko puts them.
    */
   headers: Record<string, string>;
   expiresAt: Date;
@@ -79,7 +84,7 @@ export const UPLOAD_HEADERS = { "content-type": "application/gzip" } as const;
 export interface Build {
   id: string;
   state: "running" | "succeeded" | "failed";
-  /** The built image, by digest, once succeeded. */
+  /** What the build made, once succeeded: its immutable artifact, ending @sha256:<digest> (see Revision.image). */
   image?: string;
   /** The end of the build log when it failed, so whoever is building can fix it. */
   log?: string;
@@ -106,7 +111,7 @@ export interface Builder {
   keep(sourceId: string): Promise<void>;
   /** The archive exactly as it was uploaded, while it's kept (or still fresh); else null. */
   source(sourceId: string): Promise<Buffer | null>;
-  /** The images built for a tool that the registry still keeps, by digest. */
+  /** The artifacts built for a tool that the cloud still keeps, as Build.image gives them. */
   images(toolId: string): Promise<string[]>;
   /**
    * Removes everything the builder made for a tool, once the tool is deleted: every source uploaded

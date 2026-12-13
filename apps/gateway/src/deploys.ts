@@ -34,9 +34,10 @@ export async function startDeploy(sql: Sql, cloud: CloudAdapter, toolId: string,
  */
 export function uploadCommands(id: string, url: string, headers: Record<string, string>) {
   const excludes = EXCLUDE.map((e) => `--exclude='${e}'`).join(" ");
-  // The adapter's headers go in single quotes; refuse any that could end the quote (Upload.headers says what they may hold).
+  // The adapter's headers go in single quotes, where nothing in them (a * included) is expanded; refuse
+  // any that could end the quote (Upload.headers says what they may hold).
   const h = Object.entries(headers).map(([k, v]) => {
-    if (!/^[A-Za-z0-9-]+$/.test(k) || !/^[A-Za-z0-9/.+_ -]+$/.test(v)) throw new Error(`Upload header not safe in a shell command: ${k}`);
+    if (!/^[A-Za-z0-9-]+$/.test(k) || !/^[A-Za-z0-9/.+_ *-]+$/.test(v)) throw new Error(`Upload header not safe in a shell command: ${k}`);
     return `-H '${k}: ${v}'`;
   }).join(" ");
   const archive = `"\${TMPDIR:-/tmp}/kuriko-${id}.tgz"`;

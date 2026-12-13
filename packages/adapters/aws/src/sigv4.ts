@@ -123,3 +123,44 @@ export function sign(req: SignableRequest, creds: AwsCredentials, o: SignOptions
     canonicalRequest,
   };
 }
+
+export interface PresignOptions extends SignOptions {
+  /** How long the URL works, in seconds (AWS allows up to 7 days; temporary credentials end it sooner). */
+  expiresIn: number;
+}
+
+/**
+ * The query string that makes `req` a presigned request: anyone holding the URL can make exactly
+ * that request (same method, host, path, and the signed headers with their values) until it expires.
+ */
+export function presign(req: SignableRequest, creds: AwsCredentials, o: PresignOptions) {
+  const date = amzDate(o.now ?? new Date());
+  const day = date.slice(0, 8);
+  const scope = `${day}/${o.region}/${o.service}/aws4_request`;
+  const values = new Map<string, string[]>();
+  const put = (name: string, value: string) => {
+    const k = name.toLowerCase();
+    values.set(k, [...(values.get(k) ?? []), value.trim().replace(/\s+/g, " ")]);
+  };
+  put("host", req.host);
+  for (const [k, v] of req.headers ?? []) if (k.toLowerCase() !== "host") put(k, v);
+  const names = [...values.keys()].sort();
+  const signedHeaders = names.join(";");
+  const params: [string, string][] = [
+    ["X-Amz-Algorithm", "AWS4-HMAC-SHA256"],
+    ["X-Amz-Credential", `${creds.accessKeyId}/${scope}`],
+    ["X-Amz-Date", date],
+    ["X-Amz-Expires", String(o.expiresIn)],
+    ...(creds.sessionToken ? ([["X-Amz-Security-Token", creds.sessionToken]] as [string, string][]) : []),
+    ["X-Amz-SignedHeaders", signedHeaders],
+  ];
+  const own = req.query ? `${req.query}&` : "";
+  const query = own + params.map(([k, v]) => `${uriEncode(k)}=${uriEncode(v)}`).join("&");
+  const canonicalHeaders = names.map((k) => `${k}:${values.get(k)!.join(",")}\n`).join("");
+  const canonicalRequest = [req.method.toUpperCase(), canonicalUri(req.path), canonicalQuery(query), canonicalHeaders, signedHeaders, req.payloadHash ?? EMPTY_SHA256].join("\n");
+  const stringToSign = ["AWS4-HMAC-SHA256", date, scope, sha256Hex(canonicalRequest)].join("\n");
+  const key = hmac(hmac(hmac(hmac(`AWS4${creds.secretAccessKey}`, day), o.region), o.service), "aws4_request");
+  const signature = createHmac("sha256", key).update(stringToSign, "utf8").digest("hex");
+  return { query: `${query}&X-Amz-Signature=${signature}`, canonicalRequest };
+}
+

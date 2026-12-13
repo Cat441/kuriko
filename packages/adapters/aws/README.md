@@ -1,13 +1,24 @@
 # @kuriko/adapter-aws
 
-Work in progress (#168). So far it reads secrets and seals people's tokens. It isn't a whole `CloudAdapter` yet: the builder, the runtime (on Lambda Web Functions), tools' addresses, the Terraform and the installer come next.
+Work in progress (#168). So far it reads secrets, seals people's tokens and builds tools. It isn't a whole `CloudAdapter` yet: deploy events, the runtime (on Lambda Web Functions), tools' addresses, the Terraform and the installer come next.
 
 | Interface | AWS | Notes |
 | --- | --- | --- |
 | `Secrets` | Secrets Manager, read-only | Kuriko's own secrets are named in the install's own account and region (`ref(name)` gives just the name). A data source's ref is a secret's full ARN: in the install's own account and region, or listed in the install's `data_source_secrets` (exact ARNs, or prefixes ending in `*`), so a team can keep a secret where it already is, in another account or region. Anything else is refused before AWS is called. A version is a version id or a staging label (`AWSPREVIOUS`). |
+| `Builder` | CodeBuild (ARM, privileged for `docker build`), with sources and built zips in one versioned S3 bucket | The upload link is a presigned `PUT` signed for `If-None-Match: *`: it creates its object once and can't replace it. Each build runs `docker build` on the tool's Dockerfile, as on every cloud, then packs it for Lambda Web Functions, which run Node from a zip rather than images (see "Builds" below). A zip is named by its SHA-256 and written once; its ref is `s3://<bucket>/artifacts/<tool>/<sha256>.zip@sha256:<sha256>`. Kept sources are copied to `kept/`, outside the lifecycle rule for `sources/`. `forget` deletes every version of a tool's files, since the bucket keeps versions. |
 | `Keys` | Envelope encryption: AES-256-GCM locally, with a data key from KMS (`GenerateDataKey`) | KMS's own `Encrypt` takes at most 4 KB, which a token set can pass. The context is bound twice: as the data key's KMS encryption context, and as GCM's additional data. Decrypt always names the install's key, so a ciphertext from any other key is refused, and nothing in a ciphertext picks a key or an address. KMS's encrypted data key names its key version, so ciphertexts keep opening after the key rotates. |
 
 The context goes to KMS as encryption context, so **CloudTrail records it with every decrypt**. Kuriko's contexts say whose token and for which connection (`user:<email>/<connector>`), which is useful to a security team auditing token use, and is also people's email addresses in the install's CloudTrail.
+
+## Builds
+
+Web Functions run Node.js from a zip, so a build turns the tool's image into one (`pack.ts`, run in the build in a Node container with no network):
+
+- It finds the image the Dockerfile's final stage starts from (through named stages and `ARG` defaults), and keeps only the files the tool's own layers add on top of it, applying deletions between layers as Docker does. The base image's files (Node itself, the OS) stay behind: the Web Functions runtime has its own.
+- The image's command must be `node <script> [args]` (Node's own `docker-entrypoint.sh` is looked through). Anything else fails the build, saying so: tools that aren't Node can't run on AWS yet (#262).
+- It adds a launcher (`.kuriko/launch.mjs`) that tells the tool where to listen (tools listen on `PORT`; Web Functions give `AWS_LAMBDA_HTTP_ENDPOINT`), sets the image's own environment and working directory, and runs the script.
+
+**A tool's build gets no identity.** Tool code runs only in `docker build`'s RUN steps. CodeBuild keeps the build's credentials at `169.254.170.2`; checked against real CodeBuild, a RUN step given the path got them. So before the tool's image builds, a firewall rule (`DOCKER-USER`) keeps Docker's containers off link-local addresses: RUN steps then reach neither the credentials nor instance metadata, still reach the internet (for `npm ci`), and Kuriko's own steps keep the build's credentials. The real test checks a RUN step can't reach the address at all.
 
 ## Secrets this install can't read
 
@@ -43,3 +54,27 @@ aws kms schedule-key-deletion --key-id $KEY --pending-window-in-days 7
 ```
 
 A KMS key can't be deleted at once: it waits at least 7 days, costing a little until then.
+
+## Against a real bucket and CodeBuild
+
+The builder's real check runs every builder guarantee in the adapter contract, plus AWS's own: the firewall, a pages-only tool packed with its server, and a refused non-Node tool. It needs a throwaway versioned bucket, a CodeBuild project and its role:
+
+```bash
+export AWS_PROFILE=<a test account's profile> AWS_REGION=eu-west-2; A=$(aws sts get-caller-identity --query Account --output text)
+B=kuriko-test-builds-$(openssl rand -hex 3)
+aws s3api create-bucket --bucket $B --create-bucket-configuration LocationConstraint=$AWS_REGION
+aws s3api put-bucket-versioning --bucket $B --versioning-configuration Status=Enabled
+aws iam create-role --role-name kuriko-test-builds --assume-role-policy-document \
+  '{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"Service":"codebuild.amazonaws.com"},"Action":"sts:AssumeRole"}]}'
+aws iam put-role-policy --role-name kuriko-test-builds --policy-name builds --policy-document "{\"Version\":\"2012-10-17\",\"Statement\":[
+  {\"Effect\":\"Allow\",\"Action\":\"s3:GetObject\",\"Resource\":\"arn:aws:s3:::${B}/sources/*\"},
+  {\"Effect\":\"Allow\",\"Action\":\"s3:PutObject\",\"Resource\":\"arn:aws:s3:::${B}/artifacts/*\"},
+  {\"Effect\":\"Allow\",\"Action\":[\"logs:CreateLogStream\",\"logs:PutLogEvents\"],\"Resource\":\"arn:aws:logs:${AWS_REGION}:${A}:log-group:/kuriko-test/builds:*\"}]}"
+aws logs create-log-group --log-group-name /kuriko-test/builds
+aws codebuild create-project --name kuriko-test-builds --source 'type=NO_SOURCE,buildspec=version: 0.2' --artifacts type=NO_ARTIFACTS \
+  --environment type=ARM_CONTAINER,image=aws/codebuild/amazonlinux-aarch64-standard:3.0,computeType=BUILD_GENERAL1_SMALL,privilegedMode=true \
+  --service-role arn:aws:iam::${A}:role/kuriko-test-builds --logs-config "cloudWatchLogs={status=ENABLED,groupName=/kuriko-test/builds}"
+```
+
+Then `KURIKO_AWS_TEST_BUILD_BUCKET=$B KURIKO_AWS_TEST_BUILD_PROJECT=kuriko-test-builds npm run test:aws`. Afterwards, delete the project, the log group, the role (its policy first), and the bucket with every version in it.
+

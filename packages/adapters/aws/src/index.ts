@@ -5,9 +5,11 @@ import { AwsSecrets } from "./secrets.ts";
 
 export { ACCOUNT, AwsApiError, awsJsonCall, REGION, type AwsJsonCall, type AwsJsonService } from "./api.ts";
 export { containerUrl, credentialSource, type CredentialSource } from "./credentials.ts";
+export { AwsBuilder, BUILD_SCRIPT, buildspec, type AwsBuilderConfig } from "./builder.ts";
 export { AwsKeys } from "./keys.ts";
+export { S3Bucket, type S3Config } from "./s3.ts";
 export { AwsSecrets, type AwsSecretsConfig } from "./secrets.ts";
-export { EMPTY_SHA256, sha256Hex, sign, uriEncode, type AwsCredentials, type SignableRequest, type SignOptions } from "./sigv4.ts";
+export { EMPTY_SHA256, presign, sha256Hex, sign, uriEncode, type AwsCredentials, type PresignOptions, type SignableRequest, type SignOptions } from "./sigv4.ts";
 
 export interface SecretsAndKeysConfig {
   region: string;
