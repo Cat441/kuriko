@@ -269,7 +269,7 @@ export interface CloudAdapter {
   keys: Keys;
   /** Only on a cloud whose own identity BigQuery accepts (Google Cloud). */
   bigquery?: BigQueryIdentity;
-  /** Only on a cloud that calls the gateway about deploys (Google Cloud, through Pub/Sub). */
+  /** Only on a cloud that calls the gateway about deploys (Google Cloud, through Pub/Sub; AWS, through EventBridge). */
   events?: DeployEvents;
 }
 
