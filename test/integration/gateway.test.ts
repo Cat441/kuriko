@@ -2269,7 +2269,7 @@ describe("a gateway behind a front door (AWS: CloudFront)", () => {
     const fronted = await startGateway({ ...gatewayOptions, cloud: { ...gatewayOptions.cloud, frontDoor: door } });
     try {
       const own = new URL(fronted.url).host;
-      const { access_token } = await tokens("alice");
+      const { access_token } = await tokens("dan");
       const mcp = (headers: Record<string, string>) =>
         fetch(`${fronted.url}/mcp`, { method: "POST", headers: { "x-forwarded-host": own, "content-type": "application/json", accept: "application/json, text/event-stream", ...headers }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "t", version: "1" } } }) });
       assert.equal((await mcp({ "x-kuriko-authorization": `Bearer ${access_token}` })).status, 200, "the token, from the front door's header");
