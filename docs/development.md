@@ -16,7 +16,7 @@ packages/
     core/         cloud interfaces + the contract suite every adapter must pass
     local/        in-process adapter for dev and CI
     gcp/          Google Cloud
-    azure/        Azure
+    azure/        Azure (aws/ next)
 infra/terraform/  one module per cloud
 ```
 
