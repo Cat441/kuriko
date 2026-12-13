@@ -2,8 +2,9 @@ import { describe, test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
+import { gunzipSync } from "node:zlib";
 import { NotFoundError, buildFrom, builderChecks, putUpload, sourceArchive } from "@kuriko/adapter-core";
-import { AwsBuilder, BUILD_SCRIPT, buildspec } from "./builder.ts";
+import { AwsBuilder, BUILD_SCRIPT, buildspec, MAX_BUILDSPEC } from "./builder.ts";
 import { credentialSource } from "./credentials.ts";
 import { S3Bucket } from "./s3.ts";
 import type { AwsCredentials } from "./sigv4.ts";
@@ -290,10 +291,13 @@ describe("aws build script", () => {
 
   test("the buildspec carries the script and packer as they are", () => {
     const spec = buildspec();
-    const decoded = [...spec.matchAll(/echo ([A-Za-z0-9+/=]+) \| base64 -d/g)].map((m) => Buffer.from(m[1]!, "base64").toString("utf8"));
+    const decoded = [...spec.matchAll(/echo ([A-Za-z0-9+/=]+) \| base64 -d \| gunzip >/g)].map((m) => gunzipSync(Buffer.from(m[1]!, "base64")).toString("utf8"));
+    assert.equal(decoded.length, 2);
     assert.equal(decoded[0], BUILD_SCRIPT);
     assert.match(decoded[1]!, /export function packImage/);
     assert.match(spec, /exported-variables:\n {4}- KURIKO_ARTIFACT/);
+    // CodeBuild refuses a longer buildspec; keep room for the packer to grow.
+    assert.ok(spec.length < MAX_BUILDSPEC * 0.6, `the buildspec is ${spec.length} characters, near CodeBuild's ${MAX_BUILDSPEC}`);
   });
 });
 

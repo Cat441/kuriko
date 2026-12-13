@@ -1,5 +1,6 @@
 import { randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
+import { gzipSync } from "node:zlib";
 import { NotFoundError, UPLOAD_HEADERS, type Build, type Builder } from "@kuriko/adapter-core";
 import { awsJsonCall, REGION, type AwsJsonCall } from "./api.ts";
 import { credentialSource, type CredentialSource } from "./credentials.ts";
@@ -69,7 +70,10 @@ echo "s3://$KURIKO_BUCKET/$key@sha256:$sha" > "$work/artifact"
 echo "Built $key"
 `;
 
-const b64 = (s: string) => Buffer.from(s).toString("base64");
+/** A file's text, gzipped and base64ed: CodeBuild takes a buildspec of at most 25,600 characters. */
+const packed = (s: string) => gzipSync(Buffer.from(s), { level: 9 }).toString("base64");
+/** CodeBuild's limit on a buildspec given with a build. */
+export const MAX_BUILDSPEC = 25_600;
 const PACK_TS = readFileSync(new URL("./pack.ts", import.meta.url), "utf8");
 
 /** The buildspec each build runs: Kuriko's script and packer, and the artifact as an exported variable. */
@@ -83,8 +87,8 @@ export function buildspec() {
     "phases:",
     "  build:",
     "    commands:",
-    `      - echo ${b64(BUILD_SCRIPT)} | base64 -d > /tmp/kuriko-build.sh`,
-    `      - echo ${b64(PACK_TS)} | base64 -d > /tmp/kuriko-pack.ts`,
+    `      - echo ${packed(BUILD_SCRIPT)} | base64 -d | gunzip > /tmp/kuriko-build.sh`,
+    `      - echo ${packed(PACK_TS)} | base64 -d | gunzip > /tmp/kuriko-pack.ts`,
     "      - bash -euo pipefail /tmp/kuriko-build.sh",
     "      - export KURIKO_ARTIFACT=$(cat /tmp/kuriko/artifact)",
     "",
