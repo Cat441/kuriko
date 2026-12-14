@@ -111,6 +111,23 @@ test("on Azure, a secret's name alone means Kuriko's own vault; another vault's 
   assert.equal(secretRefIn("acme-1")("crm"), "projects/acme-1/secrets/crm");
 });
 
+test("on AWS, a secret's name alone means the install's own account and region; one elsewhere is named by its ARN", () => {
+  const home = "arn:aws:secretsmanager:eu-west-2:111122223333:secret:";
+  const withSecret = (secret: string) => ({ connectors: { wh: { name: "Warehouse", kind: "postgres", secret } } });
+  const refOf = (secret: string) => parsePolicy(withSecret(secret), secretRefIn(home)).connectors[0]!.secretRef;
+  assert.equal(refOf("warehouse-readonly"), `${home}warehouse-readonly`);
+  const elsewhere = "arn:aws:secretsmanager:us-east-1:444455556666:secret:data/warehouse-AbCdEf";
+  assert.equal(refOf(elsewhere), elsewhere);
+  for (const own of [`${home}kuriko-database-url`, `${home}kuriko-database-url-AbCdEf`, `${home}team/kuriko-auth-secret`])
+    assert.throws(() => parsePolicy(withSecret(own), secretRefIn(home)), /Kuriko's own secrets/, own);
+  assert.throws(() => parsePolicy(withSecret(`${home}Zx9vQ2mLp4Rt8sWk1yBn6cHd3fGj7aKe`), secretRefIn(home)), /looks like a credential/);
+  for (const bad of ["arn:aws:secretsmanager:eu-west-2:1111:secret:x", "arn:aws:s3:::bucket/secret", "arn:aws:secretsmanager:eu-west-2:111122223333:secret:has spaces"])
+    assert.throws(() => parsePolicy(withSecret(bad), secretRefIn(home)), /should name the secret/, bad);
+  assert.equal(secretsSetting([`${home}crm`, elsewhere, `${home}crm`], home), `data_source_secrets = ["crm", "${elsewhere}"]`);
+  assert.equal(secretLabel(`${home}crm`, home), "crm");
+  assert.equal(secretLabel(elsewhere, home), elsewhere);
+});
+
 test("the module setting to add, and a secret's label, in each cloud's form", () => {
   const vault = "https://acme-kv.vault.azure.net";
   assert.equal(

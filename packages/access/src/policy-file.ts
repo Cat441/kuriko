@@ -108,7 +108,7 @@ const RESOURCE = /^[a-z][a-z0-9_-]{0,40}$/;
  * project as projects/<project>/secrets/<name>, or in another Key Vault by its address.
  */
 export const SECRET_NAME =
-  /^(?:(?:projects\/[a-z][a-z0-9-]{4,28}[a-z0-9]\/secrets\/)?[A-Za-z0-9_-]{1,255}|https:\/\/[a-z0-9-]{3,24}\.vault\.azure\.net\/secrets\/[A-Za-z0-9-]{1,127})$/i;
+  /^(?:(?:projects\/[a-z][a-z0-9-]{4,28}[a-z0-9]\/secrets\/)?[A-Za-z0-9_-]{1,255}|https:\/\/[a-z0-9-]{3,24}\.vault\.azure\.net\/secrets\/[A-Za-z0-9-]{1,127}|arn:aws(?:-cn|-us-gov)?:secretsmanager:[a-z]{2}(?:-[a-z]+)+-\d{1,2}:\d{12}:secret:[A-Za-z0-9/_+=.@-]{1,512})$/i;
 /**
  * A credential pasted where a secret's name goes. Known token shapes (Notion, Anthropic, OpenAI,
  * GitHub, Slack, AWS, Stripe, Google API keys), or a long random-looking string.
@@ -122,9 +122,12 @@ export const looksLikeCredential = (v: string) =>
  * are named kuriko-*. A policy can't hand one to the gateway as a data source's credential.
  */
 export const isKurikoSecret = (secret: string) => {
-  const name = secret.split("/").pop()!;
+  // A Secrets Manager ARN's name comes after ":secret:" (and may have folders of its own).
+  const name = secret.replace(AWS_SECRET_PREFIX, "").split("/").pop()!;
   return name.startsWith("kuriko-") && !name.startsWith("kuriko-connector-");
 };
+/** A Secrets Manager secret's ARN up to its name: arn:aws:secretsmanager:<region>:<account>:secret: */
+const AWS_SECRET_PREFIX = /^arn:aws(?:-cn|-us-gov)?:secretsmanager:[a-z0-9-]+:\d{12}:secret:/;
 const FILE_KEYS = new Set(["roles", "connectors", "access", "clients", "reviews", "analytics", "usage_report", "max_records_per_day"]);
 
 /** How the file names a group: "everyone", or the group as the IdP sends it (emails are case-insensitive). */
@@ -206,9 +209,9 @@ export function parsePolicy(raw: unknown, secretRef: (name: string) => string): 
           : kind === "snowflake" ? "the private key Kuriko signs in with"
           : "the API key or token";
         if (typeof c.secret !== "string" || !SECRET_NAME.test(c.secret))
-          problems.push(`${at}: secret should name the secret holding ${what} (e.g. warehouse-readonly; elsewhere, projects/<project>/secrets/<name> or https://<vault>.vault.azure.net/secrets/<name>), never the secret itself.`);
-        else if (looksLikeCredential(c.secret.split("/").pop()!))
-          problems.push(`${at}: secret looks like a credential itself. Put it in Secret Manager or Key Vault and name the secret here instead (then rotate it: it's been in this file).`);
+          problems.push(`${at}: secret should name the secret holding ${what} (e.g. warehouse-readonly; elsewhere, projects/<project>/secrets/<name>, https://<vault>.vault.azure.net/secrets/<name> or a Secrets Manager ARN), never the secret itself.`);
+        else if (looksLikeCredential(c.secret.replace(AWS_SECRET_PREFIX, "").split("/").pop()!))
+          problems.push(`${at}: secret looks like a credential itself. Put it in Secret Manager, Key Vault or Secrets Manager and name the secret here instead (then rotate it: it's been in this file).`);
         else if (isKurikoSecret(c.secret)) problems.push(`${at}: ${c.secret} is one of Kuriko's own secrets; a data source needs its own credential.`);
         else secret = c.secret;
       }
@@ -385,9 +388,11 @@ export function policyToFile(s: PolicyState): Record<string, unknown> {
 
 /**
  * Where a secret named only by its name lives: a Google Cloud project's Secret Manager (the project's
- * id), or an Azure install's own Key Vault (its address, https://<vault>.vault.azure.net).
+ * id), an Azure install's own Key Vault (its address, https://<vault>.vault.azure.net), or an AWS
+ * install's own account and region's Secrets Manager (arn:aws:secretsmanager:<region>:<account>:secret:).
  */
 const inKeyVault = (home: string) => home.startsWith("https://");
+const inSecretsManager = (home: string) => AWS_SECRET_PREFIX.test(home) && home.endsWith(":secret:");
 /** A Key Vault secret's address: its vault, and its name. */
 const KEY_VAULT_SECRET = /^(https:\/\/[a-z0-9-]+\.vault\.azure\.net)\/secrets\/([A-Za-z0-9-]+)$/i;
 
@@ -397,8 +402,9 @@ const KEY_VAULT_SECRET = /^(https:\/\/[a-z0-9-]+\.vault\.azure\.net)\/secrets\/(
  * is kept as it is.
  */
 export const secretRefIn = (home: string) => (name: string) =>
-  name.startsWith("projects/") || name.startsWith("https://") ? name
+  name.startsWith("projects/") || name.startsWith("https://") || name.startsWith("arn:") ? name
   : inKeyVault(home) ? `${home.replace(/\/$/, "")}/secrets/${name}`
+  : inSecretsManager(home) ? `${home}${name}`
   : `projects/${home}/secrets/${name}`;
 
 /** The secrets a policy's data sources use. */
@@ -418,7 +424,8 @@ export function secretsSetting(refs: readonly string[], project: string): string
     });
     return `data_source_secrets = [${items.join(", ")}]`;
   }
-  const own = `projects/${project}/secrets/`;
+  // The AWS module's form: a secret in the install's own account and region by its name, one elsewhere by its full ARN.
+  const own = inSecretsManager(project) ? project : `projects/${project}/secrets/`;
   const items = [...new Set(refs)].sort().map((r) => `"${r.startsWith(own) ? r.slice(own.length) : r}"`);
   return `data_source_secrets = [${items.join(", ")}]`;
 }
@@ -500,6 +507,8 @@ export function connectorChanges(h: PolicyConnector, c: PolicyConnector): string
 export const secretLabel = (ref: string, project?: string) => {
   const kv = KEY_VAULT_SECRET.exec(ref);
   if (kv) return !project || kv[1]!.toLowerCase() === project.replace(/\/$/, "").toLowerCase() ? kv[2]! : ref;
+  const aws = AWS_SECRET_PREFIX.exec(ref);
+  if (aws) return !project || project === aws[0] ? ref.slice(aws[0].length) : ref;
   const m = /^projects\/([^/]+)\/secrets\/(.+)$/.exec(ref);
   return m && (!project || m[1] === project) ? m[2]! : ref;
 };
