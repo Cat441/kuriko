@@ -161,4 +161,4 @@ Not checked there: the image copy from Kuriko's registry (`release.copy`), and d
 
 - **Policy apply** (`policy.yaml`) on AWS: above.
 - **`npx kuriko install`, `upgrade` and `secrets` for AWS** (#269): the steps above by hand until then.
-- **Without a NAT gateway.** The NAT gateway is about a third of the idle cost. A setting to run the apps in public subnets with locked-down security groups instead would save it; it isn't there yet.
+- **Without a NAT gateway.** The NAT gateway is about a third of the idle cost. A setting to run the apps in public subnets with locked-down security groups instead would save it; it isn't there yet (#278).
