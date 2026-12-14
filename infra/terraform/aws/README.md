@@ -30,16 +30,23 @@ About $90 to $100 a month in eu-west-2 when idle: the NAT gateway (about $35 plu
 
 - An AWS account and a region for Kuriko. Whoever applies (a person or your pipeline's role) needs to create everything listed above, IAM roles and policies included: see "What your pipeline's role needs".
 - **Three names**: one where people sign in (`kuriko.acme.com`), one Claude connects to (`kuriko-mcp.acme.com`), and **a domain for tools**, each getting `t-<8 hex>.<domain>`. The tools' domain must be a site apart from the other two (`acme-tools.com`, not `tools.acme.com`): a tool's page could otherwise set cookies for your whole company domain. With the names in Route 53 zones, the module makes the certificate and the records; otherwise give `certificate_arn` and add `dns_records` yourself.
-- Terraform 1.11 or newer and the `aws` CLI where it runs. Use the same Kuriko release for the module and the images.
+- Terraform 1.11 or newer and the `aws` CLI where it runs, and Node 22 or newer for `npx kuriko`. Use the same Kuriko release for the module, the images and `npx kuriko`.
 
 ```bash
 export AWS_REGION=<region, e.g. eu-west-2>
 export PREFIX=kuriko # the module's prefix
+export KURIKO=<release, e.g. 0.18.0>
 ```
 
 ### 1. Kuriko's own secrets
 
-The database sign-ins and the web app's auth secret. Values go to Secrets Manager on stdin: never into an argument, a file or Terraform. `create-secret` refuses a name that exists, so running this again never replaces one.
+The database sign-ins and the web app's auth secret. Values go to Secrets Manager on stdin: never into an argument, a file or Terraform. Running this again never replaces a secret that exists.
+
+```bash
+npx kuriko@$KURIKO secrets --cloud aws --region $AWS_REGION --prefix $PREFIX
+```
+
+Or with the `aws` CLI alone (`create-secret` refuses a name that exists):
 
 ```bash
 db=db.$PREFIX.internal
@@ -108,7 +115,13 @@ Other settings: `prefix` (names everything, default `kuriko`), `network`, `egres
 
 ## After the first apply
 
-**The database.** Run the migrate task, which makes the database ready and the web app's and gateway's own database roles. `terraform output -raw migrate_command` prints the command; it starts the task and prints its ARN. Wait for it to stop with exit code 0:
+**The database.** Run the migrate task, which makes the database ready and the web app's and gateway's own database roles. This starts it, waits, and exits non-zero with its last log lines if it fails:
+
+```bash
+npx kuriko@$KURIKO migrate --cloud aws --region $AWS_REGION --prefix $PREFIX
+```
+
+Or with the `aws` CLI alone: `terraform output -raw migrate_command` prints the command, which starts the task and prints its ARN. Wait for it to stop with exit code 0:
 
 ```bash
 task=$(eval "$(terraform output -raw migrate_command)")
@@ -132,30 +145,35 @@ roles:
 
 A data source's `secret` is a Secrets Manager secret: by its name for one in the install's own account and region, or by its full ARN for one elsewhere. Each must also be in the module's `data_source_secrets`, applied first; a plan or apply that names one that isn't says what to add. A name with `/` or `.` in it needs its ARN.
 
-Plan, read it, then apply with the hash the plan printed. Copy [`policy.sh`](examples/terraform-only/policy.sh) into your repo; it needs the `aws` CLI and `jq`:
+Plan, read it, then apply. `apply` shows the plan again and asks first (`--yes` doesn't ask, for a pipeline). Both check that every secret the file names exists and is in the module's `data_source_secrets`, and print the line to add if it isn't:
+
+```bash
+npx kuriko@$KURIKO policy plan  --cloud aws --region $AWS_REGION --prefix $PREFIX --file policy.yaml
+npx kuriko@$KURIKO policy apply --cloud aws --region $AWS_REGION --prefix $PREFIX --file policy.yaml
+```
+
+Without Node, copy [`policy.sh`](examples/terraform-only/policy.sh) into your repo; it needs the `aws` CLI and `jq`, and apply takes the hash the plan printed:
 
 ```bash
 PREFIX=kuriko ./policy.sh plan
 PREFIX=kuriko ./policy.sh apply <plan hash>
 ```
 
-It only starts a run of the install's migrate task and reads its log. This is that interface, if you'd rather call it your own way:
+Both only start a run of the install's migrate task and reads its log. This is that interface, if you'd rather call it your own way:
 
 - **Starting a run:** `aws ecs run-task` with the migrate task's definition (`<prefix>-migrate`), the apps' subnets and security group (the web service's network configuration), and a command override for the container `migrate`: `["node", "scripts/policy.ts", "plan", <file>]` or `["node", "scripts/policy.ts", "apply", <file>, <plan hash>]`. `<file>` is `policy.yaml` in base64, gzipped or not. ECS takes at most 8,192 characters of overrides: about 30 KB of YAML, gzipped.
 - **Result:** in the task's log, `/<prefix>/migrate`, stream `migrate/migrate/<task id>`. The changes one per line, then one line starting `KURIKO_RESULT ` followed by JSON: `version` (1), `mode`, `changes` (each with `op` and `description`), and for a plan `hash` and `lastApply`, for an apply `appliedBy`.
 - **Failure:** the task exits non-zero, with the reason in its log. That covers an invalid file, a secret that isn't in `data_source_secrets`, an install that changed since the plan, and removing a data source that tools use.
 - **Plan** changes nothing. **Apply** needs the hash from a plan and refuses if the install's access changed since. The hash says nothing about the file, so apply the same file you planned.
-- **Who applied it:** the audit log records who started the task as CloudTrail recorded it: the ARN of the role session that called `RunTask` (for a person signed in through IAM Identity Center, their sign-in name is its last part). Never a name the caller gives. The task finds the one `RunTask` that started it, by its own task ARN, so two runs at once can't be mixed up. CloudTrail takes up to fifteen minutes to show a call, usually five: an apply waits for it, up to twenty, and applies nothing if it never shows. Its event history needs no trail. The migrate task's role may read that history (`cloudtrail:LookupEvents`), which AWS can't narrow: who did what in the account and region, never data or secrets.
+- **Who applied it:** the audit log records who started the task as CloudTrail recorded it: the ARN of the role session that called `RunTask` (for a person signed in through IAM Identity Center, their sign-in name is its last part). A name the caller gives (`--by=`, which `npx kuriko` sends) is only recorded beside it. The task finds the one `RunTask` that started it, by its own task ARN, so two runs at once can't be mixed up. CloudTrail takes up to fifteen minutes to show a call, usually five: an apply waits for it, up to twenty, and applies nothing if it never shows. Its event history needs no trail. The migrate task's role may read that history (`cloudtrail:LookupEvents`), which AWS can't narrow: who did what in the account and region, never data or secrets.
 - **Never put a credential in `policy.yaml`.** The file is kept in the run's command, which anyone who can see the task, or CloudTrail, can read.
-
-`npx kuriko policy` doesn't run on AWS yet (#269).
 
 ## Upgrading
 
 Release notes say if a release changes the database. In order, and each is its own pipeline run (or a reviewed change):
 
 1. Set `release.migrate_version` (`migrate_version` in the example) to the new release and apply, leaving `release.version` and the `?ref=` as they are. This copies the new images and changes only the migrate task: the running apps are untouched.
-2. Run the migrate task as above, and check it exited 0.
+2. Run the migrate task as above (`npx kuriko@<new release> migrate --cloud aws …`), and check it exited 0.
 3. Change the module's `?ref=` and `release.version` to the new release, remove `migrate_version`, and apply. ECS starts each app's new version beside the old one, moves the load balancer over once it's healthy, then stops the old one.
 
 ## Deploy events
@@ -182,10 +200,11 @@ Applied to a test account in eu-west-2 with domains of its own and a Cognito poo
 - Deploy events: EventBridge delivered every upload and finished build to the gateway, with none failed.
 
 - `policy.sh` plan and apply: a plan naming a secret the module doesn't list is refused with the line to add; an apply recorded the person's IAM Identity Center session from CloudTrail (51 seconds after it started); a Postgres data source, its secret named by its name, read through Claude with its masked column masked.
+- `npx kuriko secrets`, `migrate` and `policy plan|apply` with `--cloud aws`: secrets left as they were, the migration run and waited for, a plan naming a missing secret and one not in `data_source_secrets` each saying what to do, and an apply recorded as the person's session from CloudTrail.
 
 Not checked there: the image copy from Kuriko's registry (`release.copy`).
 
 ## Not done yet
 
-- **`npx kuriko install`, `upgrade`, `secrets` and `policy` for AWS** (#269): the steps above by hand until then.
+- **`npx kuriko install`, `upgrade` and `destroy` for AWS** (#269): the steps above with `npx kuriko secrets`, `migrate` and `policy` until then.
 - **Without a NAT gateway.** The NAT gateway is about a third of the idle cost. A setting to run the apps in public subnets with locked-down security groups instead would save it; it isn't there yet (#278).
