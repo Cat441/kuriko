@@ -15,7 +15,7 @@ A few things can't be Terraform, because they need a person (making the access k
 | **Kuriko's network** (`network`, `10.40.0.0/16`) | Two private subnets for the apps, the database and the load balancer, and two public ones holding only a NAT gateway: the apps' way out, to your sign-in, your data sources and AWS. Nothing in it has a public address. A private DNS zone gives the database a fixed name, `db.<prefix>.internal`, so Kuriko's database URLs can be written before it exists. |
 | **The way in** | Two CloudFront distributions, one for the web app and one for the gateway and every tool's address, both reaching one internal load balancer through a CloudFront VPC origin. The load balancer has no public address, and lets in only CloudFront. Each distribution adds a random header value of its own, and the load balancer forwards a request only with the right one, so nothing reaches the gateway except through its own distribution. Its CloudFront Function is the gateway's front door (`packages/adapters/aws/README.md`, "Tools' addresses and the front door"). HTTPS only, with one certificate for every name (made in us-east-1 and checked through your Route 53 zones, or yours: `certificate_arn`). |
 | **Kuriko's apps** | ECS Fargate: the web app (port 3000), the gateway (3939) and the migrate task, run by hand. Each has its own role for starting it, which pulls its own image and reads its own secrets only. |
-| **The gateway's role** (`<prefix>-gateway`) | The only one of Kuriko's apps with access to anything in AWS: the tools' side (below), the deploy events' key, and each data source secret you list, one by one. The web app and migrate task run with no role at all. |
+| **The gateway's role** (`<prefix>-gateway`) | The only one of Kuriko's apps that reads credentials: the tools' side (below), the deploy events' key, and each data source secret you list, one by one. The web app runs with no role at all; the migrate task's (`<prefix>-migrate`) only reads CloudTrail's event history, to know who started a policy apply. |
 | **The tools' side** (`./tools`) | Where tools are built and run: Lambda Web Functions behind a network connector with no way out (`egress_lockdown`), CodeBuild, the tools' bucket, and the key that seals people's connection tokens. See [`tools/README.md`](tools/README.md) for each, and for exactly what the gateway may do there. |
 | **The database** | RDS PostgreSQL 17 (`db.t4g.micro`), private and encrypted, TLS required (the certificate isn't checked: see below), backed up for 7 days. The owner's password is sent write-only: never in state or the plan. Protected from deletion, with a final snapshot (`deletion_protection`). |
 | **Kuriko's images** | Kuriko's released images, copied into this install's own ECR by a CodeBuild run that reads your access key from Secrets Manager itself. Terraform starts it and waits, so applying needs the `aws` CLI. |
@@ -122,7 +122,33 @@ Then open `web_url` and sign in, and add `mcp_url` to Claude as a connector.
 
 ## Who can do what: policy.yaml
 
-Not on AWS yet. Policy plan and apply run in the migrate task, which records who started each apply from the cloud's own audit log: on AWS that's CloudTrail, which needs work of its own (#168). Until then, an AWS install has no `policy.yaml`: everyone who signs in is a Viewer, with no data sources, so nobody can build tools or open the Admin pages yet.
+Roles, data sources and who can use them are in `policy.yaml`, kept in your repo. Until it's applied, everyone who signs in is a Viewer with no data sources. Groups are named as your IdP sends them (Cognito: the group's name; Entra: its object ID):
+
+```yaml
+roles:
+  kuriko-admins: Admin   # your Kuriko admins group
+  kuriko-builders: Builder
+```
+
+A data source's `secret` is a Secrets Manager secret: by its name for one in the install's own account and region, or by its full ARN for one elsewhere. Each must also be in the module's `data_source_secrets`, applied first; a plan or apply that names one that isn't says what to add. A name with `/` or `.` in it needs its ARN.
+
+Plan, read it, then apply with the hash the plan printed. Copy [`policy.sh`](examples/terraform-only/policy.sh) into your repo; it needs the `aws` CLI and `jq`:
+
+```bash
+PREFIX=kuriko ./policy.sh plan
+PREFIX=kuriko ./policy.sh apply <plan hash>
+```
+
+It only starts a run of the install's migrate task and reads its log. This is that interface, if you'd rather call it your own way:
+
+- **Starting a run:** `aws ecs run-task` with the migrate task's definition (`<prefix>-migrate`), the apps' subnets and security group (the web service's network configuration), and a command override for the container `migrate`: `["node", "scripts/policy.ts", "plan", <file>]` or `["node", "scripts/policy.ts", "apply", <file>, <plan hash>]`. `<file>` is `policy.yaml` in base64, gzipped or not. ECS takes at most 8,192 characters of overrides: about 30 KB of YAML, gzipped.
+- **Result:** in the task's log, `/<prefix>/migrate`, stream `migrate/migrate/<task id>`. The changes one per line, then one line starting `KURIKO_RESULT ` followed by JSON: `version` (1), `mode`, `changes` (each with `op` and `description`), and for a plan `hash` and `lastApply`, for an apply `appliedBy`.
+- **Failure:** the task exits non-zero, with the reason in its log. That covers an invalid file, a secret that isn't in `data_source_secrets`, an install that changed since the plan, and removing a data source that tools use.
+- **Plan** changes nothing. **Apply** needs the hash from a plan and refuses if the install's access changed since. The hash says nothing about the file, so apply the same file you planned.
+- **Who applied it:** the audit log records who started the task as CloudTrail recorded it: the ARN of the role session that called `RunTask` (for a person signed in through IAM Identity Center, their sign-in name is its last part). Never a name the caller gives. The task finds the one `RunTask` that started it, by its own task ARN, so two runs at once can't be mixed up. CloudTrail takes up to fifteen minutes to show a call, usually five: an apply waits for it, up to twenty, and applies nothing if it never shows. Its event history needs no trail. The migrate task's role may read that history (`cloudtrail:LookupEvents`), which AWS can't narrow: who did what in the account and region, never data or secrets.
+- **Never put a credential in `policy.yaml`.** The file is kept in the run's command, which anyone who can see the task, or CloudTrail, can read.
+
+`npx kuriko policy` doesn't run on AWS yet (#269).
 
 ## Upgrading
 
@@ -155,10 +181,11 @@ Applied to a test account in eu-west-2 with domains of its own and a Cognito poo
 - Records added and changed from Claude show up in the tool's open page without a reload, and records added there reach Claude.
 - Deploy events: EventBridge delivered every upload and finished build to the gateway, with none failed.
 
-Not checked there: the image copy from Kuriko's registry (`release.copy`), and data sources (they need `policy.yaml`).
+- `policy.sh` plan and apply: a plan naming a secret the module doesn't list is refused with the line to add; an apply recorded the person's IAM Identity Center session from CloudTrail (51 seconds after it started); a Postgres data source, its secret named by its name, read through Claude with its masked column masked.
+
+Not checked there: the image copy from Kuriko's registry (`release.copy`).
 
 ## Not done yet
 
-- **Policy apply** (`policy.yaml`) on AWS: above.
-- **`npx kuriko install`, `upgrade` and `secrets` for AWS** (#269): the steps above by hand until then.
+- **`npx kuriko install`, `upgrade`, `secrets` and `policy` for AWS** (#269): the steps above by hand until then.
 - **Without a NAT gateway.** The NAT gateway is about a third of the idle cost. A setting to run the apps in public subnets with locked-down security groups instead would save it; it isn't there yet (#278).

@@ -6,7 +6,8 @@
 #                      key, and each data source secret listed, one by one. The only identity that reads
 #                      credentials.
 #   <prefix>-web       nothing at all in AWS: ECS gives it its three secrets at start.
-#   <prefix>-migrate   nothing at all in AWS: ECS gives it the owner's database URL and the others at start.
+#   <prefix>-migrate   CloudTrail's event history only (who started a policy apply). ECS gives it the owner's
+#                      database URL and the others at start.
 #   tools              may only write their logs (./tools).
 #   Each app's secrets are fetched by ECS with a role of its own, which reads only that app's.
 

@@ -91,10 +91,16 @@ locals {
       secrets = local.gateway_secrets
     }
     migrate = {
-      image   = "${aws_ecr_repository.kuriko["web-migrate"].repository_url}:${local.migrate_version}"
-      port    = null
-      health  = null
-      env     = merge(local.web_env, { KURIKO_DATA_SOURCE_SECRETS = jsonencode(local.data_source_secret_arns) })
+      image  = "${aws_ecr_repository.kuriko["web-migrate"].repository_url}:${local.migrate_version}"
+      port   = null
+      health = null
+      env = merge(local.web_env, {
+        # Policy apply: which account and region (who started it, from CloudTrail; secrets named by name).
+        KURIKO_AWS_REGION  = local.region
+        KURIKO_AWS_ACCOUNT = local.account
+        # As data_source_secrets gives them (names, or ARNs elsewhere), to check policy.yaml's against.
+        KURIKO_DATA_SOURCE_SECRETS = jsonencode(var.data_source_secrets)
+      })
       secrets = local.migrate_secrets
     }
   }
@@ -147,7 +153,24 @@ resource "aws_iam_role_policy" "start" {
   })
 }
 
-# What the gateway runs as: the only one of Kuriko's apps with any access in AWS.
+# What the migrate task runs as: only reading CloudTrail's event history, to know who started a policy
+# apply (packages/adapters/aws/src/job-run.ts). AWS can't narrow LookupEvents to a resource: it reads
+# who did what across the account and region (never data, nor secrets).
+resource "aws_iam_role" "migrate" {
+  name               = "${var.prefix}-migrate"
+  assume_role_policy = local.ecs_trust
+  tags               = local.tags
+}
+
+resource "aws_iam_role_policy" "migrate" {
+  role = aws_iam_role.migrate.id
+  policy = jsonencode({
+    Version   = "2012-10-17"
+    Statement = [{ Sid = "WhoStartedThisRun", Effect = "Allow", Action = "cloudtrail:LookupEvents", Resource = "*" }]
+  })
+}
+
+# What the gateway runs as: the only one of Kuriko's apps that reads credentials.
 resource "aws_iam_role" "gateway" {
   name               = "${var.prefix}-gateway"
   assume_role_policy = local.ecs_trust
@@ -182,7 +205,7 @@ resource "aws_ecs_task_definition" "apps" {
   cpu                      = 512
   memory                   = 1024
   execution_role_arn       = aws_iam_role.start[each.key].arn
-  task_role_arn            = each.key == "gateway" ? aws_iam_role.gateway.arn : null
+  task_role_arn            = lookup({ gateway = aws_iam_role.gateway.arn, migrate = aws_iam_role.migrate.arn }, each.key, null)
   runtime_platform {
     operating_system_family = "LINUX"
     cpu_architecture        = "X86_64" # Kuriko's images are linux/amd64
