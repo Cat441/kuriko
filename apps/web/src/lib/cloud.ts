@@ -14,6 +14,7 @@ const GOOGLE_GROUPS: Record<string, Load<GoogleGroupsIdentity>> = {
 const JOB_RUNS: Record<string, Load<JobRun>> = {
   gcp: async () => new (await import("@kuriko/adapter-gcp/job-run")).GcpJobRun(),
   azure: async () => new (await import("@kuriko/adapter-azure/job-run")).AzureJobRun(),
+  aws: async () => new (await import("@kuriko/adapter-aws/job-run")).AwsJobRun(),
 };
 
 const known = <T>(table: Record<string, T>, cloud: string | null) => (cloud && Object.hasOwn(table, cloud) ? table[cloud] : undefined);

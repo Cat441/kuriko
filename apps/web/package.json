@@ -20,6 +20,7 @@
     "@better-fetch/fetch": "1.3.3",
     "@kuriko/access": "*",
     "@kuriko/adapter-core": "*",
+    "@kuriko/adapter-aws": "*",
     "@kuriko/adapter-azure": "*",
     "@kuriko/adapter-gcp": "*",
     "@kuriko/db": "*",
