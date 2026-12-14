@@ -75,6 +75,12 @@ export async function startGateway(options: GatewayOptions) {
       // host header didn't come through the front door.
       if (door) {
         const asked = req.headers[door.hostHeader];
+        // The load balancer's health checks can't add headers, and come from inside the network: they
+        // get /healthz (which says only whether the gateway and its database are up), and nothing else.
+        if (asked === undefined && req.url === "/healthz") {
+          await o.sql`select 1`;
+          return json(res, 200, { ok: true });
+        }
         if (typeof asked !== "string" || !/^[a-z0-9.-]+(:[0-9]+)?$/i.test(asked)) return void res.writeHead(421, { "content-type": "text/plain" }).end("Misdirected request");
         req.headers.host = asked;
         const authorization = req.headers[door.authorizationHeader];
