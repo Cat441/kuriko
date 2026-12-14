@@ -14,6 +14,7 @@ import { saysUnverified } from "./email-verified.ts";
 import { IDP_RECHECK_S, signedInRecently } from "./idp-recheck.ts";
 import { GOOGLE_OIDC_ORIGINS, googleWorkspaceGroups } from "./google-groups.ts";
 import { checkGroupsSource, googleGroupsToken } from "./cloud.ts";
+import { personFromIdToken } from "./idp-userinfo.ts";
 
 const ENTRA_ORIGIN = "https://login.microsoftonline.com";
 const ENTRA_OIDC_ORIGINS = ["https://graph.microsoft.com"];
@@ -138,11 +139,10 @@ function createAuth() {
               clientSecret: idp.clientSecret,
               pkce: true,
               scopes: ["openid", "email", "profile"],
-              // Entra's discovery names Microsoft Graph's userinfo, which never sends groups (and
-              // sends email only sometimes). Empty, the person comes from the ID token, which has
-              // both once the app's token configuration adds them; it's verified against Entra's keys.
+              // Entra's and Cognito's userinfo never send groups (idp-userinfo.ts). Empty, the person
+              // comes from the ID token, which has them; it's verified against the IdP's keys.
               // (@better-auth/sso keeps "" over discovery's value and skips an empty endpoint.)
-              ...(entra ? { userInfoEndpoint: "" } : {}),
+              ...(personFromIdToken(idp.issuer) ? { userInfoEndpoint: "" } : {}),
               mapping: { email: "email", emailVerified: "email_verified", name: "name", image: "picture", extraFields: { idpGroups: idp.groupsClaim } },
             },
           },
