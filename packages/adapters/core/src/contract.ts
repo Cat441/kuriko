@@ -215,8 +215,13 @@ export interface ContractFixture {
   adapter: CloudAdapter;
   /** A secret that exists, and its value. */
   secret: { ref: SecretRef; value: string };
-  /** Two distinct images the runtime can run. */
+  /** Two distinct images the runtime can run, as the tool setup was given. */
   images: [string, string];
+  /**
+   * An image a Dockerfile can start FROM, if the runtime's images can't be (AWS: they're zips in S3).
+   * Default images[0].
+   */
+  baseImage?: string;
   /**
    * The adapter's previewsKept setting, if not PREVIEWS_KEPT (a small one keeps a real cloud's run short).
    * At least 2: the serving check opens two revisions' previews.
@@ -440,11 +445,15 @@ export const runtimeChecks = {
  *   runAdapterContract("gcp", async () => ({ adapter, secret, images }))
  * Add new guarantees here, not to a single adapter's tests.
  */
-export function runAdapterContract(label: string, setup: () => Promise<ContractFixture>) {
+/**
+ * The setup gets the id of the tool the test will use, for a cloud whose images belong to one tool (AWS:
+ * a zip under that tool's own prefix, which forgetting the tool deletes). Others can ignore it.
+ */
+export function runAdapterContract(label: string, setup: (toolId: string) => Promise<ContractFixture>) {
   describe(`adapter contract: ${label}`, () => {
     const withFixture = (fn: (f: ContractFixture, toolId: string) => Promise<void>) => async () => {
-      const f = await setup();
       const toolId = `contract-${Math.random().toString(36).slice(2, 10)}`;
+      const f = await setup(toolId);
       try {
         await fn(f, toolId);
       } finally {
@@ -497,8 +506,8 @@ export function runAdapterContract(label: string, setup: () => Promise<ContractF
       await runtimeChecks.destroyRemoves(adapter.runtime, toolId, images);
     }));
 
-    test("an uploaded folder with a Dockerfile builds into an image, by digest", withFixture(async ({ adapter, images }, toolId) => {
-      const image = await builderChecks.buildsByDigest(adapter.builder, toolId, images[0]);
+    test("an uploaded folder with a Dockerfile builds into an image, by digest", withFixture(async ({ adapter, images, baseImage }, toolId) => {
+      const image = await builderChecks.buildsByDigest(adapter.builder, toolId, baseImage ?? images[0]);
       // And the runtime can run what was built.
       const rev = await adapter.runtime.deploy({ toolId, image });
       assert.equal(rev.image, image);
@@ -528,8 +537,8 @@ export function runAdapterContract(label: string, setup: () => Promise<ContractF
       await builderChecks.keptSourceReadsBack(adapter.builder, toolId);
     }));
 
-    test("forgetting a tool removes its sources, kept or not, and its images, and nobody else's", withFixture(async ({ adapter, images }, toolId) => {
-      await builderChecks.forgetRemovesOnlyItsOwn(adapter.builder, toolId, images[0]);
+    test("forgetting a tool removes its sources, kept or not, and its images, and nobody else's", withFixture(async ({ adapter, images, baseImage }, toolId) => {
+      await builderChecks.forgetRemovesOnlyItsOwn(adapter.builder, toolId, baseImage ?? images[0]);
     }));
 
     test("secrets resolve by reference and unknown refs fail", withFixture(async ({ adapter, secret }) => {
