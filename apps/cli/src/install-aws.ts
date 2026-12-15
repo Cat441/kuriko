@@ -228,6 +228,7 @@ export function toolsDomainProblem(tools: string, web: string, gateway: string):
   return null;
 }
 
+// One account and region hold one install (#285).
 const NO_ZONE = (name: string) =>
   `No Route 53 zone in this account holds ${name}. kuriko install only sets up names in Route 53 (#282); with DNS elsewhere, apply the Terraform module yourself (infra/terraform/aws/README.md), or make a zone for a subdomain here and delegate it.`;
 

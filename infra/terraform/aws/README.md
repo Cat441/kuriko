@@ -208,5 +208,5 @@ Not checked there: the image copy from Kuriko's registry (`release.copy`), and O
 ## Not done yet
 
 - **`npx kuriko upgrade` and `destroy` for AWS** (#269): the steps in "Upgrading" until then, and `terraform destroy`.
-- **One install per account and region.** Kuriko's own secrets have fixed names (`kuriko-database-url` and the rest), so a second install goes in another region or account.
+- **One install per account and region.** Kuriko's own secrets have fixed names (`kuriko-database-url` and the rest), so a second install goes in another region or account (#285).
 - **Without a NAT gateway.** The NAT gateway is about a third of the idle cost. A setting to run the apps in public subnets with locked-down security groups instead would save it; it isn't there yet (#278).
