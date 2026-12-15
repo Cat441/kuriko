@@ -51,3 +51,10 @@ test("an upgrade's first step moves only the migrate task, with the copy of the 
   assert.match(tf("apps.tf"), /resource "aws_ecs_task_definition" "apps" \{[\s\S]*?depends_on = \[terraform_data\.copy\]/);
   assert.match(tf("images.tf"), /triggers_replace = \[[^\]]*local\.migrate_version/);
 });
+
+test("an upgrade may run the image copy again, but never delete it", async () => {
+  const { planDeletes } = await import("./config.ts");
+  const rc = (actions: string[]) => ({ resource_changes: [{ address: "module.kuriko.terraform_data.copy[0]", change: { actions } }] });
+  assert.deepEqual(planDeletes(rc(["delete", "create"]) as never), []);
+  assert.deepEqual(planDeletes(rc(["delete"]) as never), ["module.kuriko.terraform_data.copy[0]"]);
+});
