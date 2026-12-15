@@ -50,7 +50,7 @@ A tool's zip runs on Node 24 with Kuriko's launcher as its entry point (`AWS_LAM
 - **Logs** need a log group made beforehand, and its companion `<name>.local`, which Lambda also writes to. The role can write to both and create neither. All of an install's tools share the group and the role, so one tool could write lines into another's log stream; a role per tool would mean the gateway could make IAM roles, which is far worse.
 - **Shutting tools off from the internet** is an egress network connector (`egress_connector`) into subnets with no route out, in a VPC with DNS turned off and a security group that allows nothing out. Checked: the tool then reaches no address and no name lookup, and its logs still arrive (Lambda delivers them from outside). Without a connector, tools reach the internet.
 - **Limits.** A function holds at most 50 revisions and 10 endpoints. Only the 3 newest previews keep an endpoint, and a tool keeps 40 revisions: older ones are deleted, never the live one or the one rollback goes back to.
-- **Lambda reads zips** with its own service principal, so the bucket's policy lets `lambda.amazonaws.com` read `artifacts/`, for this account's tool functions only. The tools' role never reads the bucket. Lambda reads on behalf of a function's *revision* (`web-function/<name>/revision/…`), so the policy's `aws:SourceArn` must end in `*`: naming a function exactly refuses every deploy.
+- **Lambda reads zips twice over**, and needs both (tried, each without the other): it checks that its own service principal may read the zip when a revision is made, then fetches the zip with the permissions of whoever made the revision, the gateway. So the bucket's policy lets `lambda.amazonaws.com` read `artifacts/` for this account's tool functions only, and the gateway's role may read versions of `artifacts/`. Lambda names a function's *revision* (`web-function/<name>/revision/…`) when it checks, so the policy's `aws:SourceArn` must end in `*`: naming a function exactly refuses every deploy. The tools' role never reads the bucket.
 
 ## Tools' addresses and the front door
 
@@ -130,80 +130,31 @@ Without AWS's SDK, which would add megabytes to the gateway image for a few requ
 
 ## Against real AWS
 
-The offline tests run with `npm test`, against fakes of each AWS API. Each part has its own real check, below. The whole adapter contract runs through `createAwsAdapter` when every fixture below is there (`KURIKO_AWS_TEST_ACCOUNT` and all the settings each section names): it builds two tools once, and copies their zips under each test's own tool, since a zip belongs to one tool. It runs from anywhere, since tools' endpoints take signed requests, and took 7 minutes on its last run (with `previewsKept: 2`). The secrets and keys check needs a throwaway key and secret, made as an account signed in with the AWS CLI:
+The offline tests run with `npm test`, against fakes of each AWS API. The real checks need a test account, with what Kuriko's Terraform makes for tools: `infra/terraform/aws/tools/test-fixture` makes it, with prefix `kuriko-test`. It also makes a stand-in for the gateway's role, holding only the module's gateway policy, one test secret and rotating the test key, and the tests run as that role. So they check the policy is enough, not just the code.
 
 ```bash
 export AWS_PROFILE=<a test account's profile> AWS_REGION=eu-west-2
-KEY=$(aws kms create-key --description "Kuriko adapter test (throwaway)" --query KeyMetadata.Arn --output text)
-aws secretsmanager create-secret --name kuriko-contract-secret --secret-string contract-secret-value
+cd infra/terraform/aws/tools/test-fixture
+terraform init && terraform apply
+eval "$(terraform output -raw env)"   # the KURIKO_AWS_TEST_* settings
+# The gateway's role, for an hour: the tests use these credentials before any profile.
+eval "$(aws sts assume-role --role-arn "$(terraform output -raw gateway_role)" --role-session-name kuriko-tests \
+  --query 'Credentials.[AccessKeyId,SecretAccessKey,SessionToken]' --output text \
+  | awk '{print "export AWS_ACCESS_KEY_ID="$1" AWS_SECRET_ACCESS_KEY="$2" AWS_SESSION_TOKEN="$3}')"
+cd - && npm run test:aws
 ```
 
-Then `KURIKO_AWS_TEST_KMS_KEY=$KEY npm run test:aws`. It rotates the key once each run (KMS allows a few on-demand rotations per key). Afterwards:
+That runs each part's real checks (secrets and keys, the builder, the runtime), and the whole adapter contract through `createAwsAdapter`, which builds two tools once and copies their zips under each test's own tool, since a zip belongs to one tool. Tools' endpoints take signed requests, so it all runs from anywhere. The contract took 7 minutes on its last run (with `previewsKept: 2`).
 
-```bash
-aws secretsmanager delete-secret --secret-id kuriko-contract-secret --force-delete-without-recovery
-aws kms schedule-key-deletion --key-id $KEY --pending-window-in-days 7
-```
+- **Secrets and keys:** the contract's guarantees, plus AWS's own. One test rotates the key on demand (KMS allows only a few per key), which the gateway's real role may not do: the fixture's stand-in may, for that test only.
+- **The builder:** every builder guarantee in the contract, plus AWS's own: the firewall, a pages-only tool packed with its server, and a refused non-Node tool.
+- **The runtime:** revisions, promote and rollback, a real tool answering only signed requests, and what a running tool can reach, through the egress connector. Run it once more with `KURIKO_AWS_TEST_EGRESS_CONNECTOR` unset to check a tool without one reaches the internet.
 
-A KMS key can't be deleted at once: it waits at least 7 days, costing a little until then.
-
-## Against a real bucket and CodeBuild
-
-The builder's real check runs every builder guarantee in the adapter contract, plus AWS's own: the firewall, a pages-only tool packed with its server, and a refused non-Node tool. It needs a throwaway versioned bucket, a CodeBuild project and its role:
-
-```bash
-export AWS_PROFILE=<a test account's profile> AWS_REGION=eu-west-2; A=$(aws sts get-caller-identity --query Account --output text)
-B=kuriko-test-builds-$(openssl rand -hex 3)
-aws s3api create-bucket --bucket $B --create-bucket-configuration LocationConstraint=$AWS_REGION
-aws s3api put-bucket-versioning --bucket $B --versioning-configuration Status=Enabled
-aws iam create-role --role-name kuriko-test-builds --assume-role-policy-document \
-  '{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"Service":"codebuild.amazonaws.com"},"Action":"sts:AssumeRole"}]}'
-aws iam put-role-policy --role-name kuriko-test-builds --policy-name builds --policy-document "{\"Version\":\"2012-10-17\",\"Statement\":[
-  {\"Effect\":\"Allow\",\"Action\":\"s3:GetObject\",\"Resource\":\"arn:aws:s3:::${B}/sources/*\"},
-  {\"Effect\":\"Allow\",\"Action\":\"s3:PutObject\",\"Resource\":\"arn:aws:s3:::${B}/artifacts/*\"},
-  {\"Effect\":\"Allow\",\"Action\":[\"logs:CreateLogStream\",\"logs:PutLogEvents\"],\"Resource\":\"arn:aws:logs:${AWS_REGION}:${A}:log-group:/kuriko-test/builds:*\"}]}"
-aws logs create-log-group --log-group-name /kuriko-test/builds
-aws codebuild create-project --name kuriko-test-builds --source 'type=NO_SOURCE,buildspec=version: 0.2' --artifacts type=NO_ARTIFACTS \
-  --environment type=ARM_CONTAINER,image=aws/codebuild/amazonlinux-aarch64-standard:3.0,computeType=BUILD_GENERAL1_SMALL,privilegedMode=true \
-  --service-role arn:aws:iam::${A}:role/kuriko-test-builds --logs-config "cloudWatchLogs={status=ENABLED,groupName=/kuriko-test/builds}"
-```
-
-Then `KURIKO_AWS_TEST_BUILD_BUCKET=$B KURIKO_AWS_TEST_BUILD_PROJECT=kuriko-test-builds npm run test:aws`. Afterwards, delete the project, the log group, the role (its policy first), and the bucket with every version in it.
-
-## Against real Web Functions
-
-The runtime's real check runs the contract's runtime guarantees on real builds: revisions, promote and rollback, a real tool answering only signed requests, and what a running tool can reach, with and without the egress connector. On top of the builder's bucket and project above, it needs Lambda allowed to read the zips, the tools' role and log groups, and (for the no-internet check) a connector into a network with no way out:
-
-```bash
-aws s3api put-bucket-policy --bucket $B --policy "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Principal\":{\"Service\":\"lambda.amazonaws.com\"},
-  \"Action\":[\"s3:GetObject\",\"s3:GetObjectVersion\"],\"Resource\":\"arn:aws:s3:::${B}/artifacts/*\",
-  \"Condition\":{\"StringEquals\":{\"aws:SourceAccount\":\"${A}\"},\"ArnLike\":{\"aws:SourceArn\":\"arn:aws:lambda:${AWS_REGION}:${A}:web-function/kuriko-test-tool-*\"}}}]}"
-aws iam create-role --role-name kuriko-test-tools --assume-role-policy-document \
-  '{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"Service":"lambda.amazonaws.com"},"Action":"sts:AssumeRole"}]}'
-aws logs create-log-group --log-group-name /kuriko-test/tools
-aws logs create-log-group --log-group-name /kuriko-test/tools.local
-aws iam put-role-policy --role-name kuriko-test-tools --policy-name logs --policy-document "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",
-  \"Action\":[\"logs:CreateLogStream\",\"logs:PutLogEvents\"],\"Resource\":[\"arn:aws:logs:${AWS_REGION}:${A}:log-group:/kuriko-test/tools:*\",\"arn:aws:logs:${AWS_REGION}:${A}:log-group:/kuriko-test/tools.local:*\"]}]}"
-
-# A network with no way out: no internet gateway, no DNS, a security group that allows nothing out.
-V=$(aws ec2 create-vpc --cidr-block 10.99.0.0/24 --query Vpc.VpcId --output text)
-aws ec2 modify-vpc-attribute --vpc-id $V --enable-dns-support '{"Value":false}'
-S1=$(aws ec2 create-subnet --vpc-id $V --cidr-block 10.99.0.0/26 --availability-zone ${AWS_REGION}a --query Subnet.SubnetId --output text)
-S2=$(aws ec2 create-subnet --vpc-id $V --cidr-block 10.99.0.64/26 --availability-zone ${AWS_REGION}b --query Subnet.SubnetId --output text)
-G=$(aws ec2 create-security-group --vpc-id $V --group-name kuriko-test-tools --description "Tools: nothing out" --query GroupId --output text)
-aws ec2 revoke-security-group-egress --group-id $G --ip-permissions '[{"IpProtocol":"-1","IpRanges":[{"CidrIp":"0.0.0.0/0"}]}]'
-aws iam create-role --role-name kuriko-test-connector --assume-role-policy-document \
-  '{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"Service":"lambda.amazonaws.com"},"Action":"sts:AssumeRole"}]}'
-aws iam attach-role-policy --role-name kuriko-test-connector --policy-arn arn:aws:iam::aws:policy/AWSLambdaNetworkConnectorOperatorPolicy
-aws lambda-core create-network-connector --name kuriko-test-tools --operator-role arn:aws:iam::${A}:role/kuriko-test-connector \
-  --configuration "{\"VpcEgressConfiguration\":{\"SubnetIds\":[\"$S1\",\"$S2\"],\"SecurityGroupIds\":[\"$G\"],\"NetworkProtocol\":\"IPv4\",\"AssociatedComputeResourceTypes\":[\"WebFunction\"]}}"
-```
-
-The connector takes a few minutes to become `ACTIVE` (`aws lambda-core get-network-connector`). Then run with `KURIKO_AWS_TEST_TOOL_ROLE=arn:aws:iam::$A:role/kuriko-test-tools KURIKO_AWS_TEST_TOOL_LOGS=/kuriko-test/tools KURIKO_AWS_TEST_EGRESS_CONNECTOR=<its VersionArn>` as well. The tests delete the functions they make. Afterwards, delete the connector, the security group, subnets and VPC (once the connector's network interfaces are gone), both roles, and the log groups.
+The tests delete the functions they make. Afterwards, `terraform destroy` (as yourself, not the gateway's role: `unset AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN`). The connector's network interfaces take some minutes to go, so the destroy waits on its network; and the KMS key waits 7 days, AWS's minimum, before it's deleted.
 
 ## Against real EventBridge
 
-The events' real check uploads a source and runs a build, then reads what reached a stand-in for the gateway's `/hooks`: a Web Function with a public endpoint that records what it's sent, and hands it back only to someone with its own key. With the builder's bucket and project from above:
+The events' real check uploads a source and runs a build, then reads what reached a stand-in for the gateway's `/hooks`: a Web Function with a public endpoint that records what it's sent, and hands it back only to someone with its own key. With the fixture's bucket and project from above (`$B` is its bucket; this adds to its bucket policy, so destroy the fixture afterwards rather than reapply it):
 
 ```bash
 umask 077; openssl rand -base64 36 | tr '+/' '-_' | tr -d '=\n' > events.key; openssl rand -hex 24 > receiver.key
