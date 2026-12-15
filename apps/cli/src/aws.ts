@@ -282,3 +282,55 @@ export async function imageExists(at: Pick<AwsInstall, "region">, repository: st
     throw e;
   }
 }
+
+// ---------------------------------------------------------------- tools, for kuriko destroy
+
+/** The tag a tool's function carries with its tool's id: the adapter's proof that the function is Kuriko's. */
+export const TOOL_TAG = "kuriko-tool";
+
+/**
+ * The install's tools: Web Functions named <prefix>-tool-<id> whose kuriko-tool tag is that id, as the
+ * adapter makes them. One that only shares the name isn't Kuriko's, and is left alone.
+ */
+export async function toolFunctions(at: AwsInstall, deps: AwsDeps = {}): Promise<string[]> {
+  const aws = deps.aws ?? realAws;
+  const start = `${at.prefix}-tool-`;
+  const list = await json<{ functions?: { functionName: string; functionArn: string }[] }>(aws, at, ["lambda-web", "list-web-functions"]);
+  const out: string[] = [];
+  for (const f of list.functions ?? []) {
+    if (!f.functionName.startsWith(start)) continue;
+    const { tags } = await json<{ tags?: Record<string, string> }>(aws, at, ["lambda-web", "list-tags", "--resource", f.functionArn]);
+    if (tags?.[TOOL_TAG] === f.functionName.slice(start.length)) out.push(f.functionName);
+  }
+  return out.sort();
+}
+
+/** Deletes one tool's function and waits until it's gone. */
+export async function deleteToolFunction(at: AwsInstall, name: string, deps: AwsDeps = {}) {
+  const aws = deps.aws ?? realAws;
+  const sleep = deps.sleep ?? realSleep;
+  try {
+    await json(aws, at, ["lambda-web", "delete-web-function", "--function-name", name]);
+  } catch (e) {
+    if (!notFound(e)) throw e;
+  }
+  for (let i = 0; i < 120; i++) {
+    try {
+      await json(aws, at, ["lambda-web", "get-web-function", "--function-name", name]);
+    } catch (e) {
+      if (notFound(e)) return;
+      throw e;
+    }
+    await sleep(POLL_MS);
+  }
+  throw new Error(`${name} is still there ten minutes after it was deleted.`);
+}
+
+/** Deletes one of Kuriko's own secrets for good (no recovery window), so a reinstall can make it again. */
+export async function deleteSecret(at: Pick<AwsInstall, "region">, name: string, deps: AwsDeps = {}) {
+  try {
+    await json(deps.aws ?? realAws, at, ["secretsmanager", "delete-secret", "--secret-id", name, "--force-delete-without-recovery"]);
+  } catch (e) {
+    if (!notFound(e)) throw e;
+  }
+}

@@ -1,10 +1,10 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, mkdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { sameFilesAncestor, versionOrder } from "./gitops.ts";
+import { offerCommit, sameFilesAncestor, versionOrder } from "./gitops.ts";
 import { MARKER, installsRoot, requireInstallsRoot } from "./installs.ts";
 
 test("versions are ordered by git history; going backwards or off-history is caught", async () => {
@@ -54,4 +54,17 @@ test("the installs repo is found from inside it, from $KURIKO_INSTALLS, or not a
   // From anywhere (a CLI installed from npm has no checkout beside it), --dir names it too.
   assert.equal(requireInstallsRoot(elsewhere, join(repo, "acme")), repo);
   assert.equal(installsRoot(elsewhere, { KURIKO_INSTALLS: elsewhere }) === elsewhere, false, "a folder without the marker isn't one");
+});
+
+test("destroy removes an install folder that was staged but never committed", async () => {
+  const repo = mkdtempSync(join(tmpdir(), "installs-"));
+  const git = (...args: string[]) => execFileSync("git", ["-C", repo, ...args], { encoding: "utf8" }).trim();
+  git("init", "-q");
+  writeFileSync(join(repo, MARKER), "{}");
+  mkdirSync(join(repo, "acme"));
+  writeFileSync(join(repo, "acme", "main.tf"), "# acme");
+  git("add", "-A"); // install offered a commit and was told no: the folder is staged, with no commit
+  await offerCommit([join(repo, "acme")], "Destroy acme", { remove: true });
+  assert.equal(existsSync(join(repo, "acme", "main.tf")), false);
+  assert.equal(git("status", "--short", "--", "acme"), "");
 });

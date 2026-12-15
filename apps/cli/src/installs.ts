@@ -171,11 +171,16 @@ export interface StateResource {
   type: string;
   values: Record<string, unknown>;
 }
+interface StateModule {
+  resources?: StateResource[];
+  child_modules?: StateModule[];
+}
 export interface State {
-  values?: { root_module?: { resources?: StateResource[]; child_modules?: { resources?: StateResource[] }[] } };
+  values?: { root_module?: StateModule };
 }
 
+/** Every resource in the state, at any depth: modules can hold modules (AWS's tools bucket is module.kuriko.module.tools). */
 export function resources(state: State): StateResource[] {
-  const root = state.values?.root_module;
-  return [...(root?.resources ?? []), ...(root?.child_modules ?? []).flatMap((m) => m.resources ?? [])];
+  const all = (m: StateModule | undefined): StateResource[] => [...(m?.resources ?? []), ...(m?.child_modules ?? []).flatMap(all)];
+  return all(state.values?.root_module);
 }

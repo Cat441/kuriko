@@ -30,7 +30,7 @@ import { ask, askSecret, bold, confirm, dim, done, manual, say, select, spinning
 export type AwsInstallAnswers = Answers & { aws: AwsAnswers; idp: OidcIdp };
 
 /** Which images the install runs: a release's, copied in from Kuriko's registry, or (development) ones pushed by hand. */
-interface Images {
+export interface Images {
   version: string;
   pushed: boolean;
 }
@@ -75,7 +75,7 @@ async function checkAwsMachine() {
  * A release runs its own images. From a checkout: a published release's, or, with KURIKO_AWS_DEV_IMAGES
  * set to a tag, images built from the checkout and pushed into the install by hand.
  */
-async function chooseImages(): Promise<Images> {
+export async function chooseImages(): Promise<Images> {
   if (RELEASE) return { version: RELEASE.version, pushed: false };
   const tag = process.env.KURIKO_AWS_DEV_IMAGES;
   const isTag = (v: string) => isRelease(v) || /^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$/.test(v);
@@ -365,7 +365,7 @@ export function writeAwsConfig(dir: string, a: AwsInstallAnswers, version: strin
  * Development: makes the image repositories, then waits while the images built from the checkout are
  * pushed into them (the module doesn't copy any). The apps can't start without them.
  */
-async function waitForPushedImages(dir: string, at: aws.AwsInstall, account: string, tag: string) {
+export async function waitForPushedImages(dir: string, at: aws.AwsInstall, account: string, tag: string) {
   await spinning("Creating Kuriko's image repositories", () => applyPlan(dir, "repositories", ["module.kuriko.aws_ecr_repository.kuriko"]));
   const registry = `${account}.dkr.ecr.${at.region}.amazonaws.com`;
   for (;;) {
@@ -385,7 +385,7 @@ export interface Outputs {
   mcp_url: string;
   idp_redirect_uri: string;
 }
-async function outputs(dir: string): Promise<Outputs> {
+export async function outputs(dir: string): Promise<Outputs> {
   const raw = await runJson<Record<string, { value: unknown }>>("terraform", ["output", "-json"], { cwd: dir });
   return Object.fromEntries(Object.entries(raw).map(([k, v]) => [k, v.value])) as unknown as Outputs;
 }
