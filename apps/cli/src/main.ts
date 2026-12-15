@@ -19,10 +19,10 @@ import { RELEASE } from "./release.ts";
 import { installsRoot, shortPath } from "./installs.ts";
 import { bold, dim, red } from "./ui.ts";
 
-/** Where the options say an install is, for the commands that take either cloud. */
-const whereOf = (v: Values) => ({ cloud: v.cloud, project: v.project, region: v.region, subscription: v.subscription, resourceGroup: v["resource-group"] });
+/** Where the options say an install is, for the commands that take any cloud. */
+const whereOf = (v: Values) => ({ cloud: v.cloud, project: v.project, region: v.region, subscription: v.subscription, resourceGroup: v["resource-group"], prefix: v.prefix });
 
-type Values = { dir?: string; file?: string; project?: string; region?: string; "db-instance"?: string; cloud?: string; subscription?: string; "resource-group"?: string; vault?: string; "db-server"?: string; "allow-dirty"?: boolean; confirm?: string; "dry-run"?: boolean; yes?: boolean; to?: string };
+type Values = { dir?: string; file?: string; project?: string; region?: string; "db-instance"?: string; cloud?: string; subscription?: string; "resource-group"?: string; vault?: string; "db-server"?: string; prefix?: string; "allow-dirty"?: boolean; confirm?: string; "dry-run"?: boolean; yes?: boolean; to?: string };
 
 interface Command {
   usage: string;
@@ -61,7 +61,7 @@ const COMMANDS: Record<string, Command> = {
     run: (v) => managed({ dir: v.dir, allowDirty: v["allow-dirty"] }),
   },
   secrets: {
-    usage: "secrets --project <project-id> [--region <region>] [--db-instance <name>]\n       secrets --cloud azure --subscription <id> --vault <name> --db-server <name>",
+    usage: "secrets --project <project-id> [--region <region>] [--db-instance <name>]\n       secrets --cloud azure --subscription <id> --vault <name> --db-server <name>\n       secrets --cloud aws --region <region> [--prefix <prefix>]",
     summary: "Make Kuriko's own secrets in a project's Secret Manager, for installing with Terraform only",
     details: [
       "For a team that applies Kuriko's Terraform module from its own pipeline instead of running kuriko install.",
@@ -79,11 +79,15 @@ const COMMANDS: Record<string, Command> = {
       "  --subscription <id>  The subscription the install is in",
       "  --vault <name>       Kuriko's Key Vault (the module's key_vault_id)",
       "  --db-server <name>   The module's database server (db_server_name, or <name>-kuriko); the secrets name it",
+      "",
+      "On AWS (--cloud aws), the secrets go in Secrets Manager, with aws signed in as someone who can make them:",
+      "  --region <region>    The install's region (default: the AWS CLI's AWS_REGION)",
+      "  --prefix <prefix>    The module's prefix (default kuriko); the database URLs name it",
     ],
-    run: (v) => secrets({ cloud: v.cloud, project: v.project, region: v.region, dbInstance: v["db-instance"], subscription: v.subscription, vault: v.vault, dbServer: v["db-server"] }),
+    run: (v) => secrets({ cloud: v.cloud, project: v.project, region: v.region, dbInstance: v["db-instance"], subscription: v.subscription, vault: v.vault, dbServer: v["db-server"], prefix: v.prefix }),
   },
   migrate: {
-    usage: "migrate --project <project-id> [--region <region>]\n       migrate --cloud azure --subscription <id> --resource-group <group>",
+    usage: "migrate --project <project-id> [--region <region>]\n       migrate --cloud azure --subscription <id> --resource-group <group>\n       migrate --cloud aws --region <region> [--prefix <prefix>]",
     summary: "Run an install's database migration and wait for it, for a pipeline that applies the Terraform module itself",
     details: [
       "Kuriko itself can't change its database's structure, on purpose: only the migrate job can. kuriko install",
@@ -94,7 +98,7 @@ const COMMANDS: Record<string, Command> = {
       "  1. apply with the new images.migrate (leave images.web and images.gateway on the old version)",
       "  2. kuriko migrate --project <id>",
       "  3. apply again with the new images.web and images.gateway",
-      "(On Azure, the module's release.migrate_version, then release.version.)",
+      "(On Azure and AWS, the module's release.migrate_version, then release.version.)",
       "",
       "  --project <id>     The Google Cloud project that holds this install",
       "  --region <region>  The module's region (default europe-west2)",
@@ -102,6 +106,10 @@ const COMMANDS: Record<string, Command> = {
       "On Azure (--cloud azure), with az signed in:",
       "  --subscription <id>       The subscription the install is in",
       "  --resource-group <group>  The module's resource_group_name",
+      "",
+      "On AWS (--cloud aws), with aws signed in:",
+      "  --region <region>         The install's region (default: the AWS CLI's AWS_REGION)",
+      "  --prefix <prefix>         The module's prefix (default kuriko)",
     ],
     run: (v) => migrate(whereOf(v)),
   },
@@ -113,6 +121,7 @@ const COMMANDS: Record<string, Command> = {
       "kuriko upgrade keep a supply; with the Terraform module you raise tool_address_count, and this says when.",
       "Also warns if an address in use isn't on the gateway any more, which happens if tool_address_count is lowered.",
       "Needs to read the gateway's Cloud Run service (or Container App) and run the install's kuriko-migrate job.",
+      "On AWS each tool's address is a name under the tools domain, with no limit, so there's nothing to manage.",
       "",
       "  --project <id>     The Google Cloud project that holds this install",
       "  --region <region>  The module's region (default europe-west2)",
@@ -148,7 +157,8 @@ const COMMANDS: Record<string, Command> = {
   policy: {
     usage:
       "policy plan|apply|pull [--dir <install> | --project <id> [--region <region>] [--file <path>]] [--yes]\n" +
-      "       policy plan|apply --cloud azure --subscription <id> --resource-group <group> [--file <path>] [--yes]",
+      "       policy plan|apply --cloud azure --subscription <id> --resource-group <group> [--file <path>] [--yes]\n" +
+      "       policy plan|apply --cloud aws --region <region> [--prefix <prefix>] [--file <path>] [--yes]",
     summary: "Change who can do what: roles, data sources and access, from the install's policy.yaml",
     details: [
       "Each install's access lives in policy.yaml next to its Terraform: which Google groups are admins and",
@@ -163,17 +173,20 @@ const COMMANDS: Record<string, Command> = {
       "policy only checks that access and prints the line to add; it never grants or takes it away.",
       "It needs to be able to run the install's kuriko-migrate job and read each named secret's access.",
       "On Azure the same goes with --cloud azure, --subscription and --resource-group, and secrets are in Key Vault.",
+      "On AWS, with --cloud aws, --region and --prefix, and secrets are in Secrets Manager. An apply is recorded",
+      "as whoever CloudTrail says started it, which can take a few minutes to show.",
       "",
       "  --dir <install>      Which install, by project ID (default: asks, if there's more than one)",
       "  --project <id>       Act on an install by its project, with no install folder (plan and apply)",
       "  --region <region>    With --project: the module's region (default europe-west2)",
       "  --file <path>        With --project: the policy file (default ./policy.yaml)",
       "  --cloud azure        With --subscription <id> and --resource-group <group>: an Azure install, no folder",
+      "  --cloud aws          With --region <region> and --prefix <prefix>: an AWS install, no folder",
       "  --yes                Apply without asking (for CI)",
     ],
     run: (v, args) => {
       if (args[0] === "pull") {
-        if (v.project || v.file || v.region || v.cloud) throw new UsageError("policy pull is for an install Kuriko runs, which has a folder: use --dir.");
+        if (v.project || v.file || v.region || v.cloud || v.prefix) throw new UsageError("policy pull is for an install Kuriko runs, which has a folder: use --dir.");
         return pullPolicy({ dir: v.dir, yes: v.yes });
       }
       if (args[0] !== "plan" && args[0] !== "apply") throw new UsageError('Say "kuriko policy plan", "kuriko policy apply" or "kuriko policy pull".');
@@ -339,6 +352,7 @@ try {
       "resource-group": { type: "string" },
       vault: { type: "string" },
       "db-server": { type: "string" },
+      prefix: { type: "string" },
       "allow-dirty": { type: "boolean" },
       confirm: { type: "string" },
       "dry-run": { type: "boolean" },

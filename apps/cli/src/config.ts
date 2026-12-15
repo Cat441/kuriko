@@ -341,6 +341,17 @@ export function azureDatabaseUrl(server: string, role: string, password: string)
   return `postgres://${role}:${password}@${server}.postgres.database.azure.com:5432/kuriko?sslmode=require`;
 }
 
+/**
+ * A database URL on AWS: the module's RDS instance by its private name, db.<prefix>.internal. Encrypted, but
+ * the certificate isn't checked (no-verify): RDS's authority isn't one Node trusts, and it names RDS's own host.
+ */
+export function awsDatabaseUrl(prefix: string, role: string, password: string) {
+  if (!/^[a-z][a-z0-9-]{1,18}[a-z0-9]$/.test(prefix)) throw new Error(`Not a module prefix: ${prefix}`);
+  if (!/^[a-z_]+$/.test(role)) throw new Error(`Not a role name: ${role}`);
+  if (!/^[A-Za-z0-9]{32,}$/.test(password)) throw new Error("A database password must be 32+ letters and digits");
+  return `postgres://${role}:${password}@db.${prefix}.internal:5432/kuriko?sslmode=no-verify`;
+}
+
 export const DATABASE_URL_SECRET = "kuriko-database-url";
 export const AUTH_SECRET = "kuriko-auth-secret";
 

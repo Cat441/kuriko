@@ -4,8 +4,9 @@
 // here, the way the installer makes them. Safe to run again: a secret that exists is never replaced.
 import { randomBytes } from "node:crypto";
 import {
-  AUTH_SECRET, DATABASE_URL_SECRET, DEFAULT_REGION, isProjectId, isRegion, ownerDatabaseUrl, roleDatabaseUrl, APP_DB_ROLES, azureDatabaseUrl, type Answers,
+  AUTH_SECRET, DATABASE_URL_SECRET, DEFAULT_REGION, isProjectId, isRegion, ownerDatabaseUrl, roleDatabaseUrl, APP_DB_ROLES, awsDatabaseUrl, azureDatabaseUrl, type Answers,
 } from "./config.ts";
+import * as aws from "./aws.ts";
 import * as azure from "./azure.ts";
 import * as gcp from "./gcp.ts";
 import { bold, dim, done, say, spinning, step } from "./ui.ts";
@@ -111,9 +112,58 @@ async function azureSecrets(opts: { subscription?: string; vault?: string; dbSer
   say(dim("  A pipeline runs the same line in the step before apply. Nothing here changes a secret that already exists."));
 }
 
-export async function secrets(opts: { cloud?: string; project?: string; region?: string; dbInstance?: string; subscription?: string; vault?: string; dbServer?: string }) {
+/**
+ * As ensureKurikoSecrets, in Secrets Manager in the install's account and region, for the module's database
+ * (db.<prefix>.internal). The module reads the owner's password from its secret itself, so nothing else is needed.
+ */
+export async function ensureAwsSecrets(a: aws.AwsInstall, deps: aws.AwsDeps = {}): Promise<SecretsResult> {
+  const have = new Map<string, boolean>();
+  for (const s of KURIKO_SECRETS) {
+    const state = await aws.secretState(a, s.name, deps);
+    if (state === "deleted")
+      throw new Error(`${s.name} is scheduled for deletion in Secrets Manager. Restore it (aws secretsmanager restore-secret --secret-id ${s.name}), or delete it for good, then run this again.`);
+    have.set(s.name, state === "exists");
+  }
+  if (!have.get(DATABASE_URL_SECRET) && (await aws.databaseExists(a, deps)))
+    throw new Error(
+      `The database ${a.prefix} already exists in ${a.region}, but ${DATABASE_URL_SECRET} doesn't. ` +
+        `A new one would hold a password the database doesn't have, and Kuriko would be locked out of it. ` +
+        `Restore the secret, or use a different prefix.`,
+    );
+  const made: string[] = [];
+  const store = async (name: string, value: string) => {
+    await aws.createSecret(a, name, value, deps);
+    made.push(name);
+  };
+  const password = () => randomBytes(20).toString("hex");
+  if (!have.get(DATABASE_URL_SECRET)) await store(DATABASE_URL_SECRET, awsDatabaseUrl(a.prefix, "kuriko", password()));
+  if (!have.get(AUTH_SECRET)) await store(AUTH_SECRET, randomBytes(36).toString("base64url"));
+  for (const r of APP_DB_ROLES) if (!have.get(r.secret)) await store(r.secret, awsDatabaseUrl(a.prefix, r.role, password()));
+  return { made, kept: KURIKO_SECRETS.map((s) => s.name).filter((n) => !made.includes(n)) };
+}
+
+async function awsSecrets(opts: { region?: string; prefix?: string; project?: string; subscription?: string; vault?: string; dbServer?: string; dbInstance?: string }) {
+  if (opts.project || opts.subscription || opts.vault || opts.dbServer || opts.dbInstance) throw new Error("On AWS, say --region and --prefix (the module's) only.");
+  const region = opts.region ?? process.env.AWS_REGION ?? process.env.AWS_DEFAULT_REGION;
+  const prefix = opts.prefix ?? "kuriko";
+  if (!region || !aws.isAwsRegion(region)) throw new Error("Say which AWS region: kuriko secrets --cloud aws --region <region> --prefix <prefix>");
+  if (!aws.isPrefix(prefix)) throw new Error(`${prefix} isn't a module prefix: 3 to 20 lowercase letters, digits and hyphens, starting with a letter.`);
+  const a: aws.AwsInstall = { cloud: "aws", region, prefix };
+  await aws.requireSignIn();
+  step(`Kuriko's own secrets in Secrets Manager (${region})`);
+  say(dim(`  For the Terraform module with prefix = "${prefix}": the database URLs name db.${prefix}.internal, so they have to match.`));
+  const r = await spinning("Making what's missing", () => ensureAwsSecrets(a));
+  for (const s of KURIKO_SECRETS) done(`${s.name} ${dim(`(${s.what}; ${r.made.includes(s.name) ? "made" : "already there, left as it is"})`)}`);
+  say("");
+  say(dim("  The module reads the database password from kuriko-database-url itself (it's sent to the database and never kept in state)."));
+  say(dim("  Nothing here changes a secret that already exists."));
+}
+
+export async function secrets(opts: { cloud?: string; project?: string; region?: string; dbInstance?: string; subscription?: string; vault?: string; dbServer?: string; prefix?: string }) {
   if (opts.cloud === "azure") return azureSecrets(opts);
-  if (opts.cloud && opts.cloud !== "gcp") throw new Error(`--cloud is gcp (the default) or azure, not ${opts.cloud}.`);
+  if (opts.cloud === "aws") return awsSecrets(opts);
+  if (opts.cloud && opts.cloud !== "gcp") throw new Error(`--cloud is gcp (the default), azure or aws, not ${opts.cloud}.`);
+  if (opts.prefix) throw new Error("--prefix is for AWS: add --cloud aws.");
   const { project, region = DEFAULT_REGION, dbInstance = "kuriko" } = opts;
   if (!project || !isProjectId(project)) throw new Error("Say which Google Cloud project: kuriko secrets --project <project-id>");
   if (!isRegion(region)) throw new Error(`${region} isn't a region (like europe-west2).`);
