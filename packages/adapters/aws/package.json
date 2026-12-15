@@ -5,6 +5,7 @@
   "type": "module",
   "exports": {
     ".": "./src/index.ts",
+    "./addresses": "./src/addresses.ts",
     "./job-run": "./src/job-run.ts"
   },
   "dependencies": {

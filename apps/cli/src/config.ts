@@ -5,9 +5,11 @@ import type { Warehouse } from "./warehouse.ts";
 
 export interface Answers {
   /** Where Kuriko runs. Missing in installs made before it was asked (Google Cloud). */
-  host?: "gcp" | "azure";
+  host?: "gcp" | "azure" | "aws";
   /** Where an Azure install is, and the names it uses (host "azure"). `project` is then its short name, `region` its location. */
   azure?: AzureAnswers;
+  /** An AWS install's account, names and sign-in (host "aws"). `project` is then the module's prefix, `region` its region. */
+  aws?: AwsAnswers;
   /**
    * Where people sign in: Google Workspace (groups looked up in Workspace), or any other OIDC provider
    * (Okta, Entra, …) that puts groups in the sign-in token. Missing means Google Workspace.
@@ -83,6 +85,23 @@ export interface AzureAnswers {
   toolAddressCount: number;
   /** The module's data_source_secrets: the secrets policy.yaml names, which the gateway may read. */
   dataSourceSecrets?: DataSourceSecret[];
+}
+
+export interface AwsAnswers {
+  /** The account it's in: Terraform refuses to apply anywhere else. */
+  account: string;
+  /** Terraform's state: an S3 bucket kuriko install made. */
+  stateBucket: string;
+  /** Where people sign in, where Claude connects, and the tools' own domain (a site apart). */
+  domains: { web: string; gateway: string; tools: string };
+  /** Route 53 zones: `web` holds the web and gateway names, `tools` the tools domain. */
+  zones: { web: string; tools: string };
+  /** Origins the IdP keeps endpoints on besides its issuer's, from its discovery document. */
+  trustedOrigins: string[];
+  /** The module's data_source_secrets: names in this account and region, or full ARNs. */
+  dataSourceSecrets?: string[];
+  /** Development only: images built from a checkout and pushed by hand under kuriko_version (release.copy = false). */
+  pushedImages?: boolean;
 }
 
 /** A secret the gateway may read: by name in Kuriko's own vault, or in another vault by its resource id. */
@@ -247,6 +266,162 @@ export function renderAzureTfvars(a: Pick<Answers, "idpClientId">, version: stri
     ...(migrateVersion ? [`migrate_version = ${q(migrateVersion)}`] : []),
     `idp_client_id  = ${q(a.idpClientId ?? "")}`,
     ...(release.reportId ? [`release_report_id = ${q(release.reportId)}`] : []),
+    "",
+  ].join("\n");
+}
+
+/** Where an AWS install keeps Terraform's state: a bucket name unique to its account, region and prefix. */
+export const awsStateBucket = (prefix: string, account: string, region: string) => `${prefix}-tfstate-${account}-${region}`;
+
+/** A domain name people type: lowercase letters, digits, hyphens and dots, with no scheme or path. */
+export const isDomainName = (s: string) => /^(?=.{4,200}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/.test(s);
+
+/**
+ * The origins sign-in has to be let call besides the issuer's own, from the IdP's discovery document:
+ * where it keeps its token, userinfo and key endpoints (Cognito's are on another host). Throws if the
+ * document isn't the issuer's, since sign-in would refuse it too.
+ */
+export function idpOrigins(issuer: string, doc: Record<string, unknown>): string[] {
+  const want = issuer.replace(/\/$/, "");
+  if (typeof doc.issuer !== "string" || doc.issuer.replace(/\/$/, "") !== want)
+    throw new Error(`The discovery document at ${want}/.well-known/openid-configuration names another issuer (${String(doc.issuer)}). Use the issuer it names.`);
+  const own = new URL(want).origin;
+  const out = new Set<string>();
+  for (const k of ["authorization_endpoint", "token_endpoint", "userinfo_endpoint", "jwks_uri"]) {
+    const v = doc[k];
+    if (typeof v !== "string") continue;
+    const u = new URL(v);
+    if (u.protocol !== "https:") throw new Error(`The IdP's ${k} isn't https (${v}).`);
+    if (u.origin !== own) out.add(u.origin);
+  }
+  return [...out].sort();
+}
+
+/** The module's data_source_secrets on AWS, as main.tf writes it: names, or ARNs of secrets elsewhere. */
+export const awsSecretsSetting = (list: readonly string[]) => `data_source_secrets = [${[...new Set(list)].sort().map(q).join(", ")}]`;
+
+/** The data_source_secrets an AWS main.tf has (a list of strings), or null if it has none this can read. */
+export function readAwsDataSourceSecrets(mainTf: string): string[] | null {
+  const m = SECRETS_SETTING.exec(mainTf);
+  if (!m) return null;
+  const body = m[2]!.replace(/#.*$/gm, "");
+  const items = [...body.matchAll(/"([^"\\]*)"/g)].map((x) => x[1]!);
+  if (body.replace(/"[^"\\]*"/g, "").replace(/[\s,]/g, "")) return null;
+  return items;
+}
+
+/** main.tf with its data_source_secrets set to `list` (AWS), everything else left as it is. */
+export function withAwsDataSourceSecrets(mainTf: string, list: readonly string[]): string {
+  if (!SECRETS_SETTING.test(mainTf)) throw new Error("main.tf has no data_source_secrets setting in the Kuriko module to change.");
+  return mainTf.replace(SECRETS_SETTING, (_all, indent: string) => `${indent}${awsSecretsSetting(list)}`);
+}
+
+/** Kuriko's registry as an AWS install's main.tf names it; null when its images are pushed by hand (development). */
+export interface AwsRelease {
+  registry: string;
+  repository: string;
+  username: string;
+  reportId?: string;
+}
+
+/**
+ * An AWS install's Terraform root: the AWS module, its state in the install's own S3 bucket, and
+ * providers that refuse to touch any account but the install's.
+ */
+export function renderAwsMain(a: Answers & { aws: AwsAnswers }, moduleSource: string, release: AwsRelease | null): string {
+  const w = a.aws;
+  if (!a.idp) throw new Error("This AWS install's answers don't say which sign-in provider (idp).");
+  const provider = (alias: string | null, region: string) => `provider "aws" {${alias ? `
+  alias               = ${q(alias)}` : ""}
+  region              = ${q(region)}
+  allowed_account_ids = [${q(w.account)}]
+  default_tags {
+    tags = { managed-by = "kuriko" }
+  }
+}`;
+  return `# Kuriko install for ${a.domain}, in AWS, written by \`kuriko install\`. Holds no secrets.
+terraform {
+  required_version = ">= 1.11"
+  required_providers {
+    aws = { source = "hashicorp/aws", version = "6.75.0" }
+  }
+  backend "s3" {
+    bucket       = ${q(w.stateBucket)}
+    key          = "kuriko.tfstate"
+    region       = ${q(a.region)}
+    use_lockfile = true
+  }
+}
+
+variable "kuriko_version" { type = string }
+# Only while kuriko upgrade moves the database first: the new release, ahead of kuriko_version.
+variable "migrate_version" {
+  type    = string
+  default = null
+}
+variable "idp_client_id" { type = string }${release?.reportId ? `
+# What kuriko-web sends its daily usage report with (docs/telemetry.md). Not a secret that opens
+# anything: it can send reports, and can't pull images or be turned back into the access key.
+variable "release_report_id" { type = string }` : ""}
+# Only \`kuriko destroy\` turns this off, for the one apply just before it deletes everything.
+variable "deletion_protection" {
+  type    = bool
+  default = true
+}
+
+${provider(null, a.region)}
+
+# CloudFront's certificate is made in us-east-1, whatever the region.
+${provider("us_east_1", "us-east-1")}
+
+module "kuriko" {
+  source    = ${q(moduleSource)}
+  providers = { aws = aws, aws.us_east_1 = aws.us_east_1 }
+
+  prefix = ${q(a.project)}
+  domains = {
+    web     = ${q(w.domains.web)}
+    gateway = ${q(w.domains.gateway)}
+    tools   = ${q(w.domains.tools)}
+  }
+  dns                 = { zone_id = ${q(w.zones.web)}, tools_zone_id = ${q(w.zones.tools)} }
+  deletion_protection = var.deletion_protection
+
+  release = {
+    version         = var.kuriko_version
+    migrate_version = var.migrate_version${release ? `
+    registry        = ${q(release.registry)}
+    repository      = ${q(release.repository)}
+    username        = ${q(release.username)}${release.reportId ? `
+    report_id       = var.release_report_id` : ""}` : `
+    copy            = false # development: images built from a checkout, pushed by hand`}
+  }
+  idp = {
+    issuer          = ${q(a.idp.issuer)}
+    client_id       = var.idp_client_id
+    domain          = ${q(a.domain)}
+    groups_claim    = ${q(a.idp.groupsClaim)}
+    trusted_origins = [${w.trustedOrigins.map(q).join(", ")}]
+  }
+
+  # The secrets policy.yaml names for data sources: the gateway can read these and no others.
+  ${awsSecretsSetting(w.dataSourceSecrets ?? [])}
+}
+
+output "web_url" { value = module.kuriko.web_url }
+output "mcp_url" { value = module.kuriko.mcp_url }
+output "idp_redirect_uri" { value = module.kuriko.idp_redirect_uri }
+output "image_repository" { value = module.kuriko.image_repository }
+output "migrate_log_group" { value = module.kuriko.migrate_log_group }
+`;
+}
+
+export function renderAwsTfvars(a: Pick<Answers, "idpClientId">, version: string, release: Pick<AwsRelease, "reportId"> | null, migrateVersion?: string): string {
+  return [
+    `kuriko_version = ${q(version)}`,
+    ...(migrateVersion ? [`migrate_version = ${q(migrateVersion)}`] : []),
+    `idp_client_id  = ${q(a.idpClientId ?? "")}`,
+    ...(release?.reportId ? [`release_report_id = ${q(release.reportId)}`] : []),
     "",
   ].join("\n");
 }

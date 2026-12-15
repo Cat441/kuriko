@@ -4,7 +4,7 @@ This module installs Kuriko into your own AWS account: the web app people sign i
 
 Kuriko's own secrets never pass through it: they're made in Secrets Manager before the first apply, and ECS hands each app its own at start. One value is in Terraform state: the key EventBridge sends the gateway with deploy events, because AWS takes it only as a plain value (see "Deploy events" below). Keep your state private, as you would anyway.
 
-`npx kuriko install` doesn't set up AWS yet (#269). Until it does, this page is the way in.
+`npx kuriko install` does all of this for you, from your machine, if your names are in Route 53 zones in the account (#282). This page is for applying the module yourself, from your own pipeline.
 
 A few things can't be Terraform, because they need a person (making the access key, registering the sign-in app) or because their values must never pass through Terraform (passwords, the access key). They're the steps under "Before the first apply", done once.
 
@@ -206,5 +206,6 @@ Not checked there: the image copy from Kuriko's registry (`release.copy`).
 
 ## Not done yet
 
-- **`npx kuriko install`, `upgrade` and `destroy` for AWS** (#269): the steps above with `npx kuriko secrets`, `migrate` and `policy` until then.
+- **`npx kuriko upgrade` and `destroy` for AWS** (#269): the steps in "Upgrading" until then, and `terraform destroy`.
+- **One install per account and region.** Kuriko's own secrets have fixed names (`kuriko-database-url` and the rest), so a second install goes in another region or account.
 - **Without a NAT gateway.** The NAT gateway is about a third of the idle cost. A setting to run the apps in public subnets with locked-down security groups instead would save it; it isn't there yet (#278).

@@ -4,17 +4,18 @@
 import { existsSync } from "node:fs";
 import { basename, join } from "node:path";
 import { CommandError, run } from "./exec.ts";
+import * as aws from "./aws.ts";
 import * as azure from "./azure.ts";
 import { requireSignIn } from "./gcp.ts";
-import { findInstallDir, installStatus, isAzureInstall, kurikoRunConfig, listInstallDirs, projectGone, readConfig, shortPath } from "./installs.ts";
+import { findInstallDir, installCloud, installStatus, kurikoRunConfig, listInstallDirs, projectGone, readConfig, shortPath } from "./installs.ts";
 import { select, spinning } from "./ui.ts";
 
 export type Status = ReturnType<typeof installStatus> | "gone" | "unknown";
 
 export interface InstallInfo {
   dir: string;
-  /** In Azure, where only some commands work so far. */
-  azure?: boolean;
+  /** In Azure or AWS, where only some commands work so far. */
+  cloud?: "azure" | "aws";
   project: string;
   region: string;
   status: Status;
@@ -33,7 +34,7 @@ export const STATUS_TEXT: Record<Status, { mark: string; text: string }> = {
 
 export async function inspectInstall(dir: string): Promise<InstallInfo> {
   const { project, region } = readConfig(dir);
-  const info: InstallInfo = { dir, project: project ?? basename(dir), region: region ?? "?", status: "unknown", ...(isAzureInstall(dir) ? { azure: true } : {}) };
+  const info: InstallInfo = { dir, project: project ?? basename(dir), region: region ?? "?", status: "unknown", ...(installCloud(dir) !== "gcp" ? { cloud: installCloud(dir) as "azure" | "aws" } : {}) };
   // Kuriko runs it: there's no state here to read, and Kuriko keeps it installed and up to date.
   const byKuriko = kurikoRunConfig(dir);
   if (byKuriko) return { ...info, status: "installed", web: byKuriko.web, mcp: byKuriko.mcp, detail: "run by Kuriko (Managed by Kuriko)" };
@@ -59,12 +60,14 @@ export async function inspectInstall(dir: string): Promise<InstallInfo> {
 
 /**
  * Signs in to what reading these installs' state needs: Terraform's Google sign-in for installs in
- * Google Cloud, az for installs in Azure. Installs Kuriko runs have no state here to read.
+ * Google Cloud, az for installs in Azure, aws for installs in AWS. Installs Kuriko runs have no state here to read.
  */
 export async function requireStateSignIn(dirs: string[]) {
   const own = dirs.filter((d) => !kurikoRunConfig(d));
-  if (own.some((d) => !isAzureInstall(d))) await requireSignIn({ terraformOnly: true });
-  if (own.some(isAzureInstall)) await azure.requireSignIn();
+  const clouds = new Set(own.map(installCloud));
+  if (clouds.has("gcp")) await requireSignIn({ terraformOnly: true });
+  if (clouds.has("azure")) await azure.requireSignIn();
+  if (clouds.has("aws")) await aws.requireSignIn();
 }
 
 export const inspectAll = (dirs: string[]) =>
@@ -73,31 +76,32 @@ export const inspectAll = (dirs: string[]) =>
 /**
  * The install a command acts on: `--dir` if given, else a menu of every install with its status.
  * Installs whose status isn't in `usable` are shown dimmed with `why[status]`, and can't be picked;
- * so are installs in Azure, unless the command works there (`azure`).
+ * so are installs in Azure and AWS, unless the command works there (`azure`, `aws`).
  */
 export async function chooseInstall(
   explicit: string | undefined,
   question: string,
   usable: Status[],
   why: Partial<Record<Status, string>> = {},
-  opts: { azure?: boolean } = {},
+  opts: { azure?: boolean; aws?: boolean } = {},
 ): Promise<string> {
   if (explicit) return findInstallDir(explicit);
   const dirs = listInstallDirs();
   if (!dirs.length) return findInstallDir(undefined); // throws "no installs yet"
   await requireStateSignIn(dirs);
   const infos = await inspectAll(dirs);
-  const notHere = (i: InstallInfo) => !!i.azure && !opts.azure;
+  const notHere = (i: InstallInfo) => (i.cloud === "azure" && !opts.azure) || (i.cloud === "aws" && !opts.aws);
+  const cloudName = (i: InstallInfo) => (i.cloud === "aws" ? "AWS" : "Azure");
   const ok = infos.filter((i) => usable.includes(i.status) && !notHere(i));
   if (!ok.length)
-    throw new Error(`None of your installs can be used for this:\n${infos.map((i) => `  ${i.project}: ${notHere(i) ? "in Azure, where this command doesn't work yet" : STATUS_TEXT[i.status].text}`).join("\n")}`);
+    throw new Error(`None of your installs can be used for this:\n${infos.map((i) => `  ${i.project}: ${notHere(i) ? `in ${cloudName(i)}, where this command doesn't work yet` : STATUS_TEXT[i.status].text}`).join("\n")}`);
   if (infos.length === 1) return infos[0]!.dir;
   return select(
     question,
     infos.map((i) => {
       const s = STATUS_TEXT[i.status];
       const can = usable.includes(i.status) && !notHere(i);
-      const reason = notHere(i) ? "not on Azure yet" : why[i.status];
+      const reason = notHere(i) ? `not on ${cloudName(i)} yet` : why[i.status];
       return { label: i.project, value: i.dir, disabled: !can, hint: `${i.region}  ${s.mark} ${s.text}${!can && reason ? `: ${reason}` : ""}` };
     }),
   );

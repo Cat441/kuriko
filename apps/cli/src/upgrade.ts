@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { POLICY_FILE, ensureSecretAccess } from "./policy.ts";
 import { has, run } from "./exec.ts";
 import * as gcp from "./gcp.ts";
-import { REPO, findInstallDir, isAzureInstall, listInstallDirs, shortPath, requireInstallsRoot } from "./installs.ts";
+import { REPO, findInstallDir, isAwsInstall, isAzureInstall, listInstallDirs, shortPath, requireInstallsRoot } from "./installs.ts";
 import { ensureUpToDate, offerCommit, sameFilesAncestor, versionOrder } from "./gitops.ts";
 import { RELEASE, compareReleases, isRelease } from "./release.ts";
 import { chooseInstall } from "./status.ts";
@@ -45,7 +45,8 @@ export async function upgrade(opts: { dir?: string; allowDirty?: boolean; dryRun
   await ensureUpToDate(requireInstallsRoot(process.cwd(), opts.dir));
   // Only the tools the installs here need: gcloud for Google Cloud, az for Azure.
   const dirs = opts.dir ? [findInstallDir(opts.dir)] : listInstallDirs();
-  const clouds = new Set(dirs.map((d) => (isAzureInstall(d) ? "az" : "gcloud")));
+  if (opts.dir && isAwsInstall(dirs[0]!)) throw new Error(`${shortPath(dirs[0]!)} is in AWS, where kuriko upgrade doesn't work yet (#269). Nothing was changed.`);
+  const clouds = new Set(dirs.filter((d) => !isAwsInstall(d)).map((d) => (isAzureInstall(d) ? "az" : "gcloud")));
   for (const cmd of [...clouds, "terraform", ...(RELEASE || !clouds.has("gcloud") ? [] : ["git"])])
     if (!(await has(cmd, cmd === "terraform" ? "-version" : "--version"))) throw new Error(`${cmd} isn't installed.`);
   await requireTerraform();

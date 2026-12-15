@@ -89,24 +89,37 @@ export function readConfig(dir: string): { project: string | null; region: strin
   const field = (k: string) => new RegExp(`^\\s*${k}\\s*=\\s*"([^"]+)"`, "m").exec(main)?.[1] ?? null;
   // An Azure install names itself and its location instead.
   if (isAzureConfig(main)) return { project: field("name"), region: field("location") };
+  // An AWS install by its prefix; its backend's region comes first, and is the install's.
+  if (isAwsConfig(main)) return { project: field("prefix"), region: field("region") };
   return { project: field("project_id"), region: field("region") };
 }
 
 const isAzureConfig = (main: string) => /backend\s+"azurerm"/.test(main);
+const isAwsConfig = (main: string) => /backend\s+"s3"/.test(main);
 /** Whether an install's state is in Azure (so reading it needs az, not gcloud). */
 export function isAzureInstall(dir: string) {
   const main = join(dir, "main.tf");
   return existsSync(main) && isAzureConfig(readFileSync(main, "utf8"));
 }
 
+/** Whether an install's state is in AWS (so reading it needs aws, not gcloud). */
+export function isAwsInstall(dir: string) {
+  const main = join(dir, "main.tf");
+  return existsSync(main) && isAwsConfig(readFileSync(main, "utf8"));
+}
+
+/** Which cloud an install's state is in. */
+export const installCloud = (dir: string): "gcp" | "azure" | "aws" => (isAzureInstall(dir) ? "azure" : isAwsInstall(dir) ? "aws" : "gcp");
+
 /** The install's project (and the state bucket in it) has been deleted. */
-export const projectGone = (error: string) => /requested project was not found|project .* (was )?not found|has been deleted|DELETE_REQUESTED/i.test(error);
+export const projectGone = (error: string) => /requested project was not found|project .* (was )?not found|has been deleted|DELETE_REQUESTED|NoSuchBucket/i.test(error);
 
 /** How far an install got, from the resources Terraform has recorded. */
 export function installStatus(addresses: string[]): "installed" | "partial" | "empty" {
   const managed = addresses.filter((a) => a && !/(^|\.)data\./.test(a));
   if (managed.includes("module.kuriko.google_cloud_run_v2_service.web") && managed.includes("module.kuriko.google_cloud_run_v2_service.gateway")) return "installed";
   if (managed.includes("module.kuriko.azurerm_container_app.web") && managed.includes("module.kuriko.azurerm_container_app.gateway")) return "installed";
+  if (managed.includes('module.kuriko.aws_ecs_service.apps["web"]') && managed.includes('module.kuriko.aws_ecs_service.apps["gateway"]')) return "installed";
   return managed.length ? "partial" : "empty";
 }
 
