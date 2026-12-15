@@ -22,8 +22,14 @@ export class AwsApiError extends Error {
  * endpoint in `region`, never anywhere else, with no redirects followed.
  */
 export type AwsJsonCall = <T>(service: AwsJsonService, region: string, action: string, body: object) => Promise<T>;
-export type AwsJsonService = "kms" | "secretsmanager" | "codebuild" | "logs";
-const TARGET_PREFIX: Record<AwsJsonService, string> = { kms: "TrentService", secretsmanager: "secretsmanager", codebuild: "CodeBuild_20161006", logs: "Logs_20140328" };
+export type AwsJsonService = "kms" | "secretsmanager" | "codebuild" | "logs" | "cloudtrail";
+const TARGET_PREFIX: Record<AwsJsonService, string> = {
+  kms: "TrentService",
+  secretsmanager: "secretsmanager",
+  codebuild: "CodeBuild_20161006",
+  logs: "Logs_20140328",
+  cloudtrail: "com.amazonaws.cloudtrail.v20131101.CloudTrail_20131101",
+};
 
 export function awsJsonCall(credentials: CredentialSource, doFetch: typeof fetch = fetch): AwsJsonCall {
   return async <T>(service: AwsJsonService, region: string, action: string, body: object) => {

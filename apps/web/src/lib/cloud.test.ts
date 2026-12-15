@@ -18,6 +18,7 @@ test("a cloud that can't read groups gives no token", async () => {
 });
 
 test("policy apply runs only where the job can say who started it", async () => {
-  await assert.rejects(thisJobRun("local"), /policy apply runs only in a cloud install \(gcp, azure\)/);
+  await assert.rejects(thisJobRun("local"), /policy apply runs only in a cloud install \(gcp, azure, aws\)/);
   await assert.rejects(thisJobRun("__proto__"), /policy apply runs only/);
+  assert.equal((await thisJobRun("aws")).constructor.name, "AwsJobRun");
 });
