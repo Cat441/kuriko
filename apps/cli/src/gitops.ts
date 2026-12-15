@@ -1,6 +1,6 @@
 // The installs repo is shared through git: who can clone it can see the installs; who also has
 // cloud permissions on a project can change that install. These keep the repo and the cloud in step.
-import { existsSync, statSync } from "node:fs";
+import { existsSync, realpathSync, statSync } from "node:fs";
 import { basename, dirname, relative, resolve } from "node:path";
 import { run } from "./exec.ts";
 import { installsRoot, shortPath } from "./installs.ts";
@@ -58,9 +58,12 @@ export async function offerCommit(paths: string[], message: string, opts: { remo
     return;
   }
   const root = installsRoot(paths[0]!);
-  const shared = !!root && resolve(root) !== resolve(repo);
-  const rel = paths.map((p) => relative(repo, p) || ".");
-  await git(repo, opts.remove ? ["rm", "-r", "-q", "--ignore-unmatch", "--", ...rel] : ["add", "-A", "--", ...rel]);
+  const shared = !!root && realpathSync(root) !== realpathSync(repo);
+  // git names the repo by its real path: compare like with like when a folder is reached through a symlink.
+  const rel = paths.map((p) => relative(repo, existsSync(p) ? realpathSync(p) : p) || ".");
+  // -f: the install is gone, so its folder goes even if it was staged and never committed (an install
+  // whose commit was declined), which plain `git rm` refuses.
+  await git(repo, opts.remove ? ["rm", "-r", "-f", "-q", "--ignore-unmatch", "--", ...rel] : ["add", "-A", "--", ...rel]);
   const staged = (await git(repo, ["diff", "--cached", "--name-only", "--", ...rel])).trim();
   if (!staged) return;
   const up = shared ? null : await upstream(repo);
