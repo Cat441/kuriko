@@ -2250,9 +2250,12 @@ describe("a gateway behind a front door (AWS: CloudFront)", () => {
       const own = new URL(fronted.url).host;
       const toolHost = new URL(gatewayOptions.cloud.addresses.origin(fronted.url, "t-0000abcd")).host;
       // Host is the gateway's own endpoint behind a front door: on its own it says nothing.
-      assert.equal((await rawGet(`${fronted.url}/healthz`, { host: own })).status, 421, "no front door header: refused");
-      assert.equal((await rawGet(`${fronted.url}/healthz`, { host: toolHost })).status, 421, "a tool's Host without the header is refused too");
+      assert.equal((await rawGet(`${fronted.url}/`, { host: own })).status, 421, "no front door header: refused");
+      assert.equal((await rawGet(`${fronted.url}/`, { host: toolHost })).status, 421, "a tool's Host without the header is refused too");
       for (const bad of ["", "evil host", "a/b", "x.test:port"]) assert.equal((await rawGet(`${fronted.url}/healthz`, { host: own, "x-forwarded-host": bad })).status, 421, JSON.stringify(bad));
+      // The load balancer's health check has no front door header: it gets /healthz, exactly, and only that.
+      assert.equal((await rawGet(`${fronted.url}/healthz`, { host: "10.0.1.23" })).status, 200, "a health check gets its answer");
+      for (const path of ["/healthz?x=1", "/healthz/", "/mcp", "/t/hello/"]) assert.equal((await rawGet(`${fronted.url}${path}`, { host: "10.0.1.23" })).status, 421, path);
       assert.equal((await rawGet(`${fronted.url}/healthz`, { host: "anything", "x-forwarded-host": own })).status, 200, "the gateway's own host, from the header");
       // A tool's host in the header goes to the tools proxy, exactly as that Host does on a gateway with no front door.
       const direct = await rawGet(`${gw.url}/`, { host: toolHost.replace(own, new URL(gw.url).host) });

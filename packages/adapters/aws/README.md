@@ -67,9 +67,9 @@ The distribution has one certificate (in `us-east-1`, as CloudFront needs) cover
 
 Tools still share their own site with each other, as on Azure (see that adapter's README): one tool's page could set a cookie for `acme-tools.com` that another tool then reads. What Kuriko promises holds, since it's all per origin: `__Host-` cookies that no other host can set, changes accepted only from a tool's own origin, and each address serving one tool. A gateway change that keeps tools' cookies to their own host on every cloud is planned.
 
-**How the gateway is reached.** The distribution's only origin is the gateway's Web Function endpoint, which takes IAM-signed requests only. CloudFront signs every request with origin access control: origin type `lambda`, signing behaviour `always-amz-auth`, the only one CloudFront accepts for Web Functions. The function's resource policy lets `cloudfront.amazonaws.com` invoke that endpoint, for this distribution only (`aws:SourceArn`). Anything that isn't signed gets 403 from Lambda, so the gateway can trust what the distribution adds.
+**How the gateway is reached.** The gateway runs on ECS behind an internal load balancer, which has no public address (`infra/terraform/aws`). The distribution's only origin is that load balancer, through a CloudFront VPC origin, and the load balancer's security group lets in CloudFront's origin-facing addresses only. The web app has a distribution of its own on the same load balancer, so each distribution adds a header with a random value of its own (`x-kuriko-origin`), and the load balancer forwards a request to the gateway only with the gateway distribution's value: nothing reaches the gateway except through its distribution, so the gateway can trust what that distribution adds. The load balancer's health checks reach the gateway directly, without the front door's headers: they get `/healthz` (up or not) and nothing else.
 
-**The front door's headers.** CloudFront has to send the endpoint's own name as `Host`, or Lambda doesn't know where the request is going. It also signs the request, and passing the browser's `Authorization` on GETs would mean putting it in the cache key. That turns caching on, and since `Host` isn't in CloudFront's cache key by default, one tool's page could then be served at another's address. So caching stays off (the managed `CachingDisabled` policy), and a CloudFront Function on viewer requests copies both values into headers of Kuriko's own:
+**The front door's headers.** The origin request policy can't pass the browser's `Host` on, since CloudFront would then send it to the load balancer as the origin's name, and passing the browser's `Authorization` on GETs would mean putting it in the cache key. That turns caching on, and since `Host` isn't in CloudFront's cache key by default, one tool's page could then be served at another's address. So caching stays off (the managed `CachingDisabled` policy), and a CloudFront Function on viewer requests copies both values into headers of Kuriko's own:
 
 ```js
 function handler(event) {
@@ -85,17 +85,17 @@ function handler(event) {
 
 It always overwrites, or removes, whatever the browser sent under those names, so a browser can't choose them. The origin request policy, the managed `AllViewerExceptHostHeader`, passes every other header, every cookie and the query string on to the gateway.
 
-The gateway is told about these headers through the adapter's `frontDoor` setting (`{ hostHeader: "x-forwarded-host", authorizationHeader: "x-kuriko-authorization" }`). Before anything else reads a request, it puts them back as `Host` and `Authorization`, drops any `Authorization` that didn't come that way, and answers 421 to a request without the host header. Lambda's own signature never reaches the gateway, since Lambda removes it.
+The gateway is told about these headers through the adapter's `frontDoor` setting (`{ hostHeader: "x-forwarded-host", authorizationHeader: "x-kuriko-authorization" }`). Before anything else reads a request, it puts them back as `Host` and `Authorization`, drops any `Authorization` that didn't come that way, and answers 421 to a request without the host header (apart from the health checks' `/healthz`).
 
 **Limits to know about:**
 
 - CloudFront waits at most 60 seconds between bytes from the origin, unless AWS raises that quota, then ends the response. Kuriko's own pages don't hold responses open (`watch` asks every few seconds), but a tool's own event stream that's quiet for a minute is cut, as is an MCP client's optional stream for messages from the server, which clients open again. A tool that streams should send a comment line (`: keepalive`) every 30 seconds or so.
-- The endpoint's own name stays on the internet. Lambda also accepts requests signed by anyone in the account whose IAM policies allow `lambda:InvokeWebFunctionEndpoint`, and such a request could set the front door's headers itself. Only the account's admins can do that, and they control the gateway already.
+- Anything inside Kuriko's network could reach the load balancer and set the front door's headers itself. Only Kuriko's own apps run there, and only the account's admins can add to it.
 - The checks below used the distribution's own `*.cloudfront.net` name, with no domain of the test account's own. With real names, the function reads the same `Host` header, now the browser's name.
 
-Checked against real CloudFront, with a Web Function standing in for the gateway (see "Against real CloudFront" below):
+Checked against real CloudFront, with a Web Function standing in for the gateway, before the gateway moved to ECS (see "Against real CloudFront" below; the headers and caching don't depend on the origin):
 
-- A request straight to the endpoint gets 403.
+- A request straight to the origin gets 403.
 - Through the distribution, the browser's host arrives as `x-forwarded-host` and its `Authorization` as `x-kuriko-authorization`. Copies the browser sent itself under those names are overwritten or dropped, and `Authorization` never reaches the origin.
 - Cookies reach the origin, and `Set-Cookie` comes back.
 - A response marked `public, max-age=300` is never cached: the same GET twice gets two answers, both `Miss from cloudfront`.
@@ -184,7 +184,7 @@ Then run with `KURIKO_AWS_TEST_ACCOUNT=$A KURIKO_AWS_TEST_EVENTS_RECEIVER=https:
 
 ## Against real CloudFront
 
-There's no automated test for the front door yet: Terraform (#268) will make it, and the gateway's own test covers the headers. To check it by hand, put a Web Function that echoes what it receives behind a distribution, as Terraform will. `$B` is a versioned bucket that Lambda may read from, as above.
+There's no automated test for the front door: `infra/terraform/aws` makes it (`front-door.tf`), and the gateway's own test covers the headers. A real install checks the whole of it (that module's README, "Checked on a real install"). The first checks, listed above, put a Web Function that echoes what it receives behind a distribution, signed by origin access control (the only way CloudFront reaches a Web Function). `$B` is a versioned bucket that Lambda may read from, as above.
 
 ```bash
 aws lambda-web create-web-function --function-name kuriko-test-cf-echo --revision-config '<the echo zip, a role, a log group>' \
