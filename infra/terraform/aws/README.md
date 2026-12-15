@@ -170,6 +170,8 @@ Both only start a run of the install's migrate task and reads its log. This is t
 
 ## Upgrading
 
+With an install `npx kuriko install` made, `npx kuriko@<new release> upgrade` does these steps for you, and `npx kuriko destroy` removes an install (its tools' functions first, which Terraform doesn't know about).
+
 Release notes say if a release changes the database. In order, and each is its own pipeline run (or a reviewed change):
 
 1. Set `release.migrate_version` (`migrate_version` in the example) to the new release and apply, leaving `release.version` and the `?ref=` as they are. This copies the new images and changes only the migrate task: the running apps are untouched.
@@ -207,6 +209,5 @@ Not checked there: the image copy from Kuriko's registry (`release.copy`), and O
 
 ## Not done yet
 
-- **`npx kuriko upgrade` and `destroy` for AWS** (#269): the steps in "Upgrading" until then, and `terraform destroy`.
 - **One install per account and region.** Kuriko's own secrets have fixed names (`kuriko-database-url` and the rest), so a second install goes in another region or account (#285).
 - **Without a NAT gateway.** The NAT gateway is about a third of the idle cost. A setting to run the apps in public subnets with locked-down security groups instead would save it; it isn't there yet (#278).

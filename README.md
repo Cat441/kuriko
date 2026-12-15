@@ -22,7 +22,7 @@
 <p align="center">
   <img alt="Google Cloud" src="https://img.shields.io/badge/Google%20Cloud-4285F4?logo=googlecloud&logoColor=white">
   <img alt="Azure" src="https://img.shields.io/badge/Azure-0078D4">
-  <img alt="AWS coming soon" src="https://img.shields.io/badge/AWS-coming%20soon-lightgrey">
+  <img alt="AWS" src="https://img.shields.io/badge/AWS-232F3E">
 </p>
 <p align="center">
   <img alt="Claude" src="https://img.shields.io/badge/Claude-D97757?logo=claude&logoColor=white">
@@ -124,7 +124,7 @@ Self-hosted and managed installs are the same Kuriko: the same images and versio
 
 What differs is who runs the cloud project, and a few things managed installs don't do yet, such as reaching data on a private network: see [docs/managed.md](docs/managed.md).
 
-Kuriko runs on Google Cloud and Azure, with AWS next. Self-hosting needs a free access key, which `kuriko install` makes for you after you sign in with GitHub or Google. Prefer to apply it from your own Terraform pipeline instead of running the installer? Each cloud has a Terraform module with its own guide: [Google Cloud](infra/terraform/gcp/README.md#deploy-without-the-installer), [Azure](infra/terraform/azure/README.md). On Google Cloud you can also build the images from this repository yourself: install from a checkout and they're built and pushed to your own project.
+Kuriko runs on Google Cloud, Azure and AWS. Self-hosting needs a free access key, which `kuriko install` makes for you after you sign in with GitHub or Google. Prefer to apply it from your own Terraform pipeline instead of running the installer? Each cloud has a Terraform module with its own guide: [Google Cloud](infra/terraform/gcp/README.md#deploy-without-the-installer), [Azure](infra/terraform/azure/README.md), [AWS](infra/terraform/aws/README.md). On Google Cloud you can also build the images from this repository yourself: install from a checkout and they're built and pushed to your own project.
 
 <br/>
 

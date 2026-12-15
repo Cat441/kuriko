@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { CommandError } from "./exec.ts";
-import { MAX_OVERRIDES, logStream, overridesSize, runJob, secretState, type Aws, type TaskDefinition } from "./aws.ts";
+import { MAX_OVERRIDES, deleteToolFunction, logStream, overridesSize, runJob, secretState, toolFunctions, type Aws, type TaskDefinition } from "./aws.ts";
 import { chooseWhere, whereFlags } from "./jobs.ts";
 import { ensureAwsSecrets } from "./secrets.ts";
 
@@ -167,4 +167,27 @@ test("an AWS install is named by its region and prefix", () => {
     for (const [k, v] of Object.entries(was)) if (v === undefined) delete process.env[k];
     else process.env[k] = v;
   }
+});
+
+test("destroy's tools: only <prefix>-tool-* functions whose kuriko-tool tag is their own id", async () => {
+  const fn = (n: string) => ({ functionName: n, functionArn: `arn:aws:lambda:eu-west-2:111122223333:web-function/${n}` });
+  const tags: Record<string, Record<string, string>> = {
+    "kuriko-t-tool-notes": { "kuriko-tool": "notes" },
+    "kuriko-t-tool-impostor": { "kuriko-tool": "notes" },
+    "kuriko-t-tool-untagged": {},
+  };
+  const f = fakeAws({ "lambda-web list-web-functions": { functions: [...Object.keys(tags), "kuriko-tt-tool-x", "other"].map(fn) } });
+  const aws: Aws = async (args, input) => {
+    if (args[1] === "list-tags") return JSON.stringify({ tags: tags[args[args.indexOf("--resource") + 1]!.split("/").pop()!] ?? {} });
+    return f.aws(args, input);
+  };
+  assert.deepEqual(await toolFunctions(at, { aws }), ["kuriko-t-tool-notes"]);
+});
+
+test("deleting a tool's function waits until it's gone, and a function already gone is fine", async () => {
+  const f = fakeAws({ "lambda-web delete-web-function": {}, "lambda-web get-web-function": [{ state: "Deleting" }, { state: "Deleting" }, notFound("GetWebFunction")] });
+  await deleteToolFunction(at, "kuriko-t-tool-notes", f);
+  assert.deepEqual(f.calls.map((c) => c.op), ["lambda-web delete-web-function", "lambda-web get-web-function", "lambda-web get-web-function", "lambda-web get-web-function"]);
+  const gone = fakeAws({ "lambda-web delete-web-function": notFound("DeleteWebFunction"), "lambda-web get-web-function": notFound("GetWebFunction") });
+  await deleteToolFunction(at, "kuriko-t-tool-notes", gone);
 });
