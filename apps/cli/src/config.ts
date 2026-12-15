@@ -896,11 +896,14 @@ export const RETIRED_GRANTS = new Map([
  * Deletes in the Azure module that are safe to make: Terraform forgetting the gateway's finished
  * switch-off of its previous revision, a time_sleep (a wait between steps, not a resource) made again,
  * and the gateway's access to a data source's secret that policy.yaml no longer names, which only
- * takes access away (the secret itself is kept).
+ * takes access away (the secret itself is kept). On AWS, an ECS task definition replaced: each change is
+ * a new revision, and the old one is only deregistered (tasks running on it keep running until their
+ * service moves them to the new one).
  */
 export const harmlessDelete = (address: string, actions: readonly string[]) =>
   (/^module\.kuriko\.(azapi_resource_action\.gateway_deactivate_previous|azurerm_role_assignment\.gateway_data_sources)\[/.test(address) && actions.length === 1) ||
-  /^module\.kuriko\.time_sleep\.[a-z_]+$/.test(address);
+  /^module\.kuriko\.time_sleep\.[a-z_]+$/.test(address) ||
+  (/^module\.kuriko\.aws_ecs_task_definition\.apps\["[a-z]+"\]$/.test(address) && actions.includes("create"));
 
 export function planDeletes(plan: PlanJson): string[] {
   return (plan.resource_changes ?? [])

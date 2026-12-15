@@ -25,9 +25,18 @@ export function awsSourceSecrets(refs: readonly string[], store: string): string
 /** Sets the module's data_source_secrets to `list`, in the answers and main.tf, and applies what it feeds. */
 export async function applyAwsDataSourceSecrets(dir: string, a: AwsInstall, list: string[]) {
   const main = join(dir, "main.tf");
-  writeFileSync(main, withAwsDataSourceSecrets(readFileSync(main, "utf8"), list));
+  const before = { main: readFileSync(main, "utf8"), list: a.aws.dataSourceSecrets };
+  writeFileSync(main, withAwsDataSourceSecrets(before.main, list));
   a.aws.dataSourceSecrets = list;
   save(dir, a);
-  await run("terraform", ["init", "-input=false"], { cwd: dir });
-  await applyPlan(dir, "policy-secrets", AWS_SECRET_TARGETS);
+  try {
+    await run("terraform", ["init", "-input=false"], { cwd: dir });
+    await applyPlan(dir, "policy-secrets", AWS_SECRET_TARGETS);
+  } catch (e) {
+    // Not applied: the folder goes back to saying what the install has.
+    writeFileSync(main, before.main);
+    a.aws.dataSourceSecrets = before.list;
+    save(dir, a);
+    throw e;
+  }
 }

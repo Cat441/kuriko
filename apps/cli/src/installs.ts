@@ -81,10 +81,27 @@ export function kurikoRunConfig(dir: string): { project: string; region: string;
   }
 }
 
+/**
+ * The answers kuriko install saved for an Azure or AWS install, before it has written main.tf: it asks
+ * everything and makes the state storage first, so a run that stops early leaves only these.
+ */
+function startedInstall(dir: string): { host: "azure" | "aws"; project: string; region: string } | null {
+  const file = join(dir, "kuriko.json");
+  if (existsSync(join(dir, "main.tf")) || !existsSync(file)) return null;
+  try {
+    const a = JSON.parse(readFileSync(file, "utf8")) as { host?: unknown; project?: unknown; region?: unknown };
+    return (a.host === "azure" || a.host === "aws") && typeof a.project === "string" && typeof a.region === "string" ? { host: a.host, project: a.project, region: a.region } : null;
+  } catch {
+    return null;
+  }
+}
+
 /** Project and region, read from the install's config (no cloud calls). */
 export function readConfig(dir: string): { project: string | null; region: string | null } {
   const run = kurikoRunConfig(dir);
   if (run) return run;
+  const started = startedInstall(dir);
+  if (started) return { project: started.project, region: started.region };
   const main = readFileSync(join(dir, "main.tf"), "utf8");
   const field = (k: string) => new RegExp(`^\\s*${k}\\s*=\\s*"([^"]+)"`, "m").exec(main)?.[1] ?? null;
   // An Azure install names itself and its location instead.
@@ -99,13 +116,15 @@ const isAwsConfig = (main: string) => /backend\s+"s3"/.test(main);
 /** Whether an install's state is in Azure (so reading it needs az, not gcloud). */
 export function isAzureInstall(dir: string) {
   const main = join(dir, "main.tf");
-  return existsSync(main) && isAzureConfig(readFileSync(main, "utf8"));
+  if (!existsSync(main)) return startedInstall(dir)?.host === "azure";
+  return isAzureConfig(readFileSync(main, "utf8"));
 }
 
 /** Whether an install's state is in AWS (so reading it needs aws, not gcloud). */
 export function isAwsInstall(dir: string) {
   const main = join(dir, "main.tf");
-  return existsSync(main) && isAwsConfig(readFileSync(main, "utf8"));
+  if (!existsSync(main)) return startedInstall(dir)?.host === "aws";
+  return isAwsConfig(readFileSync(main, "utf8"));
 }
 
 /** Which cloud an install's state is in. */
@@ -125,7 +144,7 @@ export function installStatus(addresses: string[]): "installed" | "partial" | "e
 
 function isInstallDir(dir: string) {
   const main = join(dir, "main.tf");
-  return (existsSync(main) && /module\s+"kuriko"/.test(readFileSync(main, "utf8"))) || !!kurikoRunConfig(dir);
+  return (existsSync(main) && /module\s+"kuriko"/.test(readFileSync(main, "utf8"))) || !!kurikoRunConfig(dir) || !!startedInstall(dir);
 }
 
 /** Whether the install's config lets `-var deletion_protection=false` through to the module. */

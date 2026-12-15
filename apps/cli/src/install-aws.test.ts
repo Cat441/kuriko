@@ -166,3 +166,26 @@ test("an AWS install counts as installed once both apps' services exist", () => 
   // Keyed by app name (web, gateway), as installStatus looks for them.
   assert.match(tf, /resource "aws_ecs_service" "apps" \{\n\s+for_each\s+= \{ for k, v in local\.apps : k => v if v\.port != null \}\n\s+name\s+= each\.key/);
 });
+
+test("an install that stopped before main.tf was written is still found, so running install again carries on", async () => {
+  const { findInstallDir, listInstallDirs } = await import("./installs.ts");
+  const root = mkdtempSync(join(tmpdir(), "kuriko-installs-"));
+  writeFileSync(join(root, "kuriko-installs.json"), "{}");
+  const dir = join(root, "kuriko-i");
+  (await import("node:fs")).mkdirSync(dir);
+  writeFileSync(join(dir, ANSWERS), JSON.stringify(a));
+  assert.deepEqual(listInstallDirs(root, root), [dir]);
+  assert.equal(findInstallDir("kuriko-i", root, root), dir);
+  assert.equal(installCloud(dir), "aws");
+  assert.deepEqual(readConfig(dir), { project: "kuriko-i", region: "eu-west-1" });
+  // Only Azure and AWS answers count on their own; Google Cloud installs are found by their main.tf, as before.
+  writeFileSync(join(dir, ANSWERS), JSON.stringify({ ...a, host: undefined }));
+  assert.deepEqual(listInstallDirs(root, root), []);
+});
+
+test("replacing an ECS task definition (a new revision) isn't a delete Kuriko refuses; deleting one is", async () => {
+  const { planDeletes } = await import("./config.ts");
+  const rc = (address: string, actions: string[]) => ({ address, change: { actions } });
+  const plan = { resource_changes: [rc('module.kuriko.aws_ecs_task_definition.apps["gateway"]', ["delete", "create"]), rc('module.kuriko.aws_ecs_task_definition.apps["web"]', ["delete"]), rc("module.kuriko.aws_db_instance.kuriko", ["delete", "create"])] };
+  assert.deepEqual(planDeletes(plan as never), ['module.kuriko.aws_ecs_task_definition.apps["web"]', "module.kuriko.aws_db_instance.kuriko"]);
+});

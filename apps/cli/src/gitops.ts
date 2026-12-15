@@ -1,13 +1,16 @@
 // The installs repo is shared through git: who can clone it can see the installs; who also has
 // cloud permissions on a project can change that install. These keep the repo and the cloud in step.
-import { basename, relative, resolve } from "node:path";
+import { existsSync, statSync } from "node:fs";
+import { basename, dirname, relative, resolve } from "node:path";
 import { run } from "./exec.ts";
 import { installsRoot, shortPath } from "./installs.ts";
 import { bold, confirm, done, say, spinning, warn } from "./ui.ts";
 
 const git = (dir: string, args: string[]) => run("git", ["-C", dir, ...args]);
 
-async function top(dir: string): Promise<string | null> {
+async function top(path: string): Promise<string | null> {
+  // git runs in a folder: for a file (policy.yaml), the one it's in.
+  const dir = existsSync(path) && statSync(path).isFile() ? dirname(path) : path;
   try {
     return (await git(dir, ["rev-parse", "--show-toplevel"])).trim();
   } catch {
