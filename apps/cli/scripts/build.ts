@@ -31,6 +31,7 @@ await build({
 // The module ships inside the package; each install gets its own copy in the installs repo.
 cpSync(join(repo, "infra/terraform/gcp"), join(dist, "module"), { recursive: true, filter: (src) => !/[/\\]\.terraform([/\\]|$)/.test(src) });
 cpSync(join(repo, "infra/terraform/azure"), join(dist, "module-azure"), { recursive: true, filter: (src) => !/[/\\]\.terraform([/\\]|$)/.test(src) && !/[/\\]examples([/\\]|$)/.test(src) });
+cpSync(join(repo, "infra/terraform/aws"), join(dist, "module-aws"), { recursive: true, filter: (src) => !/[/\\]\.terraform([/\\]|$)/.test(src) && !/[/\\]examples([/\\]|$)/.test(src) });
 cpSync(join(repo, "LICENSE"), join(dist, "LICENSE"));
 cpSync(join(repo, "NOTICE"), join(dist, "NOTICE"));
 writeFileSync(
@@ -44,8 +45,8 @@ npm i -g kuriko
 kuriko help
 \`\`\`
 
-Kuriko runs in your own cloud (Google Cloud today). You need gcloud and Terraform on the machine you
-run this from, and a free access key, which \`kuriko install\` makes for you.
+Kuriko runs in your own cloud (Google Cloud, Azure or AWS). You need that cloud's CLI and Terraform on
+the machine you run this from, and a free access key, which \`kuriko install\` makes for you.
 
 Open source under the Apache License 2.0: https://github.com/UseKuriko/kuriko
 `,
@@ -59,7 +60,7 @@ writeFileSync(
       description,
       type: "module",
       bin: { kuriko: "kuriko.mjs" },
-      files: ["kuriko.mjs", "module", "module-azure", "LICENSE", "NOTICE", "README.md"],
+      files: ["kuriko.mjs", "module", "module-azure", "module-aws", "LICENSE", "NOTICE", "README.md"],
       engines: { node: ">=22.18" },
       license: "Apache-2.0",
       // npm checks provenance against this: it must name the repo the release workflow runs in.

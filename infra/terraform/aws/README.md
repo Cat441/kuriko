@@ -4,7 +4,7 @@ This module installs Kuriko into your own AWS account: the web app people sign i
 
 Kuriko's own secrets never pass through it: they're made in Secrets Manager before the first apply, and ECS hands each app its own at start. One value is in Terraform state: the key EventBridge sends the gateway with deploy events, because AWS takes it only as a plain value (see "Deploy events" below). Keep your state private, as you would anyway.
 
-`npx kuriko install` doesn't set up AWS yet (#269). Until it does, this page is the way in.
+`npx kuriko install` does all of this for you, from your machine, if your names are in Route 53 zones in the account (#282). This page is for applying the module yourself, from your own pipeline.
 
 A few things can't be Terraform, because they need a person (making the access key, registering the sign-in app) or because their values must never pass through Terraform (passwords, the access key). They're the steps under "Before the first apply", done once.
 
@@ -201,10 +201,12 @@ Applied to a test account in eu-west-2 with domains of its own and a Cognito poo
 
 - `policy.sh` plan and apply: a plan naming a secret the module doesn't list is refused with the line to add; an apply recorded the person's IAM Identity Center session from CloudTrail (51 seconds after it started); a Postgres data source, its secret named by its name, read through Claude with its masked column masked.
 - `npx kuriko secrets`, `migrate` and `policy plan|apply` with `--cloud aws`: secrets left as they were, the migration run and waited for, a plan naming a missing secret and one not in `data_source_secrets` each saying what to do, and an apply recorded as the person's session from CloudTrail.
+- `npx kuriko install` from a checkout, as a second install in eu-west-1 signing in through the same Cognito pool as "another OIDC provider" (images pushed by hand: `KURIKO_AWS_DEV_IMAGES`): the questions and plan, the state bucket, Kuriko's secrets and the sign-in app's secret, the Cognito domain found from its discovery document and put in `trusted_origins`, the apply, migrate and the first policy; stopped at the client secret and carried on from its folder. Then `kuriko list`, and `policy apply` in its folder adding a data source (its secret added to `data_source_secrets` in `main.tf` and applied) and taking it away again.
 
-Not checked there: the image copy from Kuriko's registry (`release.copy`).
+Not checked there: the image copy from Kuriko's registry (`release.copy`), and Okta and Entra ID for real.
 
 ## Not done yet
 
-- **`npx kuriko install`, `upgrade` and `destroy` for AWS** (#269): the steps above with `npx kuriko secrets`, `migrate` and `policy` until then.
+- **`npx kuriko upgrade` and `destroy` for AWS** (#269): the steps in "Upgrading" until then, and `terraform destroy`.
+- **One install per account and region.** Kuriko's own secrets have fixed names (`kuriko-database-url` and the rest), so a second install goes in another region or account (#285).
 - **Without a NAT gateway.** The NAT gateway is about a third of the idle cost. A setting to run the apps in public subnets with locked-down security groups instead would save it; it isn't there yet (#278).

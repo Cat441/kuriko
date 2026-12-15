@@ -1,5 +1,5 @@
-// kuriko install: puts Kuriko in the company's own cloud. Google Cloud + Google Workspace for now;
-// the opening questions show what's coming (AWS, Azure; Okta, Entra, other OIDC/SAML). Installs Kuriko
+// kuriko install: puts Kuriko in the company's own cloud: Google Cloud with Google Workspace here,
+// Azure (install-azure.ts) and AWS (install-aws.ts) in their own files. Installs Kuriko
 // runs for a customer, in its own cloud, are kuriko managed (managed.ts), which shares provision().
 // Written for someone doing it for the first time: every step it can't do itself is explained in
 // full, then checked. Safe to re-run: each step notices what's already there, so a failed run
@@ -26,6 +26,7 @@ import {
 import { RELEASE } from "./release.ts";
 import { installHosted } from "./hosted.ts";
 import { installAzure } from "./install-azure.ts";
+import { installAws } from "./install-aws.ts";
 import * as gcp from "./gcp.ts";
 import { ask, askSecret, bold, choose, confirm, select, selectMany, dim, done, elapsed, manual, say, setBackground, spinning, step, warn } from "./ui.ts";
 
@@ -49,8 +50,8 @@ it picks up where it stopped.`);
     where = await select("Where should Kuriko run?", [
       { label: "Your Google Cloud", value: "gcp", hint: "in a project of yours" },
       { label: "Your Azure", value: "azure", hint: "in a subscription of yours, signing in with Entra ID" },
+      { label: "Your AWS", value: "aws", hint: "in an account of yours, signing in with Okta, Entra or another OIDC provider" },
       { label: "Managed by Kuriko", value: "managed", hint: "Kuriko runs it for you; you need an access key" },
-      { label: "AWS", value: "aws", hint: "coming soon", disabled: true },
     ]);
     if (where === "managed") return installHosted();
   }
@@ -63,6 +64,8 @@ it picks up where it stopped.`);
   let a: Answers | null = dir && existsSync(join(dir, ANSWERS)) ? JSON.parse(readFileSync(join(dir, ANSWERS), "utf8")) : null;
   // An Azure install signs in with Entra ID, so there's nothing more to ask here.
   if (a?.host === "azure" || (!a && where === "azure")) return installAzure(installs, dir, a ? loadAnswers(dir!, { azure: true }) : null);
+  // So does an AWS install, with the company's own OIDC provider: its questions are its own.
+  if (a?.host === "aws" || (!a && where === "aws")) return installAws(installs, dir, a ? loadAnswers(dir!, { aws: true }) : null);
 
   // ------------------------------------------------------------ where, and how people sign in
   if (!a) {

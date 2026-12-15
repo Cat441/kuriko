@@ -202,3 +202,83 @@ export async function databaseExists(at: AwsInstall, deps: AwsDeps = {}): Promis
     throw e;
   }
 }
+
+/** Gives a secret a new value, on stdin. */
+export async function putSecret(at: Pick<AwsInstall, "region">, name: string, value: string, deps: AwsDeps = {}) {
+  await (deps.aws ?? realAws)(["secretsmanager", "put-secret-value", "--region", at.region, "--secret-id", name, "--secret-string", "file:///dev/stdin", "--output", "json"], value);
+}
+
+/** A secret's value, for this process only: never printed. */
+export async function readSecret(at: Pick<AwsInstall, "region">, name: string, deps: AwsDeps = {}): Promise<string> {
+  return (await json<{ SecretString?: string }>(deps.aws ?? realAws, at, ["secretsmanager", "get-secret-value", "--secret-id", name])).SecretString ?? "";
+}
+
+// ---------------------------------------------------------------- what kuriko install needs
+
+/** The account aws is signed in to. */
+export async function account(deps: AwsDeps = {}): Promise<string> {
+  return JSON.parse(await (deps.aws ?? realAws)(["sts", "get-caller-identity", "--output", "json"])).Account as string;
+}
+
+/** The region aws uses when none is given (its profile's, or AWS_REGION), or null. */
+export async function defaultRegion(deps: AwsDeps = {}): Promise<string | null> {
+  const env = process.env.AWS_REGION ?? process.env.AWS_DEFAULT_REGION;
+  if (env) return env;
+  try {
+    return (await (deps.aws ?? realAws)(["configure", "get", "region"])).trim() || null;
+  } catch {
+    return null; // none set: aws exits 1
+  }
+}
+
+export interface HostedZone {
+  id: string;
+  /** Without the trailing dot. */
+  name: string;
+}
+
+/** The account's public Route 53 zones. */
+export async function hostedZones(deps: AwsDeps = {}): Promise<HostedZone[]> {
+  const out = JSON.parse(await (deps.aws ?? realAws)(["route53", "list-hosted-zones", "--output", "json"])) as { HostedZones?: { Id: string; Name: string; Config?: { PrivateZone?: boolean } }[] };
+  return (out.HostedZones ?? []).filter((z) => !z.Config?.PrivateZone).map((z) => ({ id: z.Id.replace(/^\/hostedzone\//, ""), name: z.Name.replace(/\.$/, "").toLowerCase() }));
+}
+
+/** The zone a name goes in: the one whose name is the longest ending of it. Null if none holds it. */
+export function zoneFor(zones: readonly HostedZone[], name: string): HostedZone | null {
+  const n = name.toLowerCase();
+  return zones.filter((z) => n === z.name || n.endsWith(`.${z.name}`)).sort((x, y) => y.name.length - x.name.length)[0] ?? null;
+}
+
+/**
+ * The bucket for Terraform's state: made if it isn't there, private (public access blocked, owner-only
+ * objects), versioned and encrypted. One that exists is checked to be this account's.
+ */
+export async function ensureStateBucket(at: Pick<AwsInstall, "region">, bucket: string, account: string, deps: AwsDeps = {}) {
+  const aws = deps.aws ?? realAws;
+  const s3 = (args: string[], input?: string) => aws(["s3api", ...args, "--region", at.region, "--output", "json"], input);
+  try {
+    await s3(["head-bucket", "--bucket", bucket, "--expected-bucket-owner", account]);
+  } catch (e) {
+    if (!(e instanceof CommandError && /\b404\b|Not Found|NoSuchBucket/i.test(e.stderr))) {
+      if (e instanceof CommandError && /\b403\b|Forbidden/i.test(e.stderr)) throw new Error(`The bucket ${bucket} exists, but in another account (or yours can't read it). Pick another short name.`);
+      throw e;
+    }
+    await s3(["create-bucket", "--bucket", bucket, ...(at.region === "us-east-1" ? [] : ["--create-bucket-configuration", JSON.stringify({ LocationConstraint: at.region })])]);
+  }
+  await s3(["put-public-access-block", "--bucket", bucket, "--public-access-block-configuration", "BlockPublicAcls=true,IgnorePublicAcls=true,BlockPublicPolicy=true,RestrictPublicBuckets=true"]);
+  await s3(["put-bucket-ownership-controls", "--bucket", bucket, "--ownership-controls", "Rules=[{ObjectOwnership=BucketOwnerEnforced}]"]);
+  await s3(["put-bucket-versioning", "--bucket", bucket, "--versioning-configuration", "Status=Enabled"]);
+  await s3(["put-bucket-encryption", "--bucket", bucket, "--server-side-encryption-configuration", JSON.stringify({ Rules: [{ ApplyServerSideEncryptionByDefault: { SSEAlgorithm: "AES256" }, BucketKeyEnabled: true }] })]);
+  await s3(["put-bucket-tagging", "--bucket", bucket, "--tagging", "TagSet=[{Key=managed-by,Value=kuriko}]"]);
+}
+
+/** Whether an image repository has the tag (a development install, whose images are pushed by hand). */
+export async function imageExists(at: Pick<AwsInstall, "region">, repository: string, tag: string, deps: AwsDeps = {}): Promise<boolean> {
+  try {
+    await json(deps.aws ?? realAws, at, ["ecr", "describe-images", "--repository-name", repository, "--image-ids", `imageTag=${tag}`]);
+    return true;
+  } catch (e) {
+    if (e instanceof CommandError && /ImageNotFoundException|RepositoryNotFoundException/.test(e.stderr)) return false;
+    throw e;
+  }
+}

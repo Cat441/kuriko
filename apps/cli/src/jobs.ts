@@ -14,7 +14,11 @@ export const isGcp = (a: Where): a is GcpInstall => !isAzure(a) && !isAws(a);
 
 /** Where an install in the installs folder is, from its answers. */
 export const installWhere = (a: Answers): Where =>
-  a.host === "azure" && a.azure ? { cloud: "azure", subscription: a.azure.subscription, resourceGroup: a.azure.resourceGroup } : { project: a.project, region: a.region };
+  a.host === "azure" && a.azure
+    ? { cloud: "azure", subscription: a.azure.subscription, resourceGroup: a.azure.resourceGroup }
+    : a.host === "aws"
+      ? { cloud: "aws", region: a.region, prefix: a.project }
+      : { project: a.project, region: a.region };
 
 /** What to call the install in messages: its project, its resource group, or its prefix. */
 export const nameOf = (a: Where) => (isAzure(a) ? a.resourceGroup : isAws(a) ? a.prefix : a.project);
