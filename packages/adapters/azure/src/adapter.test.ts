@@ -175,7 +175,7 @@ if (real) {
       const app = host.split(".")[0]!;
       const domain = host.slice(app.length + 1);
       // Kuriko reaches it.
-      const ok = await fetch(live, { headers: await rt.invokeHeaders(live) });
+      const ok = await fetch(live, { headers: await rt.invokeHeaders({ method: "GET", url: live }) });
       assert.equal(ok.status, 200);
 
       const rb = await rt.deploy({ toolId: b, image: await build(b, caller) });
@@ -183,7 +183,7 @@ if (real) {
       let calls: Record<string, string> = {};
       for (const deadline = Date.now() + 300_000; Date.now() < deadline; await new Promise((r) => setTimeout(r, 5000))) {
         const u = `${rb.previewUrl}/?urls=${encodeURIComponent(JSON.stringify(routes))}`;
-        const res = await fetch(u, { headers: await rt.invokeHeaders(u), signal: AbortSignal.timeout(90_000) }).catch(() => null);
+        const res = await fetch(u, { headers: await rt.invokeHeaders({ method: "GET", url: u }), signal: AbortSignal.timeout(90_000) }).catch(() => null);
         if (res?.ok) {
           const j = (await res.json()) as { calls?: Record<string, string> };
           if (j.calls) {

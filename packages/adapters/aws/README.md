@@ -1,11 +1,12 @@
 # @kuriko/adapter-aws
 
-Work in progress (#168). So far it reads secrets, seals people's tokens and builds tools. It isn't a whole `CloudAdapter` yet: deploy events, the runtime (on Lambda Web Functions), tools' addresses, the Terraform and the installer come next.
+Work in progress (#168). So far it reads secrets, seals people's tokens, builds tools and runs them. It isn't a whole `CloudAdapter` yet: deploy events, tools' addresses, the Terraform and the installer come next.
 
 | Interface | AWS | Notes |
 | --- | --- | --- |
 | `Secrets` | Secrets Manager, read-only | Kuriko's own secrets are named in the install's own account and region (`ref(name)` gives just the name). A data source's ref is a secret's full ARN: in the install's own account and region, or listed in the install's `data_source_secrets` (exact ARNs, or prefixes ending in `*`), so a team can keep a secret where it already is, in another account or region. Anything else is refused before AWS is called. A version is a version id or a staging label (`AWSPREVIOUS`). |
 | `Builder` | CodeBuild (ARM, privileged for `docker build`), with sources and built zips in one versioned S3 bucket | The upload link is a presigned `PUT` signed for `If-None-Match: *`: it creates its object once and can't replace it. Each build runs `docker build` on the tool's Dockerfile, as on every cloud, then packs it for Lambda Web Functions, which run Node from a zip rather than images (see "Builds" below). A zip is named by its SHA-256 and written once; its ref is `s3://<bucket>/artifacts/<tool>/<sha256>.zip@sha256:<sha256>`. Kept sources are copied to `kept/`, outside the lifecycle rule for `sources/`. `forget` deletes every version of a tool's files, since the bucket keeps versions. |
+| `Runtime` | Lambda Web Functions: one function per tool, `<prefix>-tool-<id>` | Each deploy is a new revision (which never changes) with its own preview endpoint (`p-<8 hex>`). The tool's own address is a second endpoint, `live`, made by the first promote and pointed at one revision at a time; it never follows new revisions, so a deploy never takes traffic. Promote and rollback move it; the history is a tag on the function. Every endpoint takes IAM-signed requests only (see "Running tools" below). |
 | `Keys` | Envelope encryption: AES-256-GCM locally, with a data key from KMS (`GenerateDataKey`) | KMS's own `Encrypt` takes at most 4 KB, which a token set can pass. The context is bound twice: as the data key's KMS encryption context, and as GCM's additional data. Decrypt always names the install's key, so a ciphertext from any other key is refused, and nothing in a ciphertext picks a key or an address. KMS's encrypted data key names its key version, so ciphertexts keep opening after the key rotates. |
 
 The context goes to KMS as encryption context, so **CloudTrail records it with every decrypt**. Kuriko's contexts say whose token and for which connection (`user:<email>/<connector>`), which is useful to a security team auditing token use, and is also people's email addresses in the install's CloudTrail.
@@ -19,6 +20,17 @@ Web Functions run Node.js from a zip, so a build turns the tool's image into one
 - It adds a launcher (`.kuriko/launch.mjs`) that tells the tool where to listen (tools listen on `PORT`; Web Functions give `AWS_LAMBDA_HTTP_ENDPOINT`), sets the image's own environment and working directory, and runs the script.
 
 **A tool's build gets no identity.** Tool code runs only in `docker build`'s RUN steps. CodeBuild keeps the build's credentials at `169.254.170.2`; checked against real CodeBuild, a RUN step given the path got them. So before the tool's image builds, a firewall rule (`DOCKER-USER`) keeps Docker's containers off link-local addresses: RUN steps then reach neither the credentials nor instance metadata, still reach the internet (for `npm ci`), and Kuriko's own steps keep the build's credentials. The real test checks a RUN step can't reach the address at all.
+
+## Running tools
+
+A tool's zip runs on Node 24 with Kuriko's launcher as its entry point (`AWS_LAMBDA_NODEJS_ENTRYPOINT`). Checked against real Web Functions:
+
+- **Only Kuriko reaches a tool.** Endpoints take IAM-signed requests only; anything else gets 403. The gateway signs each request for its exact method, path and query (`lambda`, SigV4), with the body unsigned (`UNSIGNED-PAYLOAD`) so it can stream, and only for its own tools' endpoint addresses. Lambda takes the signature off before the tool sees the request.
+- **A tool's credentials do nothing.** Lambda gives every function its role's credentials, in variables the tool's code can read (deleting them from `process.env`, which the launcher does, leaves them in `/proc/self/environ`). So the tools' role may only write to the tools' log group: no S3, no KMS, nothing else. The contract checks it from inside a running tool, by trying to list buckets and roles with whatever credentials it finds. Instance metadata isn't there, and Lambda's metadata endpoint gives only where the tool runs.
+- **Logs** need a log group made beforehand, and its companion `<name>.local`, which Lambda also writes to. The role can write to both and create neither. All of an install's tools share the group and the role, so one tool could write lines into another's log stream; a role per tool would mean the gateway could make IAM roles, which is far worse.
+- **Shutting tools off from the internet** is an egress network connector (`egress_connector`) into subnets with no route out, in a VPC with DNS turned off and a security group that allows nothing out. Checked: the tool then reaches no address and no name lookup, and its logs still arrive (Lambda delivers them from outside). Without a connector, tools reach the internet.
+- **Limits.** A function holds at most 50 revisions and 10 endpoints. Only the 3 newest previews keep an endpoint, and a tool keeps 40 revisions: older ones are deleted, never the live one or the one rollback goes back to.
+- **Lambda reads zips** with its own service principal, so the bucket's policy lets `lambda.amazonaws.com` read `artifacts/`, for this account's tool functions only. The tools' role never reads the bucket.
 
 ## Secrets this install can't read
 
@@ -77,4 +89,35 @@ aws codebuild create-project --name kuriko-test-builds --source 'type=NO_SOURCE,
 ```
 
 Then `KURIKO_AWS_TEST_BUILD_BUCKET=$B KURIKO_AWS_TEST_BUILD_PROJECT=kuriko-test-builds npm run test:aws`. Afterwards, delete the project, the log group, the role (its policy first), and the bucket with every version in it.
+
+## Against real Web Functions
+
+The runtime's real check runs the contract's runtime guarantees on real builds: revisions, promote and rollback, a real tool answering only signed requests, and what a running tool can reach, with and without the egress connector. On top of the builder's bucket and project above, it needs Lambda allowed to read the zips, the tools' role and log groups, and (for the no-internet check) a connector into a network with no way out:
+
+```bash
+aws s3api put-bucket-policy --bucket $B --policy "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Principal\":{\"Service\":\"lambda.amazonaws.com\"},
+  \"Action\":[\"s3:GetObject\",\"s3:GetObjectVersion\"],\"Resource\":\"arn:aws:s3:::${B}/artifacts/*\",
+  \"Condition\":{\"StringEquals\":{\"aws:SourceAccount\":\"${A}\"},\"ArnLike\":{\"aws:SourceArn\":\"arn:aws:lambda:${AWS_REGION}:${A}:web-function/kuriko-test-tool-*\"}}}]}"
+aws iam create-role --role-name kuriko-test-tools --assume-role-policy-document \
+  '{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"Service":"lambda.amazonaws.com"},"Action":"sts:AssumeRole"}]}'
+aws logs create-log-group --log-group-name /kuriko-test/tools
+aws logs create-log-group --log-group-name /kuriko-test/tools.local
+aws iam put-role-policy --role-name kuriko-test-tools --policy-name logs --policy-document "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",
+  \"Action\":[\"logs:CreateLogStream\",\"logs:PutLogEvents\"],\"Resource\":[\"arn:aws:logs:${AWS_REGION}:${A}:log-group:/kuriko-test/tools:*\",\"arn:aws:logs:${AWS_REGION}:${A}:log-group:/kuriko-test/tools.local:*\"]}]}"
+
+# A network with no way out: no internet gateway, no DNS, a security group that allows nothing out.
+V=$(aws ec2 create-vpc --cidr-block 10.99.0.0/24 --query Vpc.VpcId --output text)
+aws ec2 modify-vpc-attribute --vpc-id $V --enable-dns-support '{"Value":false}'
+S1=$(aws ec2 create-subnet --vpc-id $V --cidr-block 10.99.0.0/26 --availability-zone ${AWS_REGION}a --query Subnet.SubnetId --output text)
+S2=$(aws ec2 create-subnet --vpc-id $V --cidr-block 10.99.0.64/26 --availability-zone ${AWS_REGION}b --query Subnet.SubnetId --output text)
+G=$(aws ec2 create-security-group --vpc-id $V --group-name kuriko-test-tools --description "Tools: nothing out" --query GroupId --output text)
+aws ec2 revoke-security-group-egress --group-id $G --ip-permissions '[{"IpProtocol":"-1","IpRanges":[{"CidrIp":"0.0.0.0/0"}]}]'
+aws iam create-role --role-name kuriko-test-connector --assume-role-policy-document \
+  '{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"Service":"lambda.amazonaws.com"},"Action":"sts:AssumeRole"}]}'
+aws iam attach-role-policy --role-name kuriko-test-connector --policy-arn arn:aws:iam::aws:policy/AWSLambdaNetworkConnectorOperatorPolicy
+aws lambda-core create-network-connector --name kuriko-test-tools --operator-role arn:aws:iam::${A}:role/kuriko-test-connector \
+  --configuration "{\"VpcEgressConfiguration\":{\"SubnetIds\":[\"$S1\",\"$S2\"],\"SecurityGroupIds\":[\"$G\"],\"NetworkProtocol\":\"IPv4\",\"AssociatedComputeResourceTypes\":[\"WebFunction\"]}}"
+```
+
+The connector takes a few minutes to become `ACTIVE` (`aws lambda-core get-network-connector`). Then run with `KURIKO_AWS_TEST_TOOL_ROLE=arn:aws:iam::$A:role/kuriko-test-tools KURIKO_AWS_TEST_TOOL_LOGS=/kuriko-test/tools KURIKO_AWS_TEST_EGRESS_CONNECTOR=<its VersionArn>` as well. The tests delete the functions they make. Afterwards, delete the connector, the security group, subnets and VPC (once the connector's network interfaces are gone), both roles, and the log groups.
 

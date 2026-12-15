@@ -282,6 +282,10 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 const root = dirname(dirname(fileURLToPath(import.meta.url)));
 const tool = JSON.parse(readFileSync(join(root, ".kuriko", "tool.json"), "utf8"));
 for (const [k, v] of Object.entries(tool.env)) if (process.env[k] === undefined) process.env[k] = v;
+// Lambda hands the tool its role's credentials. The role can only write logs, so the tool has no use
+// for them, and libraries that pick them up by themselves shouldn't. (They're still in /proc/self/environ:
+// what keeps the tool harmless is the role, not this.)
+for (const k of ["AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN"]) delete process.env[k];
 const endpoint = process.env.AWS_LAMBDA_HTTP_ENDPOINT ?? "";
 process.env.PORT = endpoint.slice(endpoint.lastIndexOf(":") + 1) || process.env.PORT || "8080";
 const inRoot = (p) => (isAbsolute(p) ? join(root, p) : resolve(cwd, p));

@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
 import { createServer, request, type IncomingHttpHeaders, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
+import type { InvokeCall } from "@kuriko/adapter-core";
 import { createLocalAdapter } from "@kuriko/adapter-local";
 import { connect, migrate, setToolLive, setToolOrigin, upsertTool, type Sql } from "@kuriko/db";
 import { createToolsProxy, toolPagePolicy } from "../../apps/gateway/src/tools-proxy.ts";
@@ -24,6 +25,10 @@ let echoUrl: string;
 let gateway: Server;
 let port: number;
 const cloud = createLocalAdapter({ secrets: {} });
+/** Every call the proxy asked the runtime's invoke headers for, as the cloud saw it. */
+const asked: InvokeCall[] = [];
+const invokeHeaders = cloud.runtime.invokeHeaders.bind(cloud.runtime);
+cloud.runtime.invokeHeaders = (call) => (asked.push(call), invokeHeaders(call));
 /** What the proxy counted for analytics, as "tool person kind". */
 const noted: string[] = [];
 const toolHost = () => `t-0a1b2c3d.localhost:${port}`;
@@ -125,7 +130,7 @@ test("a tool's code never sees the person's credentials, Kuriko's cookies, or id
   const seen = JSON.parse(r.body) as { path: string; headers: IncomingHttpHeaders };
   assert.equal(seen.path, `/t/${TOOL}/echo?x=1`);
   // The person's token is replaced by Kuriko's own, for calling the tool's service in the cloud.
-  assert.equal(seen.headers.authorization, (await cloud.runtime.invokeHeaders(echoUrl)).authorization);
+  assert.equal(seen.headers.authorization, (await invokeHeaders({ method: "GET", url: `${echoUrl}/t/${TOOL}/echo?x=1` })).authorization);
   assert.doesNotMatch(JSON.stringify(seen.headers), /the-persons-kuriko-token|c3B5OnNweQ|shout|kuriko_pass|boss@/);
   assert.equal(seen.headers["proxy-authorization"], undefined);
   assert.equal(seen.headers.cookie, "theme=dark", "the tool's own cookies only");
@@ -138,6 +143,17 @@ test("a tool's code never sees the person's credentials, Kuriko's cookies, or id
   assert.equal(seen.headers["x-forwarded-prefix"], `/t/${TOOL}`);
   assert.equal(seen.headers["x-forwarded-host"], toolHost());
   assert.equal(seen.headers.host, new URL(echoUrl).host);
+});
+
+test("the proxy asks for invoke headers for exactly the call it makes", async () => {
+  // A cloud may sign the method, path and query (AWS does), so they must match what the tool is sent.
+  asked.length = 0;
+  const r = await call("DELETE", `/t/${TOOL}/rows/7?confirm=yes&b=2`, { ...signedIn, origin: `http://${toolHost()}` });
+  assert.equal(r.status, 200, r.body);
+  const seen = JSON.parse(r.body) as { method: string; path: string };
+  assert.deepEqual(asked, [{ method: "DELETE", url: `${echoUrl}${seen.path}` }]);
+  assert.equal(seen.method, "DELETE");
+  assert.equal(seen.path, `/t/${TOOL}/rows/7?confirm=yes&b=2`);
 });
 
 test("with only Kuriko's cookies, the tool gets no cookie header at all", async () => {

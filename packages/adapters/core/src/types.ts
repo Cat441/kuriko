@@ -44,6 +44,13 @@ export interface DeployInput {
   env?: Record<string, string>;
 }
 
+/** One call Kuriko makes to a tool: see Runtime.invokeHeaders. */
+export interface InvokeCall {
+  method: string;
+  /** The full address called: the tool's live or preview address, path and query included. */
+  url: string;
+}
+
 /**
  * Runs tools. Deploys never touch live traffic: deploy creates a revision, promote moves traffic
  * to it, rollback moves traffic to the revision that was live before.
@@ -56,10 +63,14 @@ export interface Runtime {
   status(toolId: string): Promise<ToolStatus | null>;
   destroy(toolId: string): Promise<void>;
   /**
-   * Headers that let Kuriko (and only Kuriko) call a tool at `url`, its live or preview address.
-   * Tools aren't reachable without them: people reach tools through Kuriko, signed in.
+   * Headers that let Kuriko (and only Kuriko) make one call to a tool: `method` on `url`, the full
+   * address called (the tool's live or preview address, with the path and query). Tools aren't
+   * reachable without them: people reach tools through Kuriko, signed in.
+   *
+   * A cloud may bind them to that one request (AWS signs the method, path and query), so ask for
+   * them once per call and send the request exactly as described.
    */
-  invokeHeaders(url: string): Promise<Record<string, string>>;
+  invokeHeaders(call: InvokeCall): Promise<Record<string, string>>;
 }
 
 /** Where a builder uploads a tool's source. The URL is itself the credential, so it is short-lived. */

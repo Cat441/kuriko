@@ -145,7 +145,7 @@ describe("aws pack: the zip", () => {
 describe("aws pack: a whole image", () => {
   const baseLayer = tar([{ name: "usr/local/bin/node", data: "the base's node" }, { name: "etc/os-release", data: "debian" }]);
   const server = `import { createServer } from "node:http";
-createServer((req, res) => res.end(JSON.stringify({ path: req.url, cwd: process.cwd(), greeting: process.env.GREETING, tool: process.env.KURIKO_TOOL_ID, argv: process.argv.slice(2) })))
+createServer((req, res) => res.end(JSON.stringify({ path: req.url, cwd: process.cwd(), greeting: process.env.GREETING, tool: process.env.KURIKO_TOOL_ID, argv: process.argv.slice(2), aws: Object.keys(process.env).filter((k) => k.startsWith("AWS_")).sort() })))
   .listen(Number(process.env.PORT));
 `;
   const toolLayers = [tar([{ name: "app/server.mjs", data: server }, { name: "app/data.json", data: "{}" }]), tar([{ name: "app/.wh.data.json" }])];
@@ -170,7 +170,7 @@ createServer((req, res) => res.end(JSON.stringify({ path: req.url, cwd: process.
     const image = savedImage([baseLayer, ...toolLayers], config());
     const { dir, out } = unzipTo(packImage(read(image), image.length, base));
     const port = 20000 + Math.floor(Math.random() * 20000);
-    const child = spawn(process.execPath, [join(out, LAUNCHER)], { env: { AWS_LAMBDA_HTTP_ENDPOINT: `127.0.0.1:${port}`, KURIKO_TOOL_ID: "crm", PATH: process.env.PATH }, stdio: "inherit" });
+    const child = spawn(process.execPath, [join(out, LAUNCHER)], { env: { AWS_LAMBDA_HTTP_ENDPOINT: `127.0.0.1:${port}`, KURIKO_TOOL_ID: "crm", PATH: process.env.PATH, AWS_ACCESS_KEY_ID: "AKIDEXAMPLE", AWS_SECRET_ACCESS_KEY: "s", AWS_SESSION_TOKEN: "t", AWS_REGION: "eu-west-2" }, stdio: "inherit" });
     try {
       let answer: Record<string, unknown> | null = null;
       for (let i = 0; i < 50 && !answer; i++) {
@@ -182,6 +182,7 @@ createServer((req, res) => res.end(JSON.stringify({ path: req.url, cwd: process.
       assert.equal(answer.greeting, "hi", "the image's own environment");
       assert.equal(answer.tool, "crm", "the revision's environment wins");
       assert.deepEqual(answer.argv, ["--hello"]);
+      assert.deepEqual(answer.aws, ["AWS_LAMBDA_HTTP_ENDPOINT", "AWS_REGION"], "the role's credentials aren't left in process.env");
       assert.equal(answer.cwd, realpathSync(join(out, "app")));
     } finally {
       child.kill();
