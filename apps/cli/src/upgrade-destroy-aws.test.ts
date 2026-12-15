@@ -37,11 +37,15 @@ test("destroy deletes exactly the secrets install made, never the IdP's or the a
 test("destroy lists what goes, from the install's state", () => {
   const r = (type: string, name: string, mode = "managed") => ({ address: `module.kuriko.${mode === "data" ? "data." : ""}${type}.${name}`, mode, type, values: {} });
   const a = { project: "kuriko-i", aws: { domains: { web: "app.acme.com", gateway: "mcp.acme.com", tools: "acme-tools.com" } } } as unknown as Answers & { aws: AwsAnswers };
-  const state = { values: { root_module: { child_modules: [{ resources: [r("aws_db_instance", "kuriko"), r("aws_cloudfront_distribution", "kuriko"), r("aws_caller_identity", "this", "data")] }] } } };
+  // The tools' bucket sits a module deeper (module.kuriko.module.tools): it must still be listed.
+  const bucket = { address: "module.kuriko.module.tools.aws_s3_bucket.tools", mode: "managed", type: "aws_s3_bucket", values: {} };
+  const kuriko = { resources: [r("aws_db_instance", "kuriko"), r("aws_cloudfront_distribution", "kuriko"), r("aws_caller_identity", "this", "data")], child_modules: [{ resources: [bucket] }] };
+  const state = { values: { root_module: { child_modules: [kuriko] } } };
   const lines = awsDeletes(state as never, a);
-  assert.equal(lines.length, 2);
+  assert.equal(lines.length, 3);
   assert.match(lines[0]!, /database kuriko-i.*No final snapshot/);
   assert.match(lines[1]!, /app\.acme\.com, mcp\.acme\.com and \*\.acme-tools\.com/);
+  assert.match(lines[2]!, /tools' bucket/);
   assert.throws(() => awsDeletes({ values: { root_module: { child_modules: [{ resources: [r("aws_caller_identity", "this", "data")] }] } } } as never, a), /no Kuriko resources/);
 });
 
