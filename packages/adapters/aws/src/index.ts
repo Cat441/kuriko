@@ -5,6 +5,7 @@ import { AwsSecrets } from "./secrets.ts";
 
 export { ACCOUNT, AwsApiError, awsJsonCall, awsRestCall, REGION, type AwsJsonCall, type AwsJsonService, type AwsRestCall, type AwsRestService } from "./api.ts";
 export { containerUrl, credentialSource, type CredentialSource } from "./credentials.ts";
+export { AwsAddresses, siteOf } from "./addresses.ts";
 export { AwsBuilder, BUILD_SCRIPT, buildspec, type AwsBuilderConfig } from "./builder.ts";
 export { AwsDeployEvents, type AwsEventsConfig } from "./events.ts";
 export { AwsKeys } from "./keys.ts";

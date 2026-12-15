@@ -4,7 +4,7 @@ import { after, before, describe, test } from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { randomBytes } from "node:crypto";
-import { createServer, type Server } from "node:http";
+import { createServer, request, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
@@ -67,6 +67,7 @@ const fakeCrm: typeof fetch = async (input, init) => {
   return Response.json({ results: [{ id: "n1", Name: `Visible to ${crmTokens.get(token)}` }] });
 };
 let gw: Awaited<ReturnType<typeof startGateway>>;
+let gatewayOptions: Parameters<typeof startGateway>[0];
 /** Counts tool use for analytics; tests flush it themselves rather than wait for its timer. */
 let activity: Activity;
 let cloud: ReturnType<typeof createLocalAdapter>;
@@ -162,7 +163,7 @@ before(async () => {
   connections = createConnections({ sql: gatewaySql, cloud, fetch: fakeCrm, redirectUri: () => `${gw.url}/connect/callback` });
   connectors = createConnectorReader(cloud.secrets, { connections, apiFetch: fakeCrm });
   activity = createActivity(gatewaySql, { flushMs: 3_600_000, settingMs: 0, log: (m) => console.error(m) });
-  gw = await startGateway({
+  gatewayOptions = {
     port: 0,
     activity,
     issuer: ISSUER,
@@ -183,7 +184,8 @@ before(async () => {
     webUrl: "http://web.test",
     connections,
     log: () => {},
-  });
+  };
+  gw = await startGateway(gatewayOptions);
 });
 
 after(async () => {
@@ -197,6 +199,19 @@ after(async () => {
   await admin?.unsafe(`drop database if exists ${dbName} with (force)`);
   await admin?.end();
 });
+
+/** A GET with exactly these headers, Host included (fetch won't send a Host of our choosing). */
+function rawGet(url: string, headers: Record<string, string>) {
+  return new Promise<{ status: number; body: string }>((resolve, reject) => {
+    const req = request(url, { headers }, (res) => {
+      let body = "";
+      res.on("data", (c) => (body += c));
+      res.on("end", () => resolve({ status: res.statusCode ?? 0, body }));
+    });
+    req.on("error", reject);
+    req.end();
+  });
+}
 
 describe("gateway", () => {
   test("no token: 401 pointing MCP clients at the authorization server", async () => {
@@ -2223,5 +2238,50 @@ describe("one person per email address", () => {
     const r = await mcp();
     assert.equal(r.status, 401);
     assert.match(r.headers.get("www-authenticate") ?? "", /invalid_token/);
+  });
+});
+
+describe("a gateway behind a front door (AWS: CloudFront)", () => {
+  const door = { hostHeader: "x-forwarded-host", authorizationHeader: "x-kuriko-authorization" };
+
+  test("uses the host the front door says the browser asked for, and refuses any request without it", async () => {
+    const fronted = await startGateway({ ...gatewayOptions, cloud: { ...gatewayOptions.cloud, frontDoor: door } });
+    try {
+      const own = new URL(fronted.url).host;
+      const toolHost = new URL(gatewayOptions.cloud.addresses.origin(fronted.url, "t-0000abcd")).host;
+      // Host is the gateway's own endpoint behind a front door: on its own it says nothing.
+      assert.equal((await rawGet(`${fronted.url}/healthz`, { host: own })).status, 421, "no front door header: refused");
+      assert.equal((await rawGet(`${fronted.url}/healthz`, { host: toolHost })).status, 421, "a tool's Host without the header is refused too");
+      for (const bad of ["", "evil host", "a/b", "x.test:port"]) assert.equal((await rawGet(`${fronted.url}/healthz`, { host: own, "x-forwarded-host": bad })).status, 421, JSON.stringify(bad));
+      assert.equal((await rawGet(`${fronted.url}/healthz`, { host: "anything", "x-forwarded-host": own })).status, 200, "the gateway's own host, from the header");
+      // A tool's host in the header goes to the tools proxy, exactly as that Host does on a gateway with no front door.
+      const direct = await rawGet(`${gw.url}/`, { host: toolHost.replace(own, new URL(gw.url).host) });
+      const viaHeader = await rawGet(`${fronted.url}/`, { host: own, "x-forwarded-host": toolHost });
+      assert.equal(viaHeader.status, direct.status);
+      assert.equal(viaHeader.body, direct.body);
+      assert.notEqual((await rawGet(`${fronted.url}/`, { host: own, "x-forwarded-host": own })).body, viaHeader.body, "and the gateway's own host doesn't");
+    } finally {
+      await fronted.close();
+    }
+  });
+
+  test("the browser's Authorization comes from the front door's header, and only from there", async () => {
+    const fronted = await startGateway({ ...gatewayOptions, cloud: { ...gatewayOptions.cloud, frontDoor: door } });
+    try {
+      const own = new URL(fronted.url).host;
+      const { access_token } = await tokens("dan");
+      const mcp = (headers: Record<string, string>) =>
+        fetch(`${fronted.url}/mcp`, { method: "POST", headers: { "x-forwarded-host": own, "content-type": "application/json", accept: "application/json, text/event-stream", ...headers }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "t", version: "1" } } }) });
+      assert.equal((await mcp({ "x-kuriko-authorization": `Bearer ${access_token}` })).status, 200, "the token, from the front door's header");
+      assert.equal((await mcp({ authorization: `Bearer ${access_token}` })).status, 401, "an Authorization the front door didn't vouch for is ignored");
+      assert.equal((await mcp({})).status, 401);
+    } finally {
+      await fronted.close();
+    }
+  });
+
+  test("front door headers that aren't plain x- header names are refused at start", async () => {
+    await assert.rejects(startGateway({ ...gatewayOptions, cloud: { ...gatewayOptions.cloud, frontDoor: { ...door, hostHeader: "Host" } } }), /Not a front door header/);
+    await assert.rejects(startGateway({ ...gatewayOptions, cloud: { ...gatewayOptions.cloud, frontDoor: { hostHeader: "x-a", authorizationHeader: "x-a" } } }), /must differ/);
   });
 });

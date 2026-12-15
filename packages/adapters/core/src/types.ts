@@ -260,6 +260,12 @@ export interface DeployEvents {
   }): Promise<DeployEvent | null>;
 }
 
+/** The headers a cloud's front door puts the browser's own Host and Authorization in (lowercase, x-…). */
+export interface FrontDoor {
+  hostHeader: string;
+  authorizationHeader: string;
+}
+
 export interface CloudAdapter {
   name: string;
   runtime: Runtime;
@@ -271,6 +277,16 @@ export interface CloudAdapter {
   bigquery?: BigQueryIdentity;
   /** Only on a cloud that calls the gateway about deploys (Google Cloud, through Pub/Sub; AWS, through EventBridge). */
   events?: DeployEvents;
+  /**
+   * Only where a front door the cloud guarantees is the gateway's only way in (AWS: CloudFront, which
+   * signs every request to an endpoint that takes nothing else). That front door has to send the
+   * gateway's own hostname as Host, and can't pass a browser's Authorization on every request without
+   * caching, which could serve one tool's page at another's address. So it copies both into headers of
+   * its own, always overwriting (or removing) whatever the browser sent under those names. The gateway
+   * puts them back as Host and Authorization before anything else reads the request, and refuses any
+   * request without the host one.
+   */
+  frontDoor?: FrontDoor;
 }
 
 export class NotFoundError extends Error {

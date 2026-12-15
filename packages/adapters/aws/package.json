@@ -7,6 +7,7 @@
     ".": "./src/index.ts"
   },
   "dependencies": {
-    "@kuriko/adapter-core": "*"
+    "@kuriko/adapter-core": "*",
+    "tldts": "^7.4.19"
   }
 }
