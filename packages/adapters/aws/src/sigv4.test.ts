@@ -1,7 +1,7 @@
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { canonicalQuery, canonicalUri, sha256Hex, sign } from "./sigv4.ts";
+import { canonicalQuery, canonicalUri, presign, sha256Hex, sign } from "./sigv4.ts";
 
 interface Vector {
   name: string;
@@ -17,6 +17,9 @@ interface Vector {
   signBody: boolean;
   canonicalRequest: string;
   authorization: string;
+  queryCanonicalRequest: string;
+  querySignature: string;
+  expiresIn: number;
 }
 
 /** AWS's own SigV4 test suite (aws-c-auth, Apache-2.0): see the file's "source" for the exact commit. */
@@ -36,6 +39,22 @@ describe("sigv4 against AWS's test suite", () => {
       );
       assert.equal(canonicalRequest, v.canonicalRequest);
       assert.equal(added.authorization, v.authorization);
+    });
+  }
+});
+
+describe("presigned urls against AWS's test suite", () => {
+  for (const v of vectors) {
+    test(v.name, () => {
+      const host = v.headers.find(([k]) => k.toLowerCase() === "host")![1];
+      const headers = v.headers.filter(([k]) => k.toLowerCase() !== "host");
+      const { query, canonicalRequest } = presign(
+        { method: v.method, host, path: v.path, query: v.query, headers, ...(v.signBody ? { payloadHash: sha256Hex(v.body) } : {}) },
+        { accessKeyId: v.credentials.access_key_id, secretAccessKey: v.credentials.secret_access_key, ...(v.credentials.token ? { sessionToken: v.credentials.token } : {}) },
+        { region: v.region, service: v.service, now: new Date(v.timestamp), expiresIn: v.expiresIn },
+      );
+      assert.equal(canonicalRequest, v.queryCanonicalRequest);
+      assert.equal(query.slice(query.lastIndexOf("X-Amz-Signature=") + 16), v.querySignature);
     });
   }
 });

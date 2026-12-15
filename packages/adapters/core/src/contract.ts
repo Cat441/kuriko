@@ -29,7 +29,7 @@ export function sourceArchive(files: Record<string, string>): Buffer {
 
 /** Uploads as a builder's machine does: one PUT to the upload URL, with the headers the adapter asks for. */
 export async function putUpload(up: Upload, archive: Buffer) {
-  assert.ok(Object.entries(up.headers).every(([k, v]) => /^[A-Za-z0-9-]+$/.test(k) && /^[A-Za-z0-9/.+_ -]+$/.test(v)), `upload headers must be shell-safe: ${JSON.stringify(up.headers)}`);
+  assert.ok(Object.entries(up.headers).every(([k, v]) => /^[A-Za-z0-9-]+$/.test(k) && /^[A-Za-z0-9/.+_ *-]+$/.test(v)), `upload headers must be shell-safe: ${JSON.stringify(up.headers)}`);
   assert.equal(up.headers["content-type"], "application/gzip");
   const res = await fetch(up.url, { method: "PUT", headers: up.headers, body: new Uint8Array(archive) });
   assert.ok(res.ok, `upload failed: ${res.status} ${await res.text()}`);

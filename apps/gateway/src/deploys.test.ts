@@ -37,6 +37,22 @@ test("both send the headers the cloud asks for", () => {
   }
 });
 
+test("a * in a header reaches curl as it is, never as the folder's files", () => {
+  // S3's create-once header is "If-None-Match: *": in single quotes, no shell expands it.
+  const dir = mkdtempSync(join(tmpdir(), "kuriko-cmd-"));
+  try {
+    mkdirSync(join(dir, "tool"));
+    mkdirSync(join(dir, "bin"));
+    writeFileSync(join(dir, "tool", "Dockerfile"), "FROM scratch\n");
+    writeFileSync(join(dir, "bin", "curl"), `#!/bin/sh\nfor a in "$@"; do printf '%s\\n' "$a"; done > "${join(dir, "args")}"\n`, { mode: 0o755 });
+    const { command } = uploadCommands("d-1", url, { "content-type": "application/gzip", "if-none-match": "*" });
+    execFileSync("sh", ["-c", command], { cwd: join(dir, "tool"), env: { ...process.env, PATH: `${join(dir, "bin")}:${process.env.PATH}`, TMPDIR: dir } });
+    assert.ok(readFileSync(join(dir, "args"), "utf8").split("\n").includes("if-none-match: *"));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test("a header that could break out of its quotes is refused, not written into the command", () => {
   const bads: Record<string, string>[] = [{ "x-a": "b'; rm -rf ~; '" }, { "x-a": "$(id)" }, { "x a": "b" }, { "x-a": "b\nc" }];
   for (const bad of bads)
