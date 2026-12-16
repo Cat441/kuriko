@@ -79,10 +79,13 @@ export function Lifecycle(props: {
       key: "preview",
       label: "Preview",
       color: COLOR.preview,
-      state: waiting && !pending ? "here" : waiting || live ? "passed" : "ahead",
-      status: waiting ? "Ready" : null,
+      // While a version builds, nothing has reached Preview yet: it's greyed out until it lands.
+      state: moving ? "ahead" : waiting && !pending ? "here" : waiting || live ? "passed" : "ahead",
+      status: moving ? null : waiting ? "Ready" : null,
       when: waiting ? ago(waiting.createdAt, now) : null,
-      detail: waiting ? (
+      detail: moving ? (
+        <span className="text-muted-foreground">The new version lands here when it&apos;s built.</span>
+      ) : waiting ? (
         <>
           {waiting.message ?? "A new version, not live yet."}
           {waiting.fixes.length > 0 && (
@@ -102,6 +105,7 @@ export function Lifecycle(props: {
       actions:
         waiting &&
         !pending &&
+        !moving &&
         (asking ? (
           <>
             <button type="button" onClick={() => (setAsking(false), props.onPublish(waiting.id))} className={buttonClass("primary", "sm")}>
@@ -129,7 +133,7 @@ export function Lifecycle(props: {
             label: "Review",
             color: review?.status === "rejected" ? COLOR.refused : COLOR.review,
             // A new preview hasn't been reviewed yet; with none waiting, what's live got past here.
-            state: (pending || review?.status === "rejected" ? "here" : live && !waiting ? "passed" : "ahead") as State,
+            state: (pending || review?.status === "rejected" ? "here" : live && !waiting && !moving ? "passed" : "ahead") as State,
             status: pending ? "Waiting" : review?.status === "rejected" ? "Turned down" : null,
             when: review ? ago(review.at, now) : null,
             detail: pending ? (
