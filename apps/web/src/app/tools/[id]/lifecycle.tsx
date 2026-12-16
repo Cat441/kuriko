@@ -177,7 +177,7 @@ export function Lifecycle(props: {
 
 
   return (
-    <section aria-label="Where it stands" className="mt-6 rounded-lg border bg-card px-6 pt-5 pb-4">
+    <section aria-label="Where it stands" className="mt-6 rounded-lg border bg-card px-6 pt-[38px] pb-4">
       {/* Stations spread edge to edge, each the same width, so they sit evenly along the line. */}
       <ol className="relative flex w-full justify-between">
         {/* One unbroken line from the first station to the last: each stretch blends from one
