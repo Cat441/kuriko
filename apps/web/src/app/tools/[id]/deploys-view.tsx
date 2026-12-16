@@ -156,11 +156,33 @@ function took(d: DeployRow, now: number) {
   return s < 60 ? `${s}s` : s < 3600 ? `${Math.floor(s / 60)}m ${s % 60}s` : `${Math.round(s / 3600)}h`;
 }
 
-function Avatar({ email }: { email: string }) {
-  const initials = person(email).split(/[._-]/).map((w) => w[0]).filter(Boolean).slice(0, 2).join("").toUpperCase();
+/** Who made a version: their picture (or initials), with their profile on hover. */
+function Author({ d }: { d: DeployRow }) {
+  const name = d.byName || person(d.by);
+  const initials = name.split(/[\s._-]+/).map((w) => w[0]).filter(Boolean).slice(0, 2).join("").toUpperCase();
+  const [broken, setBroken] = useState(false);
+  const face = (size: string, text: string) =>
+    d.byImage && !broken ? (
+      // eslint-disable-next-line @next/next/no-img-element -- a small picture from the sign-in provider
+      <img src={d.byImage} alt="" referrerPolicy="no-referrer" onError={() => setBroken(true)} className={cx(size, "shrink-0 rounded-full object-cover")} />
+    ) : (
+      <span aria-hidden className={cx(size, text, "flex shrink-0 items-center justify-center rounded-full bg-muted font-semibold text-muted-foreground")}>
+        {initials || "?"}
+      </span>
+    );
   return (
-    <span title={email} className="flex size-5 shrink-0 items-center justify-center rounded-full bg-muted text-[9px] font-semibold text-muted-foreground">
-      {initials || "?"}
+    <span className="group/author relative flex" tabIndex={0} aria-label={`Made by ${name}`}>
+      {face("size-7", "text-[10px]")}
+      {/* The profile, on hover or focus. */}
+      <span role="tooltip" className="absolute top-full left-0 z-30 hidden pt-2 group-hover/author:block group-focus/author:block">
+        <span className="flex w-60 items-center gap-3 rounded-lg border bg-card p-3 shadow-lg">
+          {face("size-10", "text-xs")}
+          <span className="min-w-0">
+            <span className="block truncate text-sm font-medium">{name}</span>
+            <span className="block truncate text-xs text-muted-foreground">{d.by}</span>
+          </span>
+        </span>
+      </span>
     </span>
   );
 }
@@ -187,7 +209,8 @@ function DeployItem(props: {
   }, [asking]);
   return (
     <li className={cx("group", open && "bg-muted/30")}>
-      <div className="flex flex-wrap items-center gap-x-6 gap-y-2 px-4 py-3 text-sm md:grid md:grid-cols-[9.5rem_8rem_minmax(0,1fr)_8.5rem_auto] md:gap-x-4">
+      <div className="flex flex-wrap items-center gap-x-6 gap-y-2 px-4 py-3 text-sm md:grid md:grid-cols-[1.75rem_9rem_8rem_minmax(0,1fr)_auto] md:gap-x-4">
+        <Author d={d} />
         {/* which deploy, and what it is now (like Vercel's environment line) */}
         <div className="min-w-0">
           <button type="button" onClick={props.onToggle} className="font-medium hover:underline" title={`${new Date(d.createdAt).toLocaleString()} · ${d.id} · show build log`}>
@@ -230,12 +253,6 @@ function DeployItem(props: {
               {d.error}
             </button>
           )}
-        </div>
-        {/* when, who */}
-        <div className="flex items-center gap-2 text-xs text-muted-foreground md:justify-end">
-          <span>by</span>
-          <Avatar email={d.by} />
-          <span className="truncate">{person(d.by)}</span>
         </div>
         {/* actions, in a menu */}
         <div className="ml-auto flex items-center justify-end">

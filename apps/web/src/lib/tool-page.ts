@@ -8,6 +8,9 @@ export interface DeployRow {
   state: Deployment["state"];
   message: string | null;
   by: string;
+  /** Who made it, as Kuriko knows them from sign-in: their name and picture, if any. */
+  byName: string | null;
+  byImage: string | null;
   createdAt: string;
   updatedAt: string;
   error: string | null;
@@ -83,7 +86,7 @@ export async function toolView(p: Principal, id: string): Promise<ToolView | nul
     reviewsRequired(db()),
   ]);
   const names = new Map(everyone.map((x) => [x.email.toLowerCase(), x.name]));
-  const faces = await pictures(db(), shares.filter((s) => s.kind === "person").map((s) => s.who));
+  const faces = await pictures(db(), [...new Set([...shares.filter((s) => s.kind === "person").map((s) => s.who), ...deploys.map((d) => d.createdBy)])]);
   const liveDeploy = deploys.find((d) => d.revisionId && d.revisionId === tool.liveRevision) ?? null;
   const current = history.find((h) => h.revisionId === tool.liveRevision) ?? null;
   const lastLive = new Map<string, Date>();
@@ -132,6 +135,8 @@ export async function toolView(p: Principal, id: string): Promise<ToolView | nul
         state: d.state,
         message: d.message,
         by: d.createdBy,
+        byName: names.get(d.createdBy.toLowerCase()) ?? null,
+        byImage: faces.get(d.createdBy.toLowerCase()) ?? null,
         createdAt: d.createdAt.toISOString(),
         updatedAt: d.updatedAt.toISOString(),
         error: d.error,
