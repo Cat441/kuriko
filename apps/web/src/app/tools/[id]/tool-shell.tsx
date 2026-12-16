@@ -3,7 +3,7 @@
 import { useEffect, useState, type ComponentType } from "react";
 import Link from "next/link";
 import type { ToolBasics, ToolView } from "@/lib/tool-page.ts";
-import { AppSquare, ArrowLeft, BarChart, Bug, ExternalLink, Lightbulb, PanelLeft, Rocket, Settings, ShieldCheck, buttonClass, cx } from "@/components/ui.tsx";
+import { AppSquare, ArrowLeft, BarChart, ExternalLink, MessageSquare, PanelLeft, Rocket, Settings, ShieldCheck, buttonClass, cx } from "@/components/ui.tsx";
 import type { IssueKind } from "@kuriko/access";
 import { DeploysView } from "./deploys-view.tsx";
 import { IssuesView, type IssueAt } from "./issues-view.tsx";
@@ -12,18 +12,15 @@ import { GeneralView } from "./general-view.tsx";
 import { newerPreview } from "./lifecycle.tsx";
 import type { UsageView } from "@/lib/usage.ts";
 
-export type View = "app" | "general" | "deployments" | "requests" | "bugs" | "analytics";
+export type View = "app" | "general" | "deployments" | "feedback" | "analytics";
 
-/** The issue kind each issues view shows. */
-const KIND = { requests: "feature", bugs: "bug" } as const satisfies Partial<Record<View, IssueKind>>;
-const isIssues = (v: View): v is keyof typeof KIND => v === "requests" || v === "bugs";
+const isIssues = (v: View) => v === "feedback";
 
 const ITEMS: { id: View; label: string; icon: ComponentType<{ className?: string }>; manage?: boolean; own?: boolean; analytics?: boolean }[] = [
   { id: "app", label: "App", icon: AppSquare },
   { id: "general", label: "General", icon: Settings, own: true },
   { id: "deployments", label: "Deployments", icon: Rocket, manage: true },
-  { id: "requests", label: "Feature requests", icon: Lightbulb },
-  { id: "bugs", label: "Bug reports", icon: Bug },
+  { id: "feedback", label: "Feedback", icon: MessageSquare },
   { id: "analytics", label: "Analytics", icon: BarChart, analytics: true },
 ];
 
@@ -93,7 +90,7 @@ export function ToolShell(props: {
         {!collapsed && <p className="mb-2 truncate px-2.5 text-sm font-semibold">{basics.name}</p>}
         {items.map(({ id, label, icon: Icon }) => {
           const active = view === id;
-          const count = id === "requests" ? unread?.feature : id === "bugs" ? unread?.bug : undefined;
+          const count = id === "feedback" && unread ? unread.feature + unread.bug : undefined;
           return (
             <button
               key={id}
@@ -165,11 +162,9 @@ export function ToolShell(props: {
         ) : isIssues(view) ? (
           <div className="mx-auto w-full max-w-5xl px-4 pb-24 sm:px-8">
             <IssuesView
-              key={view}
               toolId={basics.id}
               owner={basics.owner}
               viewerName={props.viewerName}
-              kind={KIND[view]}
               at={at}
               onNavigate={setAt}
               onUnread={setUnread}

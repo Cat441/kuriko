@@ -16,7 +16,7 @@
 import type { CloudAdapter } from "@kuriko/adapter-core";
 import { canAdminister, canBuildTool, canManage, canSee, canView, type EveryoneRole, type Principal, type ShareRole, type ToolShare } from "@kuriko/access";
 import {
-  decideReview, deploymentForRevision, exportRecords, getDeployment, getReview, getTool, reviewsRequired, latestReadyDeployment, listPublications,
+  closeFixed, decideReview, deploymentForRevision, exportRecords, getDeployment, getReview, getTool, reviewsRequired, latestReadyDeployment, listPublications,
   recordAudit, recordPublication, reopenReview, requestReview, setToolDetails, setToolShare, setToolStatus, setToolVisibility, shareLiveWithEveryone, wasLiveForOrg,
   type Deployment, type PublishReview, type Sql, type Tool, type ToolRecord,
 } from "@kuriko/db";
@@ -66,6 +66,9 @@ async function promote(sql: Sql, cloud: CloudAdapter, by: string, tool: Tool, d:
   const status = await cloud.runtime.promote(tool.id, d.revisionId);
   await recordPublication(sql, { toolId: tool.id, deploymentId: d.id, revisionId: d.revisionId, kind, byEmail: by, audience: tool.visibility }, status.url);
   await recordAudit(sql, { actor: by, action: kind === "publish" ? "publish_tool" : "rollback_tool", target: tool.id, result: "allowed", detail: `${d.id} → ${d.revisionId}${why ? `; ${why}` : ""}` });
+  // Requests and reports this version says it fixes are done now that people have it.
+  const closed = await closeFixed(sql, tool.id, d.id, by);
+  if (closed.length) await recordAudit(sql, { actor: by, action: "close_fixed", target: tool.id, result: "allowed", detail: `${d.id}: ${closed.map((n) => `#${n}`).join(" ")}` });
 }
 
 async function askForReview(sql: Sql, p: Principal, tool: Tool, kind: PublishReview["kind"], deploymentId: string | null) {

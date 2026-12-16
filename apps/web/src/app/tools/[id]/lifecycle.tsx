@@ -2,7 +2,7 @@
 
 import { useEffect, useState, type ReactNode } from "react";
 import type { DeployRow, ToolView } from "@/lib/tool-page.ts";
-import { ago } from "@/components/tool-list.tsx";
+import { ago } from "@/lib/ago.ts";
 import { shareSummary } from "./share-panel.tsx";
 import { buttonClass, cx } from "@/components/ui.tsx";
 
@@ -51,7 +51,11 @@ export function Lifecycle(props: {
       on: !!(waiting || moving),
       pulse: !!moving,
       title: moving ? (moving.state === "building" ? "Building" : moving.state === "uploading" ? "Uploading" : "Starting") : waiting ? "Ready to look at" : "Nothing new",
-      detail: moving ? `Started ${ago(moving.createdAt, now)}` : waiting ? (waiting.message ?? `Made ${ago(waiting.createdAt, now)}`) : "Ask Claude for a change; it lands here first.",
+      detail: moving
+        ? `Started ${ago(moving.createdAt, now)}`
+        : waiting
+          ? `${waiting.message ?? `Made ${ago(waiting.createdAt, now)}`}${waiting.fixes.length ? ` · fixes ${waiting.fixes.map((n) => `#${n}`).join(", ")}` : ""}`
+          : "Ask Claude for a change; it lands here first.",
       when: waiting && !moving ? ago(waiting.createdAt, now) : null,
       actions: waiting && !moving && (
         <>

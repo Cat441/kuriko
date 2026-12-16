@@ -1,6 +1,6 @@
 import "server-only";
 import { canBuildTool, canManage, canSee, type EveryoneRole, type Principal, type ShareRole } from "@kuriko/access";
-import { getTool, latestReview, listDeployments, listPublications, people, pictures, teamChecks, type Deployment } from "@kuriko/db/client";
+import { fixesByDeploy, getTool, latestReview, listDeployments, listPublications, people, pictures, teamChecks, type Deployment } from "@kuriko/db/client";
 import { db } from "./principal.ts";
 
 export interface DeployRow {
@@ -16,6 +16,8 @@ export interface DeployRow {
   wasLiveAt: string | null;
   /** Opens this deploy as a preview (signed in, through Kuriko). */
   previewHref: string | null;
+  /** Feature requests and bug reports it says it fixes (deploy_files' fixes). */
+  fixes: number[];
 }
 
 export interface ToolView {
@@ -74,8 +76,8 @@ export async function toolView(p: Principal, id: string): Promise<ToolView | nul
   const canShare = canManage(p, tool);
   const shares = canShare ? tool.shares : [];
   const shared = shares.filter((s) => s.kind === "team").map((s) => s.who);
-  const [deploys, history, review, everyone, checks] = await Promise.all([
-    listDeployments(db(), id), listPublications(db(), id), latestReview(db(), id), people(db()), shared.length ? teamChecks(db(), shared) : [],
+  const [deploys, history, review, everyone, checks, fixes] = await Promise.all([
+    listDeployments(db(), id), listPublications(db(), id), latestReview(db(), id), people(db()), shared.length ? teamChecks(db(), shared) : [], fixesByDeploy(db(), id),
   ]);
   const names = new Map(everyone.map((x) => [x.email.toLowerCase(), x.name]));
   const faces = await pictures(db(), shares.filter((s) => s.kind === "person").map((s) => s.who));
@@ -131,6 +133,7 @@ export async function toolView(p: Principal, id: string): Promise<ToolView | nul
         live,
         wasLiveAt: !live && lastLive.has(d.id) ? lastLive.get(d.id)!.toISOString() : null,
         previewHref: d.state === "ready" ? openHref(id, `/t/${id}/?kuriko-preview=${d.id}`) : null,
+        fixes: fixes.get(d.id) ?? [],
       };
     }),
   };

@@ -4,7 +4,7 @@ import { useCallback, useEffect, useRef, useState, type ComponentType } from "re
 import type { DeployRow, ToolView } from "@/lib/tool-page.ts";
 import { SharePanel } from "./share-panel.tsx";
 import { Lifecycle } from "./lifecycle.tsx";
-import { ago } from "@/components/tool-list.tsx";
+import { ago } from "@/lib/ago.ts";
 import { ArrowUpCircle, Badge, Check, ExternalLink, Eye, MoreHorizontal, RotateCcw, ScrollText, X, buttonClass, cx } from "@/components/ui.tsx";
 
 const MOVING: DeployRow["state"][] = ["uploading", "building", "deploying"];
@@ -214,7 +214,17 @@ function DeployItem(props: {
         </div>
         {/* what changed */}
         <div className="w-full min-w-0 md:w-auto">
-          {d.message ? <p className="truncate">{d.message}</p> : !(d.state === "failed" && d.error) && <p className="text-muted-foreground">—</p>}
+          {d.message ? <p className="truncate">{d.message}</p> : !(d.state === "failed" && d.error) && !d.fixes.length && <p className="text-muted-foreground">—</p>}
+          {d.fixes.length > 0 && (
+            <p className="mt-0.5 flex flex-wrap items-center gap-1 text-xs text-muted-foreground">
+              Fixes
+              {d.fixes.map((n) => (
+                <a key={n} href={`/tools/${props.toolId}?view=feedback&issue=${n}`} className="rounded-sm bg-muted px-1 font-medium text-foreground hover:underline">
+                  #{n}
+                </a>
+              ))}
+            </p>
+          )}
           {d.state === "failed" && d.error && (
             <button type="button" onClick={props.onToggle} className="block max-w-full truncate text-left text-xs text-red-700 hover:underline dark:text-red-400" title={d.error}>
               {d.error}

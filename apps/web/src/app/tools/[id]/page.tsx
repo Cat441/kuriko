@@ -24,11 +24,11 @@ export default async function ToolPage({ params, searchParams }: PageProps<"/too
   const view: View =
     q.view === "deployments" && deploys ? "deployments"
     : q.view === "general" && deploys?.canShare ? "general"
-    : q.view === "requests" || q.view === "bugs" ? q.view
+    : q.view === "feedback" || q.view === "requests" || q.view === "bugs" ? "feedback"
     : q.view === "analytics" && analytics ? "analytics"
     : "app";
   const usage = view === "analytics" ? await toolUsage(me.principal, id) : null;
-  const issue = view === "requests" || view === "bugs" ? (q.issue === "new" ? "new" : typeof q.issue === "string" && /^[1-9][0-9]{0,8}$/.test(q.issue) ? Number(q.issue) : null) : null;
+  const issue = view === "feedback" ? (q.issue === "new" ? "new" : typeof q.issue === "string" && /^[1-9][0-9]{0,8}$/.test(q.issue) ? Number(q.issue) : null) : null;
   const tool = await issueTool(me.principal, id);
   const unread = tool ? await issueBadges(me.principal, tool) : null;
   const asked = typeof q.preview === "string" && /^d-[0-9a-f]{10}$/.test(q.preview) ? q.preview : null;

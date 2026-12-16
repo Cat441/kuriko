@@ -1,7 +1,7 @@
 import type { CSSProperties, ReactNode } from "react";
 import { redirect } from "next/navigation";
 import { SUPPORTED_CLIENTS, canBuild, canBuildTool, dataAccess, toolRole, type Principal, type SourceAccess } from "@kuriko/access";
-import { homeUsage, listConnectors, myConnections, people, pictures, withDirectoryTeams } from "@kuriko/db/client";
+import { homeUsage, listConnectors, myConnections, people, pictures, waitingPreviews, withDirectoryTeams } from "@kuriko/db/client";
 import type { Connector, MyConnection } from "@kuriko/db/client";
 import { archivedTools, currentPrincipal, db, visibleTools } from "@/lib/principal.ts";
 import { RestoreTool } from "@/components/restore-tool.tsx";
@@ -10,6 +10,7 @@ import { env } from "@/lib/env.ts";
 import { KURIKO_COLORS, KurikoMark, ScribbleUnderline } from "@/components/brand.tsx";
 import { SourceMark } from "@/components/source-mark.tsx";
 import { ToolList, type ToolItem } from "@/components/tool-list.tsx";
+import { ago } from "@/lib/ago.ts";
 import { analyticsOn } from "@/lib/analytics.ts";
 import { teamLabel } from "@/lib/usage.ts";
 import { BuildWith } from "@/components/build-with.tsx";
@@ -31,7 +32,11 @@ export default async function Home() {
   const p = await withDirectoryTeams(db(), signedIn);
   const [tools, archived, connectors, connections, analytics] = await Promise.all([visibleTools(p), archivedTools(p), listConnectors(db()), myConnections(db(), p.email), analyticsOn()]);
   const owners = [...new Set(tools.map((t) => t.ownerEmail))];
-  const [names, faces, usage] = await Promise.all([people(db(), owners), pictures(db(), owners), homeUsage(db(), p.email, tools.map((t) => t.id))]);
+  // Versions waiting for someone to publish them, on tools this person can publish.
+  const publishable = tools.filter((t) => canBuildTool(p, t));
+  const [names, faces, usage, waiting] = await Promise.all([
+    people(db(), owners), pictures(db(), owners), homeUsage(db(), p.email, tools.map((t) => t.id)), waitingPreviews(db(), publishable.map((t) => t.id)),
+  ]);
   const builder = canBuild(p);
   const first = p.name.split(" ")[0] || p.name;
   // Only the apps this install lets sign in (policy.yaml `clients`), in KNOWN_CLIENTS order.
@@ -79,6 +84,37 @@ export default async function Home() {
             <WhoYouAre p={p} sources={sources} connectors={connectors} connections={connections} />
           </div>
         </section>
+
+        {waiting.length > 0 && (
+          <section className="kuriko-rise relative mt-14" style={rise("200ms")} aria-label="Ready for you to review">
+            <SectionTitle title="Ready for you to review" detail="New versions nobody has published yet" />
+            <ul className="mt-4 divide-y overflow-hidden rounded-lg border bg-card">
+              {waiting.map((w) => {
+                const t = tools.find((x) => x.id === w.toolId)!;
+                return (
+                  <li key={w.deploymentId}>
+                    <a href={`/tools/${t.id}?view=deployments`} className="group flex items-center gap-3 px-4 py-3 transition-colors hover:bg-muted/40">
+                      <span aria-hidden className="size-2 shrink-0 rounded-full bg-orange-500 ring-4 ring-orange-500/15" />
+                      <span className="min-w-0 flex-1">
+                        <span className="block truncate text-sm">
+                          <span className="font-medium">{t.name}</span>
+                          {w.message && <span className="text-muted-foreground"> · {w.message}</span>}
+                        </span>
+                        <span className="block text-xs text-muted-foreground">
+                          {w.by === p.email ? "You" : (names.find((x) => x.email.toLowerCase() === w.by.toLowerCase())?.name ?? nameFrom(w.by))} made it {ago(w.createdAt.toISOString(), Date.now())}
+                          {w.fixes > 0 && ` · fixes ${w.fixes} ${w.fixes === 1 ? "request" : "requests"}`}
+                        </span>
+                      </span>
+                      <span className="flex shrink-0 items-center gap-1 text-sm font-medium">
+                        Review <ChevronRight className="size-4 transition-transform group-hover:translate-x-0.5" />
+                      </span>
+                    </a>
+                  </li>
+                );
+              })}
+            </ul>
+          </section>
+        )}
 
         <section className="kuriko-rise relative mt-14" style={rise("220ms")}>
           <SectionTitle title="Tools" detail={tools.length ? `${tools.length} you can open` : undefined} />
