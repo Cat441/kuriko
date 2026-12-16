@@ -128,7 +128,8 @@ export function Lifecycle(props: {
             key: "review",
             label: "Review",
             color: review?.status === "rejected" ? COLOR.refused : COLOR.review,
-            state: (pending || review?.status === "rejected" ? "here" : live ? "passed" : "ahead") as State,
+            // A new preview hasn't been reviewed yet; with none waiting, what's live got past here.
+            state: (pending || review?.status === "rejected" ? "here" : live && !waiting ? "passed" : "ahead") as State,
             status: pending ? "Waiting" : review?.status === "rejected" ? "Turned down" : null,
             when: review ? ago(review.at, now) : null,
             detail: pending ? (
@@ -200,7 +201,8 @@ function lineGradient(stations: Station[]) {
   const stops: string[] = [];
   stations.slice(0, -1).forEach((a, i) => {
     const b = stations[i + 1]!;
-    const lit = a.state !== "ahead" && b.state !== "ahead";
+    // A preview waiting for someone hasn't gone further yet: the line stops at it.
+    const lit = a.state !== "ahead" && b.state !== "ahead" && !(a.key === "preview" && a.state === "here");
     const [from, to] = [(i / n) * 100, ((i + 1) / n) * 100];
     stops.push(`${lit ? a.color : "var(--border)"} ${from}%`, `${lit ? b.color : "var(--border)"} ${to}%`);
   });
