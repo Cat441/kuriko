@@ -19,7 +19,7 @@ const STATUS: Record<DeployRow["state"], { label: string; dot: string; text: str
 
 const person = (email: string) => email.split("@")[0];
 
-export function DeploysView({ initial, onChange, onPreview }: { initial: ToolView; onChange?: (v: ToolView) => void; onPreview: (deploy: string) => void }) {
+export function DeploysView({ initial, onChange, onPreview, onFeedback }: { initial: ToolView; onChange?: (v: ToolView) => void; onPreview: (deploy: string) => void; onFeedback: () => void }) {
   const [view, setViewState] = useState(initial);
   const setView = useCallback((v: ToolView) => (setViewState(v), onChange?.(v)), [onChange]);
   const [now, setNow] = useState(() => Date.now());
@@ -94,10 +94,12 @@ export function DeploysView({ initial, onChange, onPreview }: { initial: ToolVie
         busy={busy}
         onPreview={onPreview}
         onPublish={(d) => act(`publish:${d}`, { action: "publish", deploy: d })}
+        onFeedback={onFeedback}
         share={view.canShare ? <SharePanel view={view} onChanged={refresh} size="sm" label="Share…" /> : null}
       />
 
-      {view.review && <ReviewNote review={view.review} when={(d) => whenOf(view, d, now)} />}
+      {/* A publish or rollback waiting shows on the line; sharing with everyone has no station, so it says so here. */}
+      {view.review?.kind === "share" && <ReviewNote review={view.review} when={(d) => whenOf(view, d, now)} />}
 
       {error && (
         <p role="alert" className="mt-6 rounded-lg border border-destructive/30 bg-destructive/5 px-3 py-2 text-sm text-destructive">

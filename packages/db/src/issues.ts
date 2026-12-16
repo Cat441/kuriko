@@ -196,3 +196,9 @@ export async function waitingPreviews(sql: Sql, toolIds: readonly string[]): Pro
       order by n.created_at desc`),
   ];
 }
+
+/** How many of a tool's requests and reports are open. */
+export async function openIssueCount(sql: Sql, toolId: string): Promise<number> {
+  const [r] = await sql<{ n: number }[]>`select count(*)::int as n from tool_issues where tool_id = ${toolId} and open`;
+  return r?.n ?? 0;
+}

@@ -1,6 +1,6 @@
 import "server-only";
-import { canBuildTool, canManage, canSee, type EveryoneRole, type Principal, type ShareRole } from "@kuriko/access";
-import { fixesByDeploy, getTool, latestReview, listDeployments, listPublications, people, pictures, teamChecks, type Deployment } from "@kuriko/db/client";
+import { canAdminister, canBuildTool, canManage, canSee, type EveryoneRole, type Principal, type ShareRole } from "@kuriko/access";
+import { fixesByDeploy, getTool, latestReview, listDeployments, openIssueCount, reviewsRequired, listPublications, people, pictures, teamChecks, type Deployment } from "@kuriko/db/client";
 import { db } from "./principal.ts";
 
 export interface DeployRow {
@@ -41,6 +41,10 @@ export interface ToolView {
   rollbackTo: string | null;
   deploys: DeployRow[];
   inFlight: boolean;
+  /** Publishing waits for a Kuriko admin's review for this person (policy.yaml reviews, and it reaches everyone). */
+  reviewsApply: boolean;
+  /** Open feature requests and bug reports. */
+  openFeedback: number;
   /** A change for everyone, waiting for an admin's review (S7), or the last one decided. */
   review: { id: string; kind: "publish" | "rollback" | "share"; deploy: string | null; status: "pending" | "rejected"; by: string; at: string; note: string | null } | null;
 }
@@ -76,8 +80,9 @@ export async function toolView(p: Principal, id: string): Promise<ToolView | nul
   const canShare = canManage(p, tool);
   const shares = canShare ? tool.shares : [];
   const shared = shares.filter((s) => s.kind === "team").map((s) => s.who);
-  const [deploys, history, review, everyone, checks, fixes] = await Promise.all([
+  const [deploys, history, review, everyone, checks, fixes, reviews, openFeedback] = await Promise.all([
     listDeployments(db(), id), listPublications(db(), id), latestReview(db(), id), people(db()), shared.length ? teamChecks(db(), shared) : [], fixesByDeploy(db(), id),
+    reviewsRequired(db()), openIssueCount(db(), id),
   ]);
   const names = new Map(everyone.map((x) => [x.email.toLowerCase(), x.name]));
   const faces = await pictures(db(), shares.filter((s) => s.kind === "person").map((s) => s.who));
@@ -106,6 +111,9 @@ export async function toolView(p: Principal, id: string): Promise<ToolView | nul
     openHref: tool.liveUrl ? openHref(id, `/t/${id}/?kuriko-preview=off`) : null,
     live: liveDeploy && current ? { deploy: liveDeploy.id, at: current.at.toISOString(), by: current.byEmail, kind: current.kind } : null,
     rollbackTo,
+    // The same rule the gateway applies when publishing (lifecycle.ts publish).
+    reviewsApply: reviews && tool.visibility === "org" && !canAdminister(p),
+    openFeedback,
     inFlight: deploys.some((d) => d.state === "uploading" || d.state === "building" || d.state === "deploying"),
     // Waiting, or turned down (so the owner sees why); an approved one is simply what's live now.
     review:

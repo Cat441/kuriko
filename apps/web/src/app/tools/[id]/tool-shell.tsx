@@ -187,6 +187,7 @@ export function ToolShell(props: {
                   setPreview(d === live ? null : d);
                   setView("app");
                 }}
+                onFeedback={() => setView("feedback")}
               />
             )}
           </div>
