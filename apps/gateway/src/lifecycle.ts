@@ -17,7 +17,7 @@ import type { CloudAdapter } from "@kuriko/adapter-core";
 import { canAdminister, canBuildTool, canManage, canSee, canView, type EveryoneRole, type Principal, type ShareRole, type ToolShare } from "@kuriko/access";
 import {
   closeFixed, decideReview, deploymentForRevision, exportRecords, getDeployment, getReview, getTool, reviewsRequired, latestReadyDeployment, listPublications,
-  recordAudit, recordPublication, reopenReview, requestReview, setToolDetails, setToolShare, setToolStatus, setToolVisibility, shareLiveWithEveryone, wasLiveForOrg,
+  recordAudit, recordPublication, reopenReview, requestReview, setToolDetails, setToolShare, setToolStatus, setToolVisibility, shareLiveWithEveryone, wasLiveForOrg, withdrawShareReview,
   type Deployment, type PublishReview, type Sql, type Tool, type ToolRecord,
 } from "@kuriko/db";
 
@@ -100,6 +100,8 @@ export async function setVisibility(sql: Sql, p: Principal, tool: Tool, visibili
   if (visibility === "org" && tool.visibility !== "org" && tool.liveRevision && !canAdminister(p) && (await reviewsRequired(sql)))
     return askForReview(sql, p, tool, "share", (await deploymentForRevision(sql, tool.id, tool.liveRevision))?.id ?? null);
   await setToolVisibility(sql, tool.id, visibility);
+  if (visibility === "private" && (await withdrawShareReview(sql, tool.id)))
+    await recordAudit(sql, { actor: p.email, action: "review_withdrawn", target: tool.id, result: "allowed", detail: "share" });
   await recordAudit(sql, { actor: p.email, action: "set_visibility", target: tool.id, result: "allowed", detail: visibility === "org" ? `org; everyone ${tool.everyoneRole}` : visibility });
   return { done: visibility };
 }
@@ -178,6 +180,8 @@ export async function share(sql: Sql, p: Principal, tool: Tool, c: SharingChange
       await setToolVisibility(sql, tool.id, "private");
       await recordAudit(sql, { actor: p.email, action: "set_visibility", target: tool.id, result: "allowed", detail: "private" });
     }
+    // Asked to share with everyone, then changed their mind: the request no longer stands.
+    if (await withdrawShareReview(sql, tool.id)) await recordAudit(sql, { actor: p.email, action: "review_withdrawn", target: tool.id, result: "allowed", detail: "share" });
   } else if (c.everyone) {
     if (tool.visibility === "org") {
       if (tool.everyoneRole !== c.everyone) {

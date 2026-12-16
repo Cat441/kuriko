@@ -156,6 +156,17 @@ function took(d: DeployRow, now: number) {
   return s < 60 ? `${s}s` : s < 3600 ? `${Math.floor(s / 60)}m ${s % 60}s` : `${Math.round(s / 3600)}h`;
 }
 
+const ROLE_DOT = { Admin: "#ff2e88", Builder: "#2f5bff", Viewer: "#ff8a00" } as const;
+
+function RoleTag({ role }: { role: keyof typeof ROLE_DOT }) {
+  return (
+    <span className="inline-flex shrink-0 items-center gap-1 rounded-sm border px-1 py-px text-[10px] font-medium text-muted-foreground">
+      <span aria-hidden className="size-1.5 rounded-full" style={{ background: ROLE_DOT[role] }} />
+      {role}
+    </span>
+  );
+}
+
 /** Who made a version: their picture (or initials), with their profile on hover. */
 function Author({ d }: { d: DeployRow }) {
   const name = d.byName || person(d.by);
@@ -175,12 +186,33 @@ function Author({ d }: { d: DeployRow }) {
       {face("size-7", "text-[10px]")}
       {/* The profile, on hover or focus. */}
       <span role="tooltip" className="absolute top-full left-0 z-30 hidden pt-2 group-hover/author:block group-focus/author:block">
-        <span className="flex w-60 items-center gap-3 rounded-lg border bg-card p-3 shadow-lg">
-          {face("size-10", "text-xs")}
-          <span className="min-w-0">
-            <span className="block truncate text-sm font-medium">{name}</span>
-            <span className="block truncate text-xs text-muted-foreground">{d.by}</span>
+        <span className="block w-72 rounded-lg border bg-card p-3.5 shadow-lg">
+          <span className="flex items-center gap-3">
+            {face("size-11", "text-xs")}
+            <span className="min-w-0">
+              <span className="flex items-center gap-1.5">
+                <span className="truncate text-sm font-medium">{name}</span>
+                {d.byProfile && <RoleTag role={d.byProfile.role} />}
+              </span>
+              <span className="block truncate text-xs text-muted-foreground">{d.by}</span>
+            </span>
           </span>
+          {d.byProfile && (
+            <>
+              {d.byProfile.teams.length > 0 && (
+                <span className="mt-3 flex flex-wrap gap-1">
+                  {d.byProfile.teams.map((t) => (
+                    <span key={t} className="rounded-sm border bg-muted/50 px-1.5 py-0.5 text-[11px] font-medium">
+                      {t}
+                    </span>
+                  ))}
+                </span>
+              )}
+              <span className="mt-3 block border-t pt-2.5 text-xs text-muted-foreground">
+                {d.byProfile.owner ? "Owns this tool" : "Builds this tool"} · made {d.byProfile.versions} {d.byProfile.versions === 1 ? "version" : "versions"}
+              </span>
+            </>
+          )}
         </span>
       </span>
     </span>

@@ -1,7 +1,8 @@
 import "server-only";
-import { canAdminister, canBuildTool, canManage, canSee, type EveryoneRole, type Principal, type ShareRole } from "@kuriko/access";
-import { fixesByDeploy, getTool, latestReview, listDeployments, reviewsRequired, listPublications, people, pictures, teamChecks, type Deployment } from "@kuriko/db/client";
+import { canAdminister, canBuildTool, canManage, canSee, resolvePrincipal, type EveryoneRole, type Principal, type ShareRole } from "@kuriko/access";
+import { fixesByDeploy, getTool, loadPolicy, latestReview, listDeployments, reviewsRequired, listPublications, people, pictures, teamChecks, type Deployment } from "@kuriko/db/client";
 import { db } from "./principal.ts";
+import { teamLabel } from "./usage.ts";
 
 export interface DeployRow {
   id: string;
@@ -11,6 +12,8 @@ export interface DeployRow {
   /** Who made it, as Kuriko knows them from sign-in: their name and picture, if any. */
   byName: string | null;
   byImage: string | null;
+  /** Their profile, for the card on their picture: role, teams, and how many of this tool's versions they made. */
+  byProfile: { role: "Admin" | "Builder" | "Viewer"; teams: string[]; versions: number; owner: boolean } | null;
   createdAt: string;
   updatedAt: string;
   error: string | null;
@@ -81,10 +84,22 @@ export async function toolView(p: Principal, id: string): Promise<ToolView | nul
   const canShare = canManage(p, tool);
   const shares = canShare ? tool.shares : [];
   const shared = shares.filter((s) => s.kind === "team").map((s) => s.who);
-  const [deploys, history, review, everyone, checks, fixes, reviews] = await Promise.all([
+  const [deploys, history, review, everyone, checks, fixes, reviews, policy] = await Promise.all([
     listDeployments(db(), id), listPublications(db(), id), latestReview(db(), id), people(db()), shared.length ? teamChecks(db(), shared) : [], fixesByDeploy(db(), id),
-    reviewsRequired(db()),
+    reviewsRequired(db()), loadPolicy(db()),
   ]);
+  // Each author's role and teams, as policy.yaml sees them now (the same as their next sign-in).
+  const profiles = new Map(
+    everyone
+      .filter((x) => deploys.some((d) => d.createdBy.toLowerCase() === x.email.toLowerCase()))
+      .map((x) => {
+        const who = resolvePrincipal({ email: x.email, name: x.name, idpGroups: x.idpGroups }, policy);
+        const mine = new Set(x.idpGroups);
+        const teams = [...new Set(who.groups.flatMap((g) => g.idpGroups.filter((i) => mine.has(i))))].map(teamLabel);
+        const versions = deploys.filter((d) => d.createdBy.toLowerCase() === x.email.toLowerCase()).length;
+        return [x.email.toLowerCase(), { role: who.role, teams, versions, owner: x.email.toLowerCase() === tool.ownerEmail.toLowerCase() }] as const;
+      }),
+  );
   const names = new Map(everyone.map((x) => [x.email.toLowerCase(), x.name]));
   const faces = await pictures(db(), [...new Set([...shares.filter((s) => s.kind === "person").map((s) => s.who), ...deploys.map((d) => d.createdBy)])]);
   const liveDeploy = deploys.find((d) => d.revisionId && d.revisionId === tool.liveRevision) ?? null;
@@ -137,6 +152,7 @@ export async function toolView(p: Principal, id: string): Promise<ToolView | nul
         by: d.createdBy,
         byName: names.get(d.createdBy.toLowerCase()) ?? null,
         byImage: faces.get(d.createdBy.toLowerCase()) ?? null,
+        byProfile: profiles.get(d.createdBy.toLowerCase()) ?? null,
         createdAt: d.createdAt.toISOString(),
         updatedAt: d.updatedAt.toISOString(),
         error: d.error,

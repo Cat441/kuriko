@@ -820,6 +820,13 @@ describe("gateway", () => {
     assert.match(share.body.waitingForReview, /^r-[0-9a-f]{10}$/);
     assert.match(share.body.why, /admin reviews it first/);
     assert.equal((await maya.get("/t/hello/")).status, 404, "not before an admin approves");
+    // Taking everyone off again withdraws the request: nothing is left waiting for an admin.
+    const changedMind = await dan.call("share_tool", { id: "hello", everyone: "off" });
+    assert.equal(changedMind.error, false);
+    assert.equal((await sql`select status from publish_reviews where id = ${share.body.waitingForReview}`)[0]!.status, "superseded");
+    assert.ok((await sql`select 1 from audit_events where action = 'review_withdrawn' and target = 'hello'`).length);
+    await sql`update publish_reviews set status = 'pending', decided_at = null where id = ${share.body.waitingForReview}`;
+    await sql`update tools set everyone_role = 'editor' where id = 'hello'`;
     const approved = await (await api("tariq"))(`/tools/hello/reviews/${share.body.waitingForReview}`, { decision: "approve" });
     assert.deepEqual(approved.body, { review: share.body.waitingForReview, status: "approved" });
     const opened = await maya.get("/t/hello/");
@@ -890,7 +897,7 @@ describe("gateway", () => {
     assert.deepEqual(history.map((h) => h.by_email), ["dan@kuriko.test", "tariq@kuriko.test", "tariq@kuriko.test", "dan@kuriko.test", "dan@kuriko.test"]);
     assert.deepEqual(history.map((h) => h.audience), ["private", "org", "org", "org", "org"]);
     const reviews = await sql`select action, actor, detail from audit_events where target = 'hello' and action like 'review%' order by id`;
-    assert.deepEqual(reviews.map((r) => r.action), ["review_requested", "review_requested", "review_decide", "review_decide", "review_rejected", "review_requested", "review_requested"]);
+    assert.deepEqual(reviews.map((r) => r.action), ["review_requested", "review_withdrawn", "review_requested", "review_decide", "review_decide", "review_rejected", "review_requested", "review_requested"]);
     assert.ok((await sql`select 1 from audit_events where action = 'publish_tool' and actor = 'tariq@kuriko.test' and detail like ${`%asked for by dan@kuriko.test%`}`).length);
 
     // Making it private never waits; showing it to everyone again does.
