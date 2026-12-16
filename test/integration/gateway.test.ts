@@ -1032,7 +1032,7 @@ describe("gateway", () => {
     const d = (await sql`select id from deployments where tool_id = 'hello' and message = 'Make it friendlier'`)[0]!.id as string;
     await dan.get(`/t/hello/?kuriko-preview=${d}`);
     const html = await (await dan.get("/t/hello/page.html")).text();
-    assert.match(html, new RegExp(`<h1>/revisions/[^<]+</h1><div id="kuriko-preview-bar"[^]*Preview[^]*${d}[^]*View live[^]*http://web.test/tools/hello\\?view=deployments[^]*</div></body>`));
+    assert.match(html, new RegExp(`<h1>/revisions/[^<]+</h1><div id="kuriko-preview-bar"[^]*Preview[^]*${d}[^]*View live[^]*http://web.test/tools/hello\\?view=versions[^]*</div></body>`));
     // Inside Kuriko's own page the shell shows it's a preview, so no bar there.
     assert.doesNotMatch(await (await dan.get("/t/hello/page.html", { headers: { "sec-fetch-dest": "iframe" } })).text(), /kuriko-preview-bar/);
     // The live version has no bar.

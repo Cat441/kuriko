@@ -64,12 +64,12 @@ function RoleSelect({ value, onChange, disabled, label }: { value: Role; onChang
     >
       <option value="viewer">{ROLE_LABEL.viewer}</option>
       <option value="editor">{ROLE_LABEL.editor}</option>
-      <option value="builder" title="Can also change the tool: its code, deploys and publishing. Needs Kuriko's Builder role.">{ROLE_LABEL.builder}</option>
+      <option value="builder" title="Can also change the tool: its code, versions and publishing. Needs Kuriko's Builder role.">{ROLE_LABEL.builder}</option>
     </select>
   );
 }
 
-export function SharePanel({ view, onChanged }: { view: ToolView; onChanged: () => Promise<void> }) {
+export function SharePanel({ view, onChanged, size = "md", label }: { view: ToolView; onChanged: () => Promise<void>; size?: "sm" | "md"; label?: string }) {
   const s = view.sharing;
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -101,9 +101,9 @@ export function SharePanel({ view, onChanged }: { view: ToolView; onChanged: () 
 
   return (
     <>
-      <button type="button" onClick={() => setOpen(true)} className={buttonClass("outline")}>
+      <button type="button" onClick={() => setOpen(true)} className={buttonClass("outline", size)}>
         {s.everyone === "off" && s.people.length + s.teams.length === 0 && <Lock className="size-3.5" />}
-        Share · {shareSummary(s)}
+        {label ?? `Share · ${shareSummary(s)}`}
       </button>
       {open && (
         <div className="fixed inset-0 z-50 flex items-start justify-center overflow-y-auto bg-black/40 px-4 py-[10vh]" onMouseDown={(e) => e.target === e.currentTarget && setOpen(false)}>

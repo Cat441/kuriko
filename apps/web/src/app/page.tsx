@@ -93,7 +93,7 @@ export default async function Home() {
                 const t = tools.find((x) => x.id === w.toolId)!;
                 return (
                   <li key={w.deploymentId}>
-                    <a href={`/tools/${t.id}?view=deployments`} className="group flex items-center gap-3 px-4 py-3 transition-colors hover:bg-muted/40">
+                    <a href={`/tools/${t.id}?view=versions`} className="group flex items-center gap-3 px-4 py-3 transition-colors hover:bg-muted/40">
                       <span aria-hidden className="size-2 shrink-0 rounded-full bg-orange-500 ring-4 ring-orange-500/15" />
                       <span className="min-w-0 flex-1">
                         <span className="block truncate text-sm">

@@ -159,7 +159,7 @@ export function unstyledPages(files: { path: string; content: string; encoding?:
  */
 export function createServer(p: Principal, { sql, connectors, cloud, publicUrl, webUrl, connections }: Deps) {
   const openUrl = (id: string) => `${publicUrl}/t/${id}/`;
-  const manageUrl = (id: string) => `${webUrl}/tools/${id}?view=deployments`;
+  const manageUrl = (id: string) => `${webUrl}/tools/${id}?view=versions`;
   const server = new McpServer({ name: "kuriko", version: "0.0.0" }, { instructions: GUIDE });
   const audit = (action: string, target: string, result: AuditResult, detail?: string) =>
     recordAudit(sql, { actor: p.email, action, target, result, detail });

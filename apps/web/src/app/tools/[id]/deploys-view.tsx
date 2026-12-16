@@ -94,7 +94,7 @@ export function DeploysView({ initial, onChange, onPreview }: { initial: ToolVie
         busy={busy}
         onPreview={onPreview}
         onPublish={(d) => act(`publish:${d}`, { action: "publish", deploy: d })}
-        share={view.canShare ? <SharePanel view={view} onChanged={refresh} /> : null}
+        share={view.canShare ? <SharePanel view={view} onChanged={refresh} size="sm" label="Share…" /> : null}
       />
 
       {view.review && <ReviewNote review={view.review} when={(d) => whenOf(view, d, now)} />}
@@ -108,7 +108,7 @@ export function DeploysView({ initial, onChange, onPreview }: { initial: ToolVie
       {/* ---------------------------------------------------------------- deployments */}
       <section className="mt-10">
         <div className="flex items-baseline justify-between">
-          <h2 className="font-medium">Deployments</h2>
+          <h2 className="font-medium">Versions</h2>
           <p className="text-xs text-muted-foreground">
             {view.inFlight ? (
               <span className="inline-flex items-center gap-1.5">
@@ -116,13 +116,13 @@ export function DeploysView({ initial, onChange, onPreview }: { initial: ToolVie
                 updating live
               </span>
             ) : (
-              `${view.deploys.length} ${view.deploys.length === 1 ? "deploy" : "deploys"}`
+              `${view.deploys.length} ${view.deploys.length === 1 ? "version" : "versions"}`
             )}
           </p>
         </div>
         {view.deploys.length === 0 ? (
           <p className="mt-4 rounded-xl border border-dashed p-8 text-center text-sm text-muted-foreground">
-            No deploys yet. Ask Claude to deploy {view.name}; it shows up here as it builds.
+            No versions yet. Ask Claude to build {view.name}; each version shows up here as it builds.
           </p>
         ) : (
           <ul className="mt-3 divide-y overflow-visible rounded-lg border bg-card">
@@ -356,7 +356,7 @@ function BuildLog({ toolId, deploy, moving }: { toolId: string; deploy: string; 
         }}
         className="max-h-96 overflow-auto rounded-lg bg-zinc-950 p-4 font-mono text-xs leading-relaxed whitespace-pre-wrap text-zinc-200"
       >
-        {log === null ? "Loading…" : log || (moving ? "Waiting for the build to start…" : "No build log for this deploy.")}
+        {log === null ? "Loading…" : log || (moving ? "Waiting for the build to start…" : "No build log for this version.")}
         {moving && log ? <span className="animate-pulse text-zinc-500">{"\n"}▍</span> : null}
       </pre>
     </div>

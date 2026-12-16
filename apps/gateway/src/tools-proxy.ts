@@ -283,7 +283,7 @@ export function createToolsProxy(o: ToolsProxyOptions) {
       invoke: await o.cloud.runtime.invokeHeaders({ method: req.method ?? "GET", url: upstreamUrl(target, url).href }),
       // Inside Kuriko's page the shell already says it's a preview.
       navigation: navigation && req.headers["sec-fetch-dest"] !== "iframe",
-      manageUrl: `${o.webUrl}/tools/${toolId}?view=deployments`,
+      manageUrl: `${o.webUrl}/tools/${toolId}?view=versions`,
     });
   };
 

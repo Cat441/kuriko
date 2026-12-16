@@ -22,7 +22,7 @@ export default async function ToolPage({ params, searchParams }: PageProps<"/too
   const deploys = basics.manage ? await toolView(me.principal, id) : null;
   const analytics = await analyticsOn();
   const view: View =
-    q.view === "deployments" && deploys ? "deployments"
+    (q.view === "versions" || q.view === "deployments") && deploys ? "versions"
     : q.view === "general" && deploys?.canShare ? "general"
     : q.view === "feedback" || q.view === "requests" || q.view === "bugs" ? "feedback"
     : q.view === "analytics" && analytics ? "analytics"

@@ -12,14 +12,14 @@ import { GeneralView } from "./general-view.tsx";
 import { newerPreview } from "./lifecycle.tsx";
 import type { UsageView } from "@/lib/usage.ts";
 
-export type View = "app" | "general" | "deployments" | "feedback" | "analytics";
+export type View = "app" | "general" | "versions" | "feedback" | "analytics";
 
 const isIssues = (v: View) => v === "feedback";
 
 const ITEMS: { id: View; label: string; icon: ComponentType<{ className?: string }>; manage?: boolean; own?: boolean; analytics?: boolean }[] = [
   { id: "app", label: "App", icon: AppSquare },
   { id: "general", label: "General", icon: Settings, own: true },
-  { id: "deployments", label: "Deployments", icon: Rocket, manage: true },
+  { id: "versions", label: "Versions", icon: Rocket, manage: true },
   { id: "feedback", label: "Feedback", icon: MessageSquare },
   { id: "analytics", label: "Analytics", icon: BarChart, analytics: true },
 ];
@@ -113,7 +113,7 @@ export function ToolShell(props: {
                   className={cx("size-2 shrink-0 rounded-full bg-sky-500 ring-4 ring-sky-500/20", collapsed ? "absolute top-2 right-2" : "ml-auto")}
                 />
               )}
-              {id === "deployments" && deploys && (
+              {id === "versions" && deploys && (
                 <span className={cx("size-2 shrink-0 rounded-full ring-4", health, collapsed ? "absolute top-2 right-2" : "ml-auto")} aria-hidden />
               )}
             </button>
@@ -151,7 +151,7 @@ export function ToolShell(props: {
             waiting={waiting && waiting.id !== preview ? waiting.id : null}
             onPreview={setPreview}
             onBackToLive={() => setPreview(null)}
-            onDeployments={() => setView("deployments")}
+            onDeployments={() => setView("versions")}
           />
         ) : view === "general" && deploys ? (
           <div className="mx-auto w-full max-w-5xl px-4 pb-24 sm:px-8">
@@ -173,7 +173,7 @@ export function ToolShell(props: {
         ) : (
           <div className="mx-auto w-full max-w-5xl px-4 pb-24 sm:px-8">
             <header className="flex flex-wrap items-center justify-between gap-3 pt-8">
-              <p className="text-sm text-muted-foreground">{basics.name} · Deployments</p>
+              <p className="text-sm text-muted-foreground">{basics.name} · Versions</p>
               <p className="flex items-center gap-1.5 text-xs text-muted-foreground">
                 <ShieldCheck className="size-3.5 text-emerald-500" />
                 Signed in as {props.viewer}
@@ -213,11 +213,11 @@ function AppView(props: {
         <p className="text-xs font-medium tracking-wider text-muted-foreground uppercase">Not published</p>
         <h1 className="mt-3 text-2xl font-semibold tracking-tight">{basics.name} isn&apos;t live yet</h1>
         <p className="mt-2 text-sm leading-6 text-muted-foreground">
-          {basics.manage ? "Nobody can open it until you publish a deploy." : `${basics.owner} hasn't published it yet.`}
+          {basics.manage ? "Nobody can open it until you publish a version." : `${basics.owner} hasn't published it yet.`}
         </p>
         {basics.manage && (
           <button type="button" onClick={props.onDeployments} className={buttonClass("primary", "md", "mt-6")}>
-            See deployments
+            See versions
           </button>
         )}
       </div>
