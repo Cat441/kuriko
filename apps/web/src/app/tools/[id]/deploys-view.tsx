@@ -5,7 +5,7 @@ import type { DeployRow, ToolView } from "@/lib/tool-page.ts";
 import { SharePanel } from "./share-panel.tsx";
 import { Lifecycle } from "./lifecycle.tsx";
 import { ago } from "@/lib/ago.ts";
-import { ArrowUpCircle, Badge, Check, ExternalLink, Eye, MoreHorizontal, RotateCcw, ScrollText, X, buttonClass, cx } from "@/components/ui.tsx";
+import { ArrowUpCircle, Check, ExternalLink, Eye, MoreHorizontal, RotateCcw, ScrollText, X, buttonClass, cx } from "@/components/ui.tsx";
 
 const MOVING: DeployRow["state"][] = ["uploading", "building", "deploying"];
 
@@ -195,14 +195,13 @@ function DeployItem(props: {
           </button>
           {d.state === "ready" && (
             <p className="mt-0.5 flex items-center gap-1.5 text-xs text-muted-foreground">
+              {/* The same colours as the line above. */}
               {d.live ? (
-                <>
-                  Live <Badge tone="green" className="px-1.5 py-0 text-[10px]">Current</Badge>
-                </>
+                <span className="font-medium text-emerald-600 dark:text-emerald-400">Live</span>
               ) : d.wasLiveAt ? (
                 "Was live"
               ) : (
-                "Preview"
+                <span className="font-medium text-orange-600 dark:text-orange-400">Preview</span>
               )}
             </p>
           )}

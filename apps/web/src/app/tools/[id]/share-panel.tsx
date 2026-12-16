@@ -102,7 +102,7 @@ export function SharePanel({ view, onChanged, size = "md", label }: { view: Tool
 
   return (
     <>
-      <button type="button" onClick={() => setOpen(true)} className={buttonClass("outline", size)}>
+      <button type="button" data-dismiss-card onClick={() => setOpen(true)} className={buttonClass("outline", size)}>
         {s.everyone === "off" && s.people.length + s.teams.length === 0 && <Lock className="size-3.5" />}
         {label ?? `Share · ${shareSummary(s)}`}
       </button>

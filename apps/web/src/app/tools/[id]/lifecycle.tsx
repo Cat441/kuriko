@@ -174,23 +174,36 @@ export function Lifecycle(props: {
 
   return (
     <section aria-label="Where it stands" className="mt-6 flex items-center gap-6 rounded-lg border bg-card px-5 py-4">
-      <ol className="flex min-w-0 flex-1 items-start">
-        {stations.map((s, i) => {
-          const prev = stations[i - 1];
-          const lit = !!prev && prev.state !== "ahead" && s.state !== "ahead";
-          return (
-            <li key={s.key} className={cx("flex min-w-0 items-start", i > 0 && "flex-1")}>
-              {i > 0 && (
-                <span aria-hidden className="mt-[9px] h-[3px] min-w-6 flex-1 rounded-full" style={{ background: lit ? s.color : "var(--border)" }} />
-              )}
-              <StationDot station={s} />
-            </li>
-          );
-        })}
+      <ol className="relative grid min-w-0 flex-1" style={{ gridTemplateColumns: `repeat(${stations.length}, minmax(0, 1fr))` }}>
+        {/* One unbroken line from the first station to the last: each stretch blends from one
+            station's colour to the next where the tool has got that far, grey beyond. */}
+        <span
+          aria-hidden
+          className="absolute top-[8.5px] h-[3px] rounded-full"
+          style={{ left: `${50 / stations.length}%`, right: `${50 / stations.length}%`, background: lineGradient(stations) }}
+        />
+        {stations.map((s) => (
+          <li key={s.key} className="relative flex min-w-0 justify-center">
+            <StationDot station={s} />
+          </li>
+        ))}
       </ol>
       {next && <div className="flex shrink-0 gap-1.5 border-l pl-5">{next.actions}</div>}
     </section>
   );
+}
+
+/** The line's colours: each stretch fades from one station's colour to the next, where both are reached. */
+function lineGradient(stations: Station[]) {
+  const n = stations.length - 1;
+  const stops: string[] = [];
+  stations.slice(0, -1).forEach((a, i) => {
+    const b = stations[i + 1]!;
+    const lit = a.state !== "ahead" && b.state !== "ahead";
+    const [from, to] = [(i / n) * 100, ((i + 1) / n) * 100];
+    stops.push(`${lit ? a.color : "var(--border)"} ${from}%`, `${lit ? b.color : "var(--border)"} ${to}%`);
+  });
+  return `linear-gradient(to right, ${stops.join(", ")})`;
 }
 
 /** A station: its dot and name on the line, and its card on hover or focus (or a tap, on touch). */
@@ -210,29 +223,30 @@ function StationDot({ station: s }: { station: Station }) {
           {s.state === "here" && <span className={cx("absolute inset-0 rounded-full", s.pulse && "animate-ping")} style={{ background: `color-mix(in oklab, ${s.color} 30%, transparent)` }} />}
           <span
             className="relative size-3 rounded-full border-[3px] transition-transform group-hover:scale-125"
-            style={{ borderColor: filled ? s.color : "var(--muted-foreground)", background: filled && s.state !== "here" ? s.color : "var(--card)", opacity: filled ? 1 : 0.6 }}
+            style={{ borderColor: filled ? s.color : "color-mix(in oklab, var(--muted-foreground) 60%, var(--card))", background: filled && s.state !== "here" ? s.color : "var(--card)" }}
           />
         </span>
-        <span className="mt-1.5 flex items-center gap-1.5 text-xs whitespace-nowrap">
-          <span className={cx(s.state === "here" ? "font-medium text-foreground" : filled ? "text-foreground" : "text-muted-foreground")}>{s.label}</span>
-          {s.status && (
-            <span className="rounded-sm px-1 py-px text-[10px] leading-none font-medium" style={{ color: s.color, background: `color-mix(in oklab, ${s.color} 14%, transparent)` }}>
-              {s.status}
-            </span>
-          )}
-        </span>
+        <span className={cx("mt-1.5 text-xs whitespace-nowrap", s.state === "here" ? "font-medium text-foreground" : s.state === "passed" ? "text-foreground" : "text-muted-foreground")}>{s.label}</span>
       </button>
-      <Card station={s} open={pinned} />
+      <Card station={s} open={pinned} onDismiss={() => setPinned(false)} />
     </div>
   );
 }
 
 /** The station's card: what's there, when, and what you can do. */
-function Card({ station: s, open }: { station: Station; open: boolean }) {
+function Card({ station: s, open, onDismiss }: { station: Station; open: boolean; onDismiss: () => void }) {
   return (
     // pt-2 bridges the gap, so the pointer can move from the dot into the card without it closing.
     <div className={cx("absolute top-full left-1/2 z-30 w-72 -translate-x-1/2 pt-2", open ? "block" : "hidden group-focus-within:block group-hover:block")}>
-      <div className="rounded-lg border bg-card p-3.5 text-left shadow-lg">
+      <div
+        className="rounded-lg border bg-card p-3.5 text-left shadow-lg"
+        onClickCapture={(e) => {
+          // A button that opens something over the page (Share) closes the card behind it.
+          if (!(e.target as HTMLElement).closest("[data-dismiss-card]")) return;
+          onDismiss();
+          setTimeout(() => (document.activeElement as HTMLElement | null)?.blur?.());
+        }}
+      >
         <div className="flex items-center gap-2 text-sm">
           <span aria-hidden className="size-2 rounded-full" style={{ background: s.color }} />
           <span className="font-medium">{s.label}</span>
