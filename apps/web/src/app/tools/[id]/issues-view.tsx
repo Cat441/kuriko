@@ -75,7 +75,7 @@ function Labels({ labels }: { labels: string[] }) {
   return (
     <>
       {labels.map((l) => (
-        <span key={l} className={cx("rounded-full px-2 py-0.5 text-[11px] leading-none font-medium", LABEL_STYLE[l] ?? "bg-muted text-muted-foreground")}>
+        <span key={l} className={cx("rounded-sm px-2 py-0.5 text-[11px] leading-none font-medium", LABEL_STYLE[l] ?? "bg-muted text-muted-foreground")}>
           {l}
         </span>
       ))}
@@ -199,7 +199,7 @@ function IssueListView({ kind, list, error, onOpen }: { kind: IssueKind; list: I
             <div className="min-w-0 flex-1">
               <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
                 <span className="text-sm font-semibold">{i.title}</span>
-                {i.unread && <span className="rounded-full bg-sky-500 px-1.5 py-px text-[10px] font-semibold text-white">New</span>}
+                {i.unread && <span className="rounded-sm bg-sky-500 px-1.5 py-px text-[10px] font-semibold text-white">New</span>}
                 <Labels labels={i.labels} />
               </div>
               <p className="mt-1 text-xs text-muted-foreground">
@@ -295,7 +295,7 @@ function IssuePage(props: { toolId: string; kind: IssueKind; number: number; own
         {issue.title} <span className="font-light text-muted-foreground">#{issue.number}</span>
       </h1>
       <div className="mt-3 flex flex-wrap items-center gap-2.5 border-b pb-6 text-sm text-muted-foreground">
-        <span className={cx("flex items-center gap-1.5 rounded-full px-3 py-1 text-sm font-medium text-white", issue.open ? "bg-emerald-600" : "bg-violet-600")}>
+        <span className={cx("flex items-center gap-1.5 rounded-sm px-3 py-1 text-sm font-medium text-white", issue.open ? "bg-emerald-600" : "bg-violet-600")}>
           {issue.open ? <CircleDot className="size-4" /> : <CircleCheck className="size-4" />}
           {issue.open ? "Open" : "Closed"}
         </span>
@@ -398,7 +398,7 @@ function Entry({ name, when, author, children }: { name: string; when: string; a
       <div className="relative min-w-0 flex-1 overflow-hidden rounded-md border bg-card">
         <div className="flex items-center gap-2 border-b bg-muted/40 px-3 py-2 text-xs text-muted-foreground">
           <span className="font-semibold text-foreground">{name}</span> commented {when}
-          {author && <span className="ml-auto rounded-full border px-1.5 py-px text-[10px]">Author</span>}
+          {author && <span className="ml-auto rounded-sm border px-1.5 py-px text-[10px]">Author</span>}
         </div>
         <div className="px-3 py-3 text-sm leading-6 break-words whitespace-pre-wrap">{children}</div>
       </div>

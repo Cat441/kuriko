@@ -110,11 +110,11 @@ function Source({ source, connector, connection, usedBy }: { source: SourceAcces
 
 function AccessTag({ access }: { access: SourceAccess["access"] }) {
   return access === "write" ? (
-    <span className="inline-flex items-center gap-1 rounded-full bg-amber-500/12 px-2 py-0.5 text-[11px] font-medium text-amber-700 dark:text-amber-400">
+    <span className="inline-flex items-center gap-1 rounded-sm bg-amber-500/12 px-2 py-0.5 text-[11px] font-medium text-amber-700 dark:text-amber-400">
       <PenLine className="size-3" /> Read &amp; write
     </span>
   ) : (
-    <span className="rounded-full bg-muted px-2 py-0.5 text-[11px] font-medium text-muted-foreground">Read only</span>
+    <span className="rounded-sm bg-muted px-2 py-0.5 text-[11px] font-medium text-muted-foreground">Read only</span>
   );
 }
 

@@ -23,7 +23,7 @@ export function Badge({ children, tone = "muted", className }: { children: React
     green: "bg-emerald-500/10 text-emerald-700 dark:text-emerald-400",
     amber: "bg-amber-500/10 text-amber-700 dark:text-amber-400",
   };
-  return <span className={cx("inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-xs font-medium", tones[tone], className)}>{children}</span>;
+  return <span className={cx("inline-flex items-center gap-1 rounded-sm px-1.5 py-0.5 text-xs font-medium", tones[tone], className)}>{children}</span>;
 }
 
 export function Eyebrow({ children }: { children: ReactNode }) {
