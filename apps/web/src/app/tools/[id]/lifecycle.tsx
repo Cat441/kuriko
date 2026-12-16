@@ -171,12 +171,10 @@ export function Lifecycle(props: {
     },
   ];
 
-  // The one thing that wants doing now, kept in sight; everything else is a hover away.
-  const next = stations.find((s) => s.state === "here" && s.actions);
 
   return (
-    <section aria-label="Where it stands" className="mt-6 flex items-center gap-6 rounded-lg border bg-card px-5 py-4">
-      <ol className="relative grid min-w-0 flex-1" style={{ gridTemplateColumns: `repeat(${stations.length}, minmax(0, 1fr))` }}>
+    <section aria-label="Where it stands" className="mt-8 mb-2">
+      <ol className="relative grid w-full" style={{ gridTemplateColumns: `repeat(${stations.length}, minmax(0, 1fr))` }}>
         {/* One unbroken line from the first station to the last: each stretch blends from one
             station's colour to the next where the tool has got that far, grey beyond. */}
         <span
@@ -190,7 +188,6 @@ export function Lifecycle(props: {
           </li>
         ))}
       </ol>
-      {next && <div className="flex shrink-0 gap-1.5 border-l pl-5">{next.actions}</div>}
     </section>
   );
 }
