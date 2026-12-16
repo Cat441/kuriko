@@ -16,7 +16,7 @@ export function newerPreview(view: ToolView): DeployRow | null {
 
 const MOVING: DeployRow["state"][] = ["uploading", "building", "deploying"];
 
-const COLOR = { building: "#eab308", preview: "#f97316", review: "#8b5cf6", live: "#10b981", shared: "#2f5bff", feedback: "#0ea5e9", refused: "#ef4444" } as const;
+const COLOR = { building: "#eab308", preview: "#f97316", review: "#8b5cf6", live: "#10b981", shared: "#2f5bff", refused: "#ef4444" } as const;
 
 /** Where a station is: passed (lit), the one that wants someone now (lit, ringed), or still ahead. */
 type State = "ahead" | "passed" | "here";
@@ -36,7 +36,7 @@ interface Station {
 
 /**
  * A tool's line, like a tube map: Building, Preview, an admin's Review when publishing waits for
- * one, Live and Shared, with Feedback joining at Preview (requests are where new versions start).
+ * one, Live and Shared.
  */
 export function Lifecycle(props: {
   view: ToolView;
@@ -44,7 +44,6 @@ export function Lifecycle(props: {
   busy: string | null;
   onPreview: (deploy: string) => void;
   onPublish: (deploy: string) => void;
-  onFeedback: () => void;
   /** The tool's share button (its owner's or an admin's), or null. */
   share: ReactNode;
 }) {
@@ -170,8 +169,6 @@ export function Lifecycle(props: {
     },
   ];
 
-  const fixing = waiting?.fixes ?? [];
-  const liveAt = stations.findIndex((s) => s.key === "live");
   // The one thing that wants doing now, kept in sight; everything else is a hover away.
   const next = stations.find((s) => s.state === "here" && s.actions);
 
@@ -184,10 +181,7 @@ export function Lifecycle(props: {
           return (
             <li key={s.key} className={cx("flex min-w-0 items-start", i > 0 && "flex-1")}>
               {i > 0 && (
-                <span aria-hidden className="relative mt-[9px] h-[3px] min-w-6 flex-1 rounded-full" style={{ background: lit ? s.color : "var(--border)" }}>
-                  {/* Feedback comes from people using what's shared: a stop on the stretch after Live. */}
-                  {i === liveAt + 1 && <FeedbackDot count={view.openFeedback} fixing={fixing} tool={view.id} onOpen={props.onFeedback} />}
-                </span>
+                <span aria-hidden className="mt-[9px] h-[3px] min-w-6 flex-1 rounded-full" style={{ background: lit ? s.color : "var(--border)" }} />
               )}
               <StationDot station={s} />
             </li>
@@ -251,53 +245,5 @@ function Card({ station: s, open }: { station: Station; open: boolean }) {
         {s.actions && <div className="mt-3 flex flex-wrap gap-1.5">{s.actions}</div>}
       </div>
     </div>
-  );
-}
-
-/** Feedback: a small blue stop on the line after Live, with how many are open. */
-function FeedbackDot({ count, fixing, tool, onOpen }: { count: number; fixing: number[]; tool: string; onOpen: () => void }) {
-  const [pinned, setPinned] = useState(false);
-  return (
-    <span className="group absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2" onMouseLeave={() => setPinned(false)}>
-      <button
-        type="button"
-        aria-label={`Feedback: ${count} open`}
-        aria-expanded={pinned}
-        onClick={() => setPinned((p) => !p)}
-        className="relative flex size-4 items-center justify-center rounded-full outline-none focus-visible:ring-3 focus-visible:ring-ring/40"
-      >
-        <span className="size-2.5 rounded-full ring-[3px] ring-card transition-transform group-hover:scale-125" style={{ background: COLOR.feedback }} />
-        {count > 0 && (
-          <span className="absolute -top-3 left-2.5 rounded-sm px-1 text-[10px] leading-4 font-semibold text-white tabular-nums" style={{ background: COLOR.feedback }}>
-            {count}
-          </span>
-        )}
-      </button>
-      <span className={cx("absolute top-full left-1/2 z-30 w-64 -translate-x-1/2 pt-9", pinned ? "block" : "hidden group-focus-within:block group-hover:block")}>
-        <span className="block rounded-lg border bg-card p-3.5 text-left shadow-lg">
-          <span className="flex items-center gap-2 text-sm">
-            <span aria-hidden className="size-2 rounded-full" style={{ background: COLOR.feedback }} />
-            <span className="font-medium">Feedback</span>
-            <span className="ml-auto text-xs text-muted-foreground">{count ? `${count} open` : "none open"}</span>
-          </span>
-          <span className="mt-2 block text-sm text-muted-foreground">
-            What people using it ask for. Claude builds a fix as a new preview.
-            {fixing.length > 0 && (
-              <span className="mt-1.5 flex flex-wrap items-center gap-1 text-xs">
-                The waiting preview fixes
-                {fixing.map((n) => (
-                  <a key={n} href={`/tools/${tool}?view=feedback&issue=${n}`} className="rounded-sm bg-muted px-1 font-medium text-foreground hover:underline">
-                    #{n}
-                  </a>
-                ))}
-              </span>
-            )}
-          </span>
-          <button type="button" onClick={onOpen} className={buttonClass("outline", "sm", "mt-3")}>
-            Open feedback
-          </button>
-        </span>
-      </span>
-    </span>
   );
 }

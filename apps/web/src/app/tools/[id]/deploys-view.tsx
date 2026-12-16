@@ -19,7 +19,7 @@ const STATUS: Record<DeployRow["state"], { label: string; dot: string; text: str
 
 const person = (email: string) => email.split("@")[0];
 
-export function DeploysView({ initial, onChange, onPreview, onFeedback }: { initial: ToolView; onChange?: (v: ToolView) => void; onPreview: (deploy: string) => void; onFeedback: () => void }) {
+export function DeploysView({ initial, onChange, onPreview }: { initial: ToolView; onChange?: (v: ToolView) => void; onPreview: (deploy: string) => void }) {
   const [view, setViewState] = useState(initial);
   const setView = useCallback((v: ToolView) => (setViewState(v), onChange?.(v)), [onChange]);
   const [now, setNow] = useState(() => Date.now());
@@ -94,7 +94,6 @@ export function DeploysView({ initial, onChange, onPreview, onFeedback }: { init
         busy={busy}
         onPreview={onPreview}
         onPublish={(d) => act(`publish:${d}`, { action: "publish", deploy: d })}
-        onFeedback={onFeedback}
         share={view.canShare ? <SharePanel view={view} onChanged={refresh} size="sm" label="Share…" /> : null}
       />
 
