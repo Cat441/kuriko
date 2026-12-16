@@ -68,7 +68,8 @@ export function Lifecycle(props: {
       key: "building",
       label: "Building",
       color: COLOR.building,
-      state: moving ? "here" : view.deploys.some((d) => d.state === "ready") ? "passed" : "ahead",
+      // Lit only while a version is building: it's a moment, not somewhere the tool stays.
+      state: moving ? "here" : "ahead",
       pulse: !!moving,
       status: moving ? (moving.state === "uploading" ? "Uploading" : moving.state === "deploying" ? "Starting" : "Building") : null,
       when: moving ? ago(moving.createdAt, now) : null,
