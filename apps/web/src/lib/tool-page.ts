@@ -27,6 +27,8 @@ export interface DeployRow {
 }
 
 export interface ToolView {
+  /** When the server read this (ISO): the page's first render counts times from it, so it matches the server's. */
+  at: string;
   id: string;
   name: string;
   description: string;
@@ -109,6 +111,7 @@ export async function toolView(p: Principal, id: string): Promise<ToolView | nul
   const rollbackTo = history.find((h) => h.revisionId !== tool.liveRevision)?.deploymentId ?? null;
 
   return {
+    at: new Date().toISOString(),
     id: tool.id,
     name: tool.name,
     description: tool.description,

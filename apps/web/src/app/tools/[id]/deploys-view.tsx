@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useRef, useState, type ComponentType } from "react";
 import type { DeployRow, ToolView } from "@/lib/tool-page.ts";
 import { SharePanel } from "./share-panel.tsx";
-import { Lifecycle } from "./lifecycle.tsx";
+import { Lifecycle, newerPreview } from "./lifecycle.tsx";
 import { ago } from "@/lib/ago.ts";
 import { ArrowUpCircle, Check, ExternalLink, Eye, MoreHorizontal, RotateCcw, ScrollText, X, buttonClass, cx } from "@/components/ui.tsx";
 
@@ -22,7 +22,9 @@ const person = (email: string) => email.split("@")[0];
 export function DeploysView({ initial, onChange, onPreview }: { initial: ToolView; onChange?: (v: ToolView) => void; onPreview: (deploy: string) => void }) {
   const [view, setViewState] = useState(initial);
   const setView = useCallback((v: ToolView) => (setViewState(v), onChange?.(v)), [onChange]);
-  const [now, setNow] = useState(() => Date.now());
+  // The first render uses the server's clock, so its "3 minutes ago" matches what the server sent;
+  // the browser's clock takes over straight after.
+  const [now, setNow] = useState(() => Date.parse(initial.at));
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [open, setOpen] = useState<string | null>(() => initial.deploys.find((d) => MOVING.includes(d.state))?.id ?? null);
@@ -38,6 +40,7 @@ export function DeploysView({ initial, onChange, onPreview }: { initial: ToolVie
     return () => clearInterval(t);
   }, [refresh, view.inFlight]);
   useEffect(() => {
+    setNow(Date.now());
     const t = setInterval(() => setNow(Date.now()), 30_000);
     return () => clearInterval(t);
   }, []);
@@ -50,6 +53,8 @@ export function DeploysView({ initial, onChange, onPreview }: { initial: ToolVie
       if (MOVING.includes(newest.state)) setOpen(newest.id);
     }
   }, [newest]);
+
+  const waitingId = newerPreview(view)?.id ?? null;
 
   async function act(key: string, body: Record<string, string>) {
     setBusy(key);
@@ -138,6 +143,7 @@ export function DeploysView({ initial, onChange, onPreview }: { initial: ToolVie
                 onPublish={() => act(`publish:${d.id}`, { action: "publish", deploy: d.id })}
                 toolId={view.id}
                 hasLive={!!view.live}
+                waiting={d.id === waitingId}
                 onPreview={() => onPreview(d.id)}
               />
             ))}
@@ -228,6 +234,8 @@ function DeployItem(props: {
   onPublish: () => void;
   toolId: string;
   hasLive: boolean;
+  /** The newest version not yet live: the preview the line above points at. */
+  waiting: boolean;
   onPreview: () => void;
 }) {
   const { d, now, open } = props;
@@ -245,7 +253,7 @@ function DeployItem(props: {
         <Author d={d} />
         {/* which deploy, and what it is now (like Vercel's environment line) */}
         <div className="min-w-0">
-          <button type="button" onClick={props.onToggle} className="font-medium hover:underline" title={`${new Date(d.createdAt).toLocaleString()} · ${d.id} · show build log`}>
+          <button type="button" onClick={props.onToggle} className="font-medium hover:underline" title={`${new Date(d.createdAt).toLocaleString()} · ${d.id} · show build log`} suppressHydrationWarning>
             {ago(d.createdAt, now)}
           </button>
           {d.state === "ready" && (
@@ -256,7 +264,7 @@ function DeployItem(props: {
               ) : d.wasLiveAt ? (
                 "Was live"
               ) : (
-                <span className="font-medium text-orange-600 dark:text-orange-400">Preview</span>
+                <span className={cx(props.waiting && "font-medium text-orange-600 dark:text-orange-400")}>{props.waiting ? "Preview" : "Older preview"}</span>
               )}
             </p>
           )}
