@@ -173,12 +173,18 @@ export function Lifecycle(props: {
 
 
   return (
-    <section aria-label="Where it stands" className="mt-8 mb-2">
+    <section aria-label="Where it stands" className="mt-6 rounded-lg border bg-card px-6 pt-5 pb-4">
       {/* Stations spread edge to edge, each the same width, so they sit evenly along the line. */}
       <ol className="relative flex w-full justify-between">
         {/* One unbroken line from the first station to the last: each stretch blends from one
             station's colour to the next where the tool has got that far, grey beyond. */}
         <span aria-hidden className="absolute inset-x-10 top-[8.5px] h-[3px] rounded-full" style={{ background: lineGradient(stations) }} />
+        {/* Light running along the line where the tool has got to, so it feels alive. */}
+        <span
+          aria-hidden
+          className="kuriko-flow absolute inset-x-10 top-[8.5px] h-[3px] rounded-full"
+          style={{ maskImage: litMask(stations), WebkitMaskImage: litMask(stations) }}
+        />
         {stations.map((s) => (
           <li key={s.key} className="relative flex w-20 shrink-0 justify-center">
             <StationDot station={s} />
@@ -203,6 +209,18 @@ function lineGradient(stations: Station[]) {
   return `linear-gradient(to right, ${stops.join(", ")})`;
 }
 
+/** Where the line is lit, as a mask: the running light shows only there. */
+function litMask(stations: Station[]) {
+  const n = stations.length - 1;
+  const stops: string[] = [];
+  stations.slice(0, -1).forEach((a, i) => {
+    const b = stations[i + 1]!;
+    const lit = a.state !== "ahead" && b.state !== "ahead" && !(a.key === "preview" && a.state === "here");
+    stops.push(`${lit ? "black" : "transparent"} ${(i / n) * 100}%`, `${lit ? "black" : "transparent"} ${((i + 1) / n) * 100}%`);
+  });
+  return `linear-gradient(to right, ${stops.join(", ")})`;
+}
+
 /** A station: its dot and name on the line, and its card on hover or focus (or a tap, on touch). */
 function StationDot({ station: s }: { station: Station }) {
   const filled = s.state !== "ahead";
@@ -217,10 +235,20 @@ function StationDot({ station: s }: { station: Station }) {
         className="flex flex-col items-center rounded-sm px-1 outline-none focus-visible:ring-3 focus-visible:ring-ring/40"
       >
         <span className="relative flex size-5 items-center justify-center">
-          {s.state === "here" && <span className={cx("absolute inset-0 rounded-full", s.pulse && "animate-ping")} style={{ background: `color-mix(in oklab, ${s.color} 30%, transparent)` }} />}
+          {/* The station that wants someone breathes; one that's building breathes faster. */}
+          {s.state === "here" && (
+            <span
+              className={cx("absolute inset-0 rounded-full", s.pulse ? "animate-ping" : "kuriko-live")}
+              style={{ color: `color-mix(in oklab, ${s.color} 45%, transparent)`, background: s.pulse ? `color-mix(in oklab, ${s.color} 30%, transparent)` : undefined }}
+            />
+          )}
           <span
             className="relative size-3 rounded-full border-[3px] transition-transform group-hover:scale-125"
-            style={{ borderColor: filled ? s.color : "color-mix(in oklab, var(--muted-foreground) 60%, var(--card))", background: filled && s.state !== "here" ? s.color : "var(--card)" }}
+            style={{
+              borderColor: filled ? s.color : "color-mix(in oklab, var(--muted-foreground) 60%, var(--card))",
+              background: filled && s.state !== "here" ? s.color : "var(--card)",
+              boxShadow: filled ? `0 0 10px color-mix(in oklab, ${s.color} 55%, transparent)` : undefined,
+            }}
           />
         </span>
         <span className={cx("mt-1.5 text-xs whitespace-nowrap", s.state === "here" ? "font-medium text-foreground" : s.state === "passed" ? "text-foreground" : "text-muted-foreground")}>{s.label}</span>
