@@ -214,3 +214,10 @@ export const Settings = icon(
 export const Filter = icon(<path d="M22 3H2l8 9.46V19l4 2v-8.54L22 3z" />);
 export const Plug = icon(<path d="M12 22v-5M9 8V2M15 8V2M18 8v5a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4V8Z" />);
 export const PenLine = icon(<path d="M12 20h9M16.38 3.62a1 1 0 0 1 3 3L7.37 18.64a2 2 0 0 1-.85.5l-2.87.84a.5.5 0 0 1-.62-.62l.84-2.87a2 2 0 0 1 .5-.85z" />);
+export const Search = icon(
+  <>
+    <circle cx="11" cy="11" r="8" />
+    <path d="m21 21-4.3-4.3" />
+  </>,
+);
+export const ChevronRight = icon(<path d="m9 18 6-6-6-6" />);
