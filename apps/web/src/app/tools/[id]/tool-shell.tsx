@@ -3,7 +3,7 @@
 import { useEffect, useState, type ComponentType } from "react";
 import Link from "next/link";
 import type { ToolBasics, ToolView } from "@/lib/tool-page.ts";
-import { AppSquare, ArrowLeft, BarChart, ExternalLink, MessageSquare, PanelLeft, Rocket, Settings, ShieldCheck, buttonClass, cx } from "@/components/ui.tsx";
+import { AppSquare, ArrowLeft, BarChart, ExternalLink, MessageSquare, PanelLeft, Rocket, Settings, buttonClass, cx } from "@/components/ui.tsx";
 import type { IssueKind } from "@kuriko/access";
 import { DeploysView } from "./deploys-view.tsx";
 import { IssuesView, type IssueAt } from "./issues-view.tsx";
@@ -172,13 +172,6 @@ export function ToolShell(props: {
           </div>
         ) : (
           <div className="mx-auto w-full max-w-5xl px-4 pb-24 sm:px-8">
-            <header className="flex flex-wrap items-center justify-between gap-3 pt-8">
-              <p className="text-sm text-muted-foreground">{basics.name} · Versions</p>
-              <p className="flex items-center gap-1.5 text-xs text-muted-foreground">
-                <ShieldCheck className="size-3.5 text-emerald-500" />
-                Signed in as {props.viewer}
-              </p>
-            </header>
             {deploys && (
               <DeploysView
                 initial={deploys}

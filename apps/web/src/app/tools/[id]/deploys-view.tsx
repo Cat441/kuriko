@@ -71,7 +71,7 @@ export function DeploysView({ initial, onChange, onPreview }: { initial: ToolVie
   }
 
   return (
-    <div className="mt-6">
+    <div className="mt-10">
       {/* ---------------------------------------------------------------- the tool */}
       <div className="flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
         <div className="min-w-0">
