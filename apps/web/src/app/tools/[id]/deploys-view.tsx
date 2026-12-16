@@ -75,10 +75,7 @@ export function DeploysView({ initial, onChange, onPreview }: { initial: ToolVie
       {/* ---------------------------------------------------------------- the tool */}
       <div className="flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
         <div className="min-w-0">
-          <h1 className="text-3xl font-semibold tracking-[-0.03em]">{view.name}</h1>
-          <p className="mt-1 max-w-xl truncate text-sm text-muted-foreground" title={view.description}>
-            {firstSentence(view.description)}
-          </p>
+          <h1 className="text-3xl font-semibold tracking-[-0.03em]">{view.name} versions</h1>
         </div>
         {view.live && (
           <Confirm
@@ -467,6 +464,3 @@ function whenOf(view: ToolView, deploy: string, now: number) {
   const d = view.deploys.find((x) => x.id === deploy);
   return d ? ago(d.createdAt, now) : deploy;
 }
-
-/** A tool's description, cut to what it is. */
-const firstSentence = (text: string) => text.trim().split(/(?<=[.!?])\s+|\n/)[0] ?? "";
