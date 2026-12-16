@@ -174,16 +174,13 @@ export function Lifecycle(props: {
 
   return (
     <section aria-label="Where it stands" className="mt-8 mb-2">
-      <ol className="relative grid w-full" style={{ gridTemplateColumns: `repeat(${stations.length}, minmax(0, 1fr))` }}>
+      {/* Stations spread edge to edge, each the same width, so they sit evenly along the line. */}
+      <ol className="relative flex w-full justify-between">
         {/* One unbroken line from the first station to the last: each stretch blends from one
             station's colour to the next where the tool has got that far, grey beyond. */}
-        <span
-          aria-hidden
-          className="absolute top-[8.5px] h-[3px] rounded-full"
-          style={{ left: `${50 / stations.length}%`, right: `${50 / stations.length}%`, background: lineGradient(stations) }}
-        />
+        <span aria-hidden className="absolute inset-x-10 top-[8.5px] h-[3px] rounded-full" style={{ background: lineGradient(stations) }} />
         {stations.map((s) => (
-          <li key={s.key} className="relative flex min-w-0 justify-center">
+          <li key={s.key} className="relative flex w-20 shrink-0 justify-center">
             <StationDot station={s} />
           </li>
         ))}
