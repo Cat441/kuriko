@@ -213,12 +213,14 @@ function StationDot({ station: s }: { station: Station }) {
             style={{ borderColor: filled ? s.color : "var(--muted-foreground)", background: filled && s.state !== "here" ? s.color : "var(--card)", opacity: filled ? 1 : 0.6 }}
           />
         </span>
-        <span className={cx("mt-1.5 text-xs whitespace-nowrap", s.state === "here" ? "font-medium text-foreground" : filled ? "text-foreground" : "text-muted-foreground")}>{s.label}</span>
-        {s.status && (
-          <span className="mt-0.5 text-[11px] font-medium whitespace-nowrap" style={{ color: s.color }}>
-            {s.status}
-          </span>
-        )}
+        <span className="mt-1.5 flex items-center gap-1.5 text-xs whitespace-nowrap">
+          <span className={cx(s.state === "here" ? "font-medium text-foreground" : filled ? "text-foreground" : "text-muted-foreground")}>{s.label}</span>
+          {s.status && (
+            <span className="rounded-sm px-1 py-px text-[10px] leading-none font-medium" style={{ color: s.color, background: `color-mix(in oklab, ${s.color} 14%, transparent)` }}>
+              {s.status}
+            </span>
+          )}
+        </span>
       </button>
       <Card station={s} open={pinned} />
     </div>

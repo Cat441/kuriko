@@ -5,6 +5,7 @@
 // (through /tools/<id>/action), which checks them and records them in the audit log, the same as
 // share_tool from Claude.
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { createPortal } from "react-dom";
 import type { ToolView } from "@/lib/tool-page.ts";
 import { Lock, X, buttonClass, cx } from "@/components/ui.tsx";
 
@@ -105,7 +106,9 @@ export function SharePanel({ view, onChanged, size = "md", label }: { view: Tool
         {s.everyone === "off" && s.people.length + s.teams.length === 0 && <Lock className="size-3.5" />}
         {label ?? `Share · ${shareSummary(s)}`}
       </button>
-      {open && (
+      {/* On the page itself, not inside whatever holds the button (a hover card would trap it). */}
+      {open &&
+        createPortal(
         <div className="fixed inset-0 z-50 flex items-start justify-center overflow-y-auto bg-black/40 px-4 py-[10vh]" onMouseDown={(e) => e.target === e.currentTarget && setOpen(false)}>
           <div role="dialog" aria-modal="true" aria-label={`Share ${view.name}`} className="w-full max-w-lg rounded-xl border bg-background p-5 shadow-lg">
             <div className="flex items-center justify-between gap-3">
@@ -170,8 +173,9 @@ export function SharePanel({ view, onChanged, size = "md", label }: { view: Tool
               Viewers read what the tool keeps; editors also add and change it. Whoever you share with, they only open it if their access covers every data source it reads.
             </p>
           </div>
-        </div>
-      )}
+        </div>,
+          document.body,
+        )}
     </>
   );
 }
