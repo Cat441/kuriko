@@ -60,8 +60,9 @@
     /* Surfaces sit just above the page, not shadcn's lighter greys: panels read by their borders. */
     --card: oklch(0.168 0 0);
     --card-foreground: oklch(0.985 0 0);
-    --primary: oklch(0.922 0 0);
-    --primary-foreground: oklch(0.205 0 0);
+    /* Not white: a white button on near-black looks larger and louder than the ones beside it. */
+    --primary: oklch(0.87 0 0);
+    --primary-foreground: oklch(0.18 0 0);
     --muted: oklch(0.215 0 0);
     --muted-foreground: oklch(0.708 0 0);
     --accent: oklch(0.215 0 0);

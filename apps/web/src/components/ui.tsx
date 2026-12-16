@@ -6,7 +6,9 @@ export const cx = (...c: (string | false | null | undefined)[]) => c.filter(Bool
 
 const BUTTON = {
   base: "inline-flex items-center justify-center gap-2 rounded-lg text-sm font-medium whitespace-nowrap transition-colors outline-none focus-visible:ring-3 focus-visible:ring-ring/50 disabled:pointer-events-none disabled:opacity-60 [&_svg]:size-4 [&_svg]:shrink-0",
-  primary: "bg-primary text-primary-foreground hover:bg-primary/90",
+  // A filled button looks bigger than an outlined one the same size (bright on dark spreads), so its
+  // fill stops 1px short of its edge, like the outline buttons' border.
+  primary: "border border-transparent bg-primary bg-clip-padding text-primary-foreground hover:bg-primary/90",
   outline: "border bg-background hover:bg-muted",
   ghost: "text-muted-foreground hover:bg-muted hover:text-foreground",
   size: { sm: "h-8 px-2.5 text-xs", md: "h-9 px-3.5", lg: "h-10 px-4" },
