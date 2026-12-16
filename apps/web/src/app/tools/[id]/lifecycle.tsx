@@ -183,6 +183,19 @@ export function Lifecycle(props: {
         {/* One unbroken line from the first station to the last: each stretch blends from one
             station's colour to the next where the tool has got that far, grey beyond. */}
         <span aria-hidden className="absolute inset-x-10 top-[8.5px] h-[3px] rounded-full" style={{ background: lineGradient(stations) }} />
+        {/* A build on its way: the stretch from Building to Preview carries it, not yet lit. */}
+        {moving && (
+          <span
+            aria-hidden
+            className="absolute top-[8.5px] h-[3px] overflow-hidden rounded-full"
+            style={{ left: "2.5rem", width: `calc((100% - 5rem) / ${stations.length - 1})`, background: `color-mix(in oklab, ${COLOR.building} 22%, transparent)` }}
+          >
+            <span
+              className="kuriko-flow absolute inset-0"
+              style={{ backgroundImage: `linear-gradient(90deg, transparent, ${COLOR.building}, ${COLOR.preview}, transparent)`, backgroundSize: "45% 100%", animationDuration: "1.4s" }}
+            />
+          </span>
+        )}
         {/* Light running along the line where the tool has got to, so it feels alive. */}
         <span
           aria-hidden
