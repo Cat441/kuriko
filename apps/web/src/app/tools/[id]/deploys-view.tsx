@@ -1,9 +1,11 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState, type ComponentType, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState, type ComponentType } from "react";
 import type { DeployRow, ToolView } from "@/lib/tool-page.ts";
 import { SharePanel } from "./share-panel.tsx";
-import { ArrowUpCircle, Badge, Check, ExternalLink, Eye, Lock, MoreHorizontal, RotateCcw, ScrollText, X, buttonClass, cx } from "@/components/ui.tsx";
+import { Lifecycle } from "./lifecycle.tsx";
+import { ago } from "@/components/tool-list.tsx";
+import { ArrowUpCircle, Badge, Check, ExternalLink, Eye, MoreHorizontal, RotateCcw, ScrollText, X, buttonClass, cx } from "@/components/ui.tsx";
 
 const MOVING: DeployRow["state"][] = ["uploading", "building", "deploying"];
 
@@ -14,17 +16,6 @@ const STATUS: Record<DeployRow["state"], { label: string; dot: string; text: str
   ready: { label: "Ready", dot: "bg-emerald-500", text: "text-emerald-700 dark:text-emerald-400" },
   failed: { label: "Failed", dot: "bg-red-500", text: "text-red-700 dark:text-red-400" },
 };
-
-function ago(iso: string, now: number) {
-  const s = Math.max(0, Math.round((now - new Date(iso).getTime()) / 1000));
-  if (s < 45) return "just now";
-  const m = Math.round(s / 60);
-  if (m < 60) return `${m}m ago`;
-  const h = Math.round(m / 60);
-  if (h < 24) return `${h}h ago`;
-  const d = Math.round(h / 24);
-  return d < 30 ? `${d}d ago` : new Date(iso).toLocaleDateString();
-}
 
 const person = (email: string) => email.split("@")[0];
 
@@ -74,82 +65,45 @@ export function DeploysView({ initial, onChange, onPreview }: { initial: ToolVie
     }
   }
 
-  const live = view.live ? view.deploys.find((d) => d.id === view.live!.deploy) : null;
-
   return (
     <div className="mt-6">
       {/* ---------------------------------------------------------------- the tool */}
       <div className="flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
         <div className="min-w-0">
           <h1 className="text-3xl font-semibold tracking-[-0.03em]">{view.name}</h1>
-          <p className="mt-1 max-w-xl text-sm text-muted-foreground">{view.description}</p>
+          <p className="mt-1 max-w-xl truncate text-sm text-muted-foreground" title={view.description}>
+            {firstSentence(view.description)}
+          </p>
         </div>
-        <div className="flex shrink-0 items-center gap-2">
-          {view.canShare && <SharePanel view={view} onChanged={refresh} />}
-          {view.live ? (
-            <button type="button" onClick={() => onPreview(view.live!.deploy)} className={buttonClass("primary")}>
-              Visit
-            </button>
-          ) : (
-            <span className={buttonClass("primary", "md", "pointer-events-none opacity-50")}>Visit</span>
-          )}
-        </div>
+        {view.live && (
+          <Confirm
+            label="Instant rollback"
+            confirm={view.rollbackTo ? `Roll back to ${whenOf(view, view.rollbackTo, now)}?` : ""}
+            disabled={!view.rollbackTo || !!busy}
+            busy={busy === "rollback"}
+            title={view.rollbackTo ? "Put the version that was live before this one back" : "Nothing earlier to roll back to"}
+            onConfirm={() => act("rollback", { action: "rollback" })}
+            small
+          />
+        )}
       </div>
 
-      {view.review && <ReviewNote review={view.review} />}
+      <Lifecycle
+        view={view}
+        now={now}
+        busy={busy}
+        onPreview={onPreview}
+        onPublish={(d) => act(`publish:${d}`, { action: "publish", deploy: d })}
+        share={view.canShare ? <SharePanel view={view} onChanged={refresh} /> : null}
+      />
+
+      {view.review && <ReviewNote review={view.review} when={(d) => whenOf(view, d, now)} />}
 
       {error && (
         <p role="alert" className="mt-6 rounded-lg border border-destructive/30 bg-destructive/5 px-3 py-2 text-sm text-destructive">
           {error}
         </p>
       )}
-
-      {/* ---------------------------------------------------------------- live */}
-      <section className="mt-8 rounded-xl border bg-card">
-        <div className="flex items-center justify-between gap-4 border-b px-5 py-3">
-          <p className="flex items-center gap-2 text-sm font-medium">
-            {live ? (
-              <span className="relative flex size-2">
-                <span className="absolute inline-flex size-full animate-ping rounded-full bg-emerald-500 opacity-60" />
-                <span className="relative inline-flex size-2 rounded-full bg-emerald-500" />
-              </span>
-            ) : (
-              <span className="size-2 rounded-full bg-muted-foreground/40" />
-            )}
-            {live ? "Live version" : "Not published"}
-          </p>
-          {view.live && (
-            <Confirm
-              label="Instant rollback"
-              confirm={view.rollbackTo ? `Roll back to ${view.rollbackTo}?` : ""}
-              disabled={!view.rollbackTo || !!busy}
-              busy={busy === "rollback"}
-              title={view.rollbackTo ? `Put ${view.rollbackTo} back live` : "Nothing earlier to roll back to"}
-              onConfirm={() => act("rollback", { action: "rollback" })}
-              small
-            />
-          )}
-        </div>
-        {live && view.live ? (
-          <dl className="grid grid-cols-2 gap-x-6 gap-y-4 px-5 py-4 text-sm sm:grid-cols-4">
-            <Fact label="Deployment">
-              <span className="font-mono text-[13px]">{live.id}</span>
-            </Fact>
-            <Fact label="Status">
-              <span className="flex items-center gap-1.5">
-                <span className="size-2 rounded-full bg-emerald-500" />
-                Ready <span className="text-muted-foreground tabular-nums">{took(live, now)}</span>
-              </span>
-            </Fact>
-            <Fact label={view.live.kind === "rollback" ? "Rolled back" : "Published"}>
-              {ago(view.live.at, now)} by {person(view.live.by)}
-            </Fact>
-            <Fact label="What changed">{live.message ?? <span className="text-muted-foreground">—</span>}</Fact>
-          </dl>
-        ) : (
-          <p className="px-5 py-4 text-sm text-muted-foreground">Nobody can open {view.name} yet. Publish a ready deploy below to make it live.</p>
-        )}
-      </section>
 
       {/* ---------------------------------------------------------------- deployments */}
       <section className="mt-10">
@@ -190,30 +144,6 @@ export function DeploysView({ initial, onChange, onPreview }: { initial: ToolVie
         )}
       </section>
 
-      {/* ---------------------------------------------------------------- archive */}
-      <section className="mt-10 flex flex-col gap-3 rounded-xl border px-5 py-4 sm:flex-row sm:items-center sm:justify-between">
-        <div>
-          <h2 className="text-sm font-medium">Archive {view.name}</h2>
-          <p className="mt-1 max-w-xl text-sm text-muted-foreground">
-            Nobody can open it or change its records until you restore it, from Kuriko&apos;s home page or by asking Claude. Its versions, records and sharing stay as they are.
-          </p>
-        </div>
-        <Confirm
-          label="Archive"
-          confirm={`Archive ${view.name}?`}
-          disabled={!!busy}
-          busy={busy === "archive"}
-          onConfirm={async () => {
-            setBusy("archive");
-            setError(null);
-            const r = await fetch(`/tools/${view.id}/action`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ action: "archive" }) });
-            if (r.ok) return window.location.assign("/");
-            setError(((await r.json().catch(() => ({}))) as { error?: string }).error ?? "That didn't work. Try again.");
-            setBusy(null);
-          }}
-          small
-        />
-      </section>
     </div>
   );
 }
@@ -259,8 +189,8 @@ function DeployItem(props: {
       <div className="flex flex-wrap items-center gap-x-6 gap-y-2 px-4 py-3 text-sm md:grid md:grid-cols-[9.5rem_8rem_minmax(0,1fr)_8.5rem_auto] md:gap-x-4">
         {/* which deploy, and what it is now (like Vercel's environment line) */}
         <div className="min-w-0">
-          <button type="button" onClick={props.onToggle} className="font-mono text-[13px] font-medium hover:underline" title="Show build log">
-            {d.id}
+          <button type="button" onClick={props.onToggle} className="font-medium hover:underline" title={`${new Date(d.createdAt).toLocaleString()} · ${d.id} · show build log`}>
+            {ago(d.createdAt, now)}
           </button>
           {d.state === "ready" && (
             <p className="mt-0.5 flex items-center gap-1.5 text-xs text-muted-foreground">
@@ -293,9 +223,9 @@ function DeployItem(props: {
         </div>
         {/* when, who */}
         <div className="flex items-center gap-2 text-xs text-muted-foreground md:justify-end">
-          <span className="tabular-nums">{ago(d.createdAt, now)}</span>
           <span>by</span>
           <Avatar email={d.by} />
+          <span className="truncate">{person(d.by)}</span>
         </div>
         {/* actions, in a menu */}
         <div className="ml-auto flex items-center justify-end">
@@ -312,29 +242,28 @@ function DeployItem(props: {
           ) : props.busy === `publish:${d.id}` ? (
             <span className="px-2 text-xs text-muted-foreground">Working…</span>
           ) : (
+            <span className="flex items-center gap-0.5">
+            {d.previewHref ? (
+              <button type="button" onClick={props.onPreview} aria-label={d.live ? "Open the live version" : "Preview this version"} title={d.live ? "Open" : "Preview"} className={ICON_BUTTON}>
+                <Eye />
+              </button>
+            ) : (
+              <span aria-hidden className="size-8" />
+            )}
             <RowMenu
-              label={`Actions for ${d.id}`}
+              label={`Actions for the version from ${ago(d.createdAt, now)}`}
               items={[
                 canPublish && { label: d.wasLiveAt ? "Roll back to this" : "Publish", icon: d.wasLiveAt ? RotateCcw : ArrowUpCircle, onSelect: () => setAsking(true), disabled: !!props.busy },
-                d.previewHref && { label: d.live ? "Open" : "Preview", icon: Eye, onSelect: props.onPreview },
                 d.previewHref && { label: "Open in a new tab", icon: ExternalLink, href: d.previewHref },
                 { label: open ? "Hide build log" : "Build log", icon: ScrollText, onSelect: props.onToggle },
               ]}
             />
+            </span>
           )}
         </div>
       </div>
       {open && <BuildLog toolId={props.toolId} deploy={d.id} moving={MOVING.includes(d.state)} />}
     </li>
-  );
-}
-
-function Fact({ label, children }: { label: string; children: ReactNode }) {
-  return (
-    <div className="min-w-0">
-      <dt className="text-xs text-muted-foreground">{label}</dt>
-      <dd className="mt-1 truncate">{children}</dd>
-    </div>
   );
 }
 
@@ -452,8 +381,8 @@ function Confirm(props: { label: string; confirm: string; onConfirm: () => void;
 
 
 /** A change for everyone that waits for an admin (security review S7), or one an admin turned down. */
-function ReviewNote({ review }: { review: NonNullable<ToolView["review"]> }) {
-  const what = review.kind === "share" ? "Sharing it with everyone" : review.kind === "rollback" ? `Rolling back to ${review.deploy}` : `Publishing ${review.deploy}`;
+function ReviewNote({ review, when }: { review: NonNullable<ToolView["review"]>; when: (deploy: string) => string }) {
+  const what = review.kind === "share" ? "Sharing it with everyone" : review.kind === "rollback" ? `Rolling back to the version from ${when(review.deploy ?? "")}` : `Publishing the version from ${when(review.deploy ?? "")}`;
   return review.status === "pending" ? (
     <p role="status" className="mt-6 rounded-lg border border-border bg-muted/50 px-3 py-2 text-sm">
       {what} waits for a Kuriko admin&apos;s review, since everyone in the company would see it. Nothing changes until they approve.
@@ -465,3 +394,12 @@ function ReviewNote({ review }: { review: NonNullable<ToolView["review"]> }) {
     </p>
   );
 }
+
+/** A deploy named the way people say it: when it was made. */
+function whenOf(view: ToolView, deploy: string, now: number) {
+  const d = view.deploys.find((x) => x.id === deploy);
+  return d ? ago(d.createdAt, now) : deploy;
+}
+
+/** A tool's description, cut to what it is. */
+const firstSentence = (text: string) => text.trim().split(/(?<=[.!?])\s+|\n/)[0] ?? "";

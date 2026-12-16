@@ -47,7 +47,7 @@ const EveryoneGlyph = () => (
   </svg>
 );
 
-function summary(s: ToolView["sharing"]) {
+export function shareSummary(s: ToolView["sharing"]) {
   if (s.everyone !== "off") return "Everyone";
   const n = s.people.length + s.teams.length;
   return n === 0 ? "Only me" : `${n} ${n === 1 ? "team or person" : "teams and people"}`;
@@ -103,7 +103,7 @@ export function SharePanel({ view, onChanged }: { view: ToolView; onChanged: () 
     <>
       <button type="button" onClick={() => setOpen(true)} className={buttonClass("outline")}>
         {s.everyone === "off" && s.people.length + s.teams.length === 0 && <Lock className="size-3.5" />}
-        Share · {summary(s)}
+        Share · {shareSummary(s)}
       </button>
       {open && (
         <div className="fixed inset-0 z-50 flex items-start justify-center overflow-y-auto bg-black/40 px-4 py-[10vh]" onMouseDown={(e) => e.target === e.currentTarget && setOpen(false)}>

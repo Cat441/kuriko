@@ -914,6 +914,15 @@ describe("gateway", () => {
     assert.equal((await maya("/tools/hello/rollback", {})).status, 404);
     assert.equal((await maya(`/tools/hello/deploys/${started.body.deploy}/log`)).status, 404);
     assert.equal((await maya("/tools/hello/visibility", { visibility: "private" })).status, 404);
+
+    // Its owner renames it from its General tab; someone else can't, and a blank name is refused.
+    const renamed = await call("/tools/hello/details", { name: "Hello there", description: "Says hello." });
+    assert.equal(renamed.status, 200);
+    assert.deepEqual(renamed.body, { name: "Hello there", description: "Says hello." });
+    assert.equal((await sql`select name from tools where id = 'hello'`)[0]!.name, "Hello there");
+    assert.equal((await call("/tools/hello/details", { name: "  " })).status, 400);
+    assert.equal((await maya("/tools/hello/details", { name: "Mine now" })).status, 404);
+    assert.ok((await sql`select 1 from audit_events where action = 'set_details' and actor = 'dan@kuriko.test' and target = 'hello' and detail = 'name, description'`).length);
   });
 
   test("a tool shared as builder: its code, deploys, publishing and rollback, but not its sharing, data needs or archiving", async () => {
@@ -950,6 +959,8 @@ describe("gateway", () => {
     assert.equal((await web(`/tools/co-built/deploys/${v2.body.deploy}`)).status, 200);
     assert.equal((await web("/tools/co-built/sharing", { everyone: "viewer" })).status, 404);
     assert.equal((await web("/tools/co-built/visibility", { visibility: "org" })).status, 404);
+    // Naming it is its owner's, like sharing.
+    assert.equal((await web("/tools/co-built/details", { name: "Maya's now" })).status, 404);
 
     // Priya is shared as a builder but policy.yaml doesn't make her one: she can edit records, not the tool.
     const priya = await api("priya");

@@ -17,7 +17,7 @@ import type { CloudAdapter } from "@kuriko/adapter-core";
 import { canAdminister, canBuildTool, canManage, canSee, canView, type EveryoneRole, type Principal, type ShareRole, type ToolShare } from "@kuriko/access";
 import {
   decideReview, deploymentForRevision, exportRecords, getDeployment, getReview, getTool, reviewsRequired, latestReadyDeployment, listPublications,
-  recordAudit, recordPublication, reopenReview, requestReview, setToolShare, setToolStatus, setToolVisibility, shareLiveWithEveryone, wasLiveForOrg,
+  recordAudit, recordPublication, reopenReview, requestReview, setToolDetails, setToolShare, setToolStatus, setToolVisibility, shareLiveWithEveryone, wasLiveForOrg,
   type Deployment, type PublishReview, type Sql, type Tool, type ToolRecord,
 } from "@kuriko/db";
 
@@ -99,6 +99,18 @@ export async function setVisibility(sql: Sql, p: Principal, tool: Tool, visibili
   await setToolVisibility(sql, tool.id, visibility);
   await recordAudit(sql, { actor: p.email, action: "set_visibility", target: tool.id, result: "allowed", detail: visibility === "org" ? `org; everyone ${tool.everyoneRole}` : visibility });
   return { done: visibility };
+}
+
+/** Names and describes a tool (its owner or an admin: callers get it from manageableTool). A string says what's wrong. */
+export async function setDetails(sql: Sql, p: Principal, tool: Tool, body: Record<string, unknown>): Promise<{ name: string; description: string } | string> {
+  const name = typeof body.name === "string" ? body.name.trim() : tool.name;
+  const description = typeof body.description === "string" ? body.description.trim() : tool.description;
+  if (!name || name.length > 100) return "name is 1 to 100 characters";
+  if (!description || description.length > 2000) return "description is 1 to 2000 characters";
+  await setToolDetails(sql, tool.id, { name, description });
+  const changed = [name !== tool.name && "name", description !== tool.description && "description"].filter(Boolean).join(", ");
+  await recordAudit(sql, { actor: p.email, action: "set_details", target: tool.id, result: "allowed", detail: changed || "unchanged" });
+  return { name, description };
 }
 
 /** A change to who a tool is shared with. Everyone off makes it private to its owner and the people and teams it lists. */

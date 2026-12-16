@@ -250,6 +250,11 @@ export async function setToolVisibility(sql: Sql, id: string, visibility: Tool["
   await sql`update tools set visibility = ${visibility}, everyone_role = coalesce(${everyoneRole ?? null}, everyone_role), updated_at = now() where id = ${id}`;
 }
 
+/** A tool's name and description, as its owner or an admin set them from its General tab. */
+export async function setToolDetails(sql: Sql, id: string, d: { name: string; description: string }) {
+  await sql`update tools set name = ${d.name}, description = ${d.description}, updated_at = now() where id = ${id}`;
+}
+
 /** Shares a tool with everyone only if this revision is still what's live. False: it isn't. */
 export async function shareLiveWithEveryone(sql: Sql, id: string, revisionId: string): Promise<boolean> {
   return (await sql`update tools set visibility = 'org', updated_at = now() where id = ${id} and live_revision = ${revisionId} returning 1`).length === 1;
