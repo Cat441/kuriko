@@ -4,7 +4,7 @@ import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/
 import type { CloudAdapter } from "@kuriko/adapter-core";
 import { resolvePrincipal } from "@kuriko/access";
 import { loadPolicy, withDirectoryTeams, type Sql } from "@kuriko/db";
-import { AuthError, createVerifier, type VerifyAccessToken } from "./auth.ts";
+import { AuthError, type VerifyAccessToken } from "./auth.ts";
 import { createApi } from "./api.ts";
 import type { ConnectorReader } from "./connectors.ts";
 import { createServer } from "./server.ts";
@@ -30,8 +30,6 @@ export interface GatewayOptions {
   webUrl: string;
   /** People's own connections to per-person data sources; without it, /connect isn't served. */
   connections?: Connections;
-  /** The service account Google signs deploy events as (Pub/Sub push). Unset: no events, deploys move when checked. */
-  eventsAccount?: string;
   /** Counts how tools are used, for their Analytics pages. Unset: nothing is counted. */
   activity?: Activity;
   log?: (msg: string) => void;
@@ -64,8 +62,33 @@ export async function startGateway(options: GatewayOptions) {
   let apis: ReturnType<typeof createApi> | undefined;
   let connect: ReturnType<typeof createConnect> | undefined;
 
+  const door = o.cloud.frontDoor;
+  for (const h of door ? [door.hostHeader, door.authorizationHeader] : [])
+    if (!/^x-[a-z0-9-]+$/.test(h)) throw new Error(`Not a front door header: "${h}"`);
+  if (door && door.hostHeader === door.authorizationHeader) throw new Error("The front door's host and authorization headers must differ");
+
   const http = createHttpServer(async (req, res) => {
     try {
+      // Behind the cloud's front door (CloudFront on AWS), Host is the gateway's own endpoint: the host
+      // the browser asked for, and its Authorization, come in the front door's own headers, which it
+      // always sets (or removes). Nothing else can reach the gateway there, so a request without the
+      // host header didn't come through the front door.
+      if (door) {
+        const asked = req.headers[door.hostHeader];
+        // The load balancer's health checks can't add headers, and come from inside the network: they
+        // get /healthz (which says only whether the gateway and its database are up), and nothing else.
+        if (asked === undefined && req.url === "/healthz") {
+          await o.sql`select 1`;
+          return json(res, 200, { ok: true });
+        }
+        if (typeof asked !== "string" || !/^[a-z0-9.-]+(:[0-9]+)?$/i.test(asked)) return void res.writeHead(421, { "content-type": "text/plain" }).end("Misdirected request");
+        req.headers.host = asked;
+        const authorization = req.headers[door.authorizationHeader];
+        if (typeof authorization === "string" && authorization) req.headers.authorization = authorization;
+        else delete req.headers.authorization;
+        delete req.headers[door.hostHeader];
+        delete req.headers[door.authorizationHeader];
+      }
       const url = new URL(req.url ?? "/", "http://x");
       const path = url.pathname;
 
@@ -80,8 +103,6 @@ export async function startGateway(options: GatewayOptions) {
           sql: o.sql,
           cloud: o.cloud,
           verifyPass: o.verifyPass(`${base}/api`),
-          verifyEvent: o.eventsAccount ? createVerifier({ issuer: "https://accounts.google.com", audience: `${base}/hooks`, groupsClaim: "groups" }) : null,
-          eventsAccount: o.eventsAccount ?? null,
           publicUrl: base!,
           log,
         });

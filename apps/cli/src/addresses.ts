@@ -1,13 +1,13 @@
 // kuriko addresses: how many tool addresses an install has, how many tools hold one, and how many are
 // free. Each tool gets an address of its own (a tag on the gateway's Cloud Run service, or a label on its
-// Container App on Azure), and a new tool can't open once none
+// Container App on Azure), and a new tool can't open once none (AWS has no such supply)
 // is free. kuriko install and upgrade keep a supply; with the Terraform module the team raises
 // tool_address_count, and this says when. It also catches the one dangerous change: addresses in use that
 // the gateway no longer has (the count was lowered).
 import { ADDRESSES_MIN_FREE, ADDRESSES_TOP_UP } from "./config.ts";
 import * as azure from "./azure.ts";
 import * as gcp from "./gcp.ts";
-import { chooseWhere, isAzure, nameOf, requireSignIn, type WhereOptions } from "./jobs.ts";
+import { chooseWhere, isAws, isAzure, nameOf, requireSignIn, type WhereOptions } from "./jobs.ts";
 import { task } from "./policy.ts";
 import { bold, dim, done, say, spinning, step, warn } from "./ui.ts";
 
@@ -54,6 +54,11 @@ export const restoreSetting = (missing: readonly string[]) => `tool_address_tags
 
 export async function addresses(opts: WhereOptions) {
   const a = chooseWhere(opts, "addresses");
+  if (isAws(a)) {
+    // Each tool's address is a name under the tools domain's wildcard: there's no supply to run out of.
+    done(`Tools on AWS each get a name under the tools domain (t-<8 hex>.<tools domain>), with no limit: nothing to manage.`);
+    return;
+  }
   await requireSignIn(a);
 
   step(`Tool addresses in ${nameOf(a)}`);

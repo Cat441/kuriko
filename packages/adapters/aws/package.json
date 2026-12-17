@@ -1,0 +1,15 @@
+{
+  "name": "@kuriko/adapter-aws",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./addresses": "./src/addresses.ts",
+    "./job-run": "./src/job-run.ts"
+  },
+  "dependencies": {
+    "@kuriko/adapter-core": "*",
+    "tldts": "^7.4.19"
+  }
+}

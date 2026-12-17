@@ -19,6 +19,21 @@ test("an ordinary URL is left alone", async () => {
   await sql.end();
 });
 
+test("sslmode=no-verify is TLS without checking the certificate, as in node-postgres", async () => {
+  const sql = open("postgres://u:p@db.kuriko.internal:5432/kuriko?sslmode=no-verify&application_name=x");
+  assert.deepEqual(sql.options.ssl, { rejectUnauthorized: false });
+  assert.deepEqual(sql.options.host, ["db.kuriko.internal"]);
+  assert.equal(sql.options.connection.application_name, "x");
+  assert.equal("sslmode" in sql.options.connection, false, "not sent to the server as a setting");
+  await sql.end();
+});
+
+test("other sslmodes are postgres.js's own", async () => {
+  const sql = open("postgres://u:p@db.internal:5432/app?sslmode=require");
+  assert.equal(sql.options.ssl, "require");
+  await sql.end();
+});
+
 test("an invalid URL never appears in the error", () => {
   assert.throws(() => open("postgres://kuriko:secret-pw@/kuriko"), (e: Error) => !e.message.includes("secret-pw"));
 });

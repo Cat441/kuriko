@@ -1,5 +1,5 @@
 import { createHash, randomBytes } from "node:crypto";
-import { NotFoundError, PREVIEWS_KEPT, type DeployInput, type Revision, type Runtime, type ToolStatus } from "@kuriko/adapter-core";
+import { NotFoundError, PREVIEWS_KEPT, type DeployInput, type InvokeCall, type Revision, type Runtime, type ToolStatus } from "@kuriko/adapter-core";
 import type { ArmApi } from "./arm.ts";
 import type { InvokeSigner } from "./invoke.ts";
 
@@ -307,7 +307,7 @@ export class AzureRuntime implements Runtime {
    * The doorman's token for the tool at `url` (its own address or a preview's): only addresses in
    * the tools' environment, of a tool's app, get one.
    */
-  async invokeHeaders(url: string) {
+  async invokeHeaders({ url }: InvokeCall) {
     const domain = await this.#environmentDomain();
     const u = new URL(url);
     const host = u.hostname;

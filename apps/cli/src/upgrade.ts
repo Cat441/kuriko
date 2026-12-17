@@ -7,12 +7,13 @@ import { join } from "node:path";
 import { POLICY_FILE, ensureSecretAccess } from "./policy.ts";
 import { has, run } from "./exec.ts";
 import * as gcp from "./gcp.ts";
-import { REPO, findInstallDir, isAzureInstall, listInstallDirs, shortPath, requireInstallsRoot } from "./installs.ts";
+import { REPO, findInstallDir, isAwsInstall, isAzureInstall, listInstallDirs, shortPath, requireInstallsRoot } from "./installs.ts";
 import { ensureUpToDate, offerCommit, sameFilesAncestor, versionOrder } from "./gitops.ts";
 import { RELEASE, compareReleases, isRelease } from "./release.ts";
 import { chooseInstall } from "./status.ts";
 import { refuseKurikoRun } from "./kuriko-run.ts";
 import { upgradeAzure } from "./upgrade-azure.ts";
+import { upgradeAws } from "./upgrade-aws.ts";
 import {
   applyPlan, buildImages, commitsBetween, configuredVersion, ensureEventsAgent, ensureRoleDatabaseUrls, requireTerraform, ensureReleaseAccess, finishOwnerSecrets, prepareOwnerSecrets, rotates, storeBeforeSwitch, storeOwnerSecrets, type OwnerSecrets, inState, job, keptRelease, loadAnswers, makePlan, save, snapshotConfig,
   topUpToolAddresses, useReleaseImages, versionTag, writeMain, writeVars,
@@ -45,7 +46,7 @@ export async function upgrade(opts: { dir?: string; allowDirty?: boolean; dryRun
   await ensureUpToDate(requireInstallsRoot(process.cwd(), opts.dir));
   // Only the tools the installs here need: gcloud for Google Cloud, az for Azure.
   const dirs = opts.dir ? [findInstallDir(opts.dir)] : listInstallDirs();
-  const clouds = new Set(dirs.map((d) => (isAzureInstall(d) ? "az" : "gcloud")));
+  const clouds = new Set(dirs.map((d) => (isAzureInstall(d) ? "az" : isAwsInstall(d) ? "aws" : "gcloud")));
   for (const cmd of [...clouds, "terraform", ...(RELEASE || !clouds.has("gcloud") ? [] : ["git"])])
     if (!(await has(cmd, cmd === "terraform" ? "-version" : "--version"))) throw new Error(`${cmd} isn't installed.`);
   await requireTerraform();
@@ -54,9 +55,10 @@ export async function upgrade(opts: { dir?: string; allowDirty?: boolean; dryRun
     "Which install should be upgraded?",
     ["installed"],
     { partial: "finish it with kuriko install", empty: "nothing to upgrade", unknown: "can't read its state" },
-    { azure: true },
+    { azure: true, aws: true },
   );
   if (isAzureInstall(dir)) return upgradeAzure(dir, opts);
+  if (isAwsInstall(dir)) return upgradeAws(dir, opts);
   await gcp.requireSignIn();
   if (!RELEASE && !opts.dryRun) {
     try {

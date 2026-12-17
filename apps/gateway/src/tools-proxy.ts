@@ -278,10 +278,12 @@ export function createToolsProxy(o: ToolsProxyOptions) {
     if (navigation) await recordAudit(o.sql, { actor: p.email, action: "open", target: toolId, result: "allowed", ...(preview ? { detail: `preview ${preview}` } : {}) });
     if (!preview) activity.note(toolId, p.email, navigation ? "open" : "seen");
     await forward(req, res, {
-      target, prefix, url, viewer: p, preview, tool, invoke: await o.cloud.runtime.invokeHeaders(target), log: o.log,
+      target, prefix, url, viewer: p, preview, tool, log: o.log,
+      // For exactly this call: a cloud may sign its method, path and query (AWS does).
+      invoke: await o.cloud.runtime.invokeHeaders({ method: req.method ?? "GET", url: upstreamUrl(target, url).href }),
       // Inside Kuriko's page the shell already says it's a preview.
       navigation: navigation && req.headers["sec-fetch-dest"] !== "iframe",
-      manageUrl: `${o.webUrl}/tools/${toolId}?view=deployments`,
+      manageUrl: `${o.webUrl}/tools/${toolId}?view=versions`,
     });
   };
 
@@ -356,6 +358,15 @@ interface Forward {
   log: (msg: string) => void;
 }
 
+/** The path and query a request is sent on to the tool with: the person's, under the tool's address. */
+const upstreamPath = (target: URL, url: URL) => `${target.pathname.replace(/\/$/, "")}${url.pathname}${url.search}`;
+/** The full address a request is sent on to: what the runtime's invoke headers are for. */
+const upstreamUrl = (target: string, url: URL) => {
+  const t = new URL(target);
+  // Joined, not resolved: a path starting "//" must stay a path on the tool's host.
+  return new URL(`${t.origin}${upstreamPath(t, url)}`);
+};
+
 /** Pages bigger than this are passed through without the preview bar. */
 const MAX_BAR_PAGE = 5 * 1024 * 1024;
 
@@ -385,7 +396,7 @@ function forward(req: IncomingMessage, res: ServerResponse, f: Forward) {
   return new Promise<void>((resolve) => {
     const send = t.protocol === "https:" ? httpsRequest : httpRequest;
     const up = send(
-      { protocol: t.protocol, hostname: t.hostname, port: t.port || undefined, method: req.method, path: `${t.pathname.replace(/\/$/, "")}${f.url.pathname}${f.url.search}`, headers, timeout: UPSTREAM_TIMEOUT_MS },
+      { protocol: t.protocol, hostname: t.hostname, port: t.port || undefined, method: req.method ?? "GET", path: upstreamPath(t, f.url), headers, timeout: UPSTREAM_TIMEOUT_MS },
       (ur) => {
         const out: Record<string, string | string[]> = {};
         for (const [k, v] of Object.entries(ur.headers)) if (v !== undefined && !HOP_BY_HOP.has(k)) out[k] = v;
@@ -450,7 +461,7 @@ export function withPreviewBar(html: string, f: Pick<Forward, "preview" | "prefi
     `<span style="all:initial;width:8px;height:8px;border-radius:50%;background:#ff8a00"></span>` +
     `<span style="all:initial;color:#fafafa;font:inherit">Preview <span style="all:initial;color:#a1a1aa;font:12px ui-monospace,monospace">${escape(f.preview ?? "")}</span></span>` +
     `<a href="${escape(f.prefix)}/?kuriko-preview=off" style="all:initial;cursor:pointer;color:#fafafa;font:inherit;padding:6px 10px;border-radius:999px;background:#3f3f46">View live</a>` +
-    `<a href="${escape(f.manageUrl)}" style="all:initial;cursor:pointer;color:#18181b;font:inherit;padding:6px 10px;border-radius:999px;background:#fafafa">Deploys</a></div>`;
+    `<a href="${escape(f.manageUrl)}" style="all:initial;cursor:pointer;color:#18181b;font:inherit;padding:6px 10px;border-radius:999px;background:#fafafa">Versions</a></div>`;
   const i = html.toLowerCase().lastIndexOf("</body>");
   return i === -1 ? html + bar : html.slice(0, i) + bar + html.slice(i);
 }

@@ -81,38 +81,70 @@ export function kurikoRunConfig(dir: string): { project: string; region: string;
   }
 }
 
+/**
+ * The answers kuriko install saved for an Azure or AWS install, before it has written main.tf: it asks
+ * everything and makes the state storage first, so a run that stops early leaves only these.
+ */
+function startedInstall(dir: string): { host: "azure" | "aws"; project: string; region: string } | null {
+  const file = join(dir, "kuriko.json");
+  if (existsSync(join(dir, "main.tf")) || !existsSync(file)) return null;
+  try {
+    const a = JSON.parse(readFileSync(file, "utf8")) as { host?: unknown; project?: unknown; region?: unknown };
+    return (a.host === "azure" || a.host === "aws") && typeof a.project === "string" && typeof a.region === "string" ? { host: a.host, project: a.project, region: a.region } : null;
+  } catch {
+    return null;
+  }
+}
+
 /** Project and region, read from the install's config (no cloud calls). */
 export function readConfig(dir: string): { project: string | null; region: string | null } {
   const run = kurikoRunConfig(dir);
   if (run) return run;
+  const started = startedInstall(dir);
+  if (started) return { project: started.project, region: started.region };
   const main = readFileSync(join(dir, "main.tf"), "utf8");
   const field = (k: string) => new RegExp(`^\\s*${k}\\s*=\\s*"([^"]+)"`, "m").exec(main)?.[1] ?? null;
   // An Azure install names itself and its location instead.
   if (isAzureConfig(main)) return { project: field("name"), region: field("location") };
+  // An AWS install by its prefix; its backend's region comes first, and is the install's.
+  if (isAwsConfig(main)) return { project: field("prefix"), region: field("region") };
   return { project: field("project_id"), region: field("region") };
 }
 
 const isAzureConfig = (main: string) => /backend\s+"azurerm"/.test(main);
+const isAwsConfig = (main: string) => /backend\s+"s3"/.test(main);
 /** Whether an install's state is in Azure (so reading it needs az, not gcloud). */
 export function isAzureInstall(dir: string) {
   const main = join(dir, "main.tf");
-  return existsSync(main) && isAzureConfig(readFileSync(main, "utf8"));
+  if (!existsSync(main)) return startedInstall(dir)?.host === "azure";
+  return isAzureConfig(readFileSync(main, "utf8"));
 }
 
+/** Whether an install's state is in AWS (so reading it needs aws, not gcloud). */
+export function isAwsInstall(dir: string) {
+  const main = join(dir, "main.tf");
+  if (!existsSync(main)) return startedInstall(dir)?.host === "aws";
+  return isAwsConfig(readFileSync(main, "utf8"));
+}
+
+/** Which cloud an install's state is in. */
+export const installCloud = (dir: string): "gcp" | "azure" | "aws" => (isAzureInstall(dir) ? "azure" : isAwsInstall(dir) ? "aws" : "gcp");
+
 /** The install's project (and the state bucket in it) has been deleted. */
-export const projectGone = (error: string) => /requested project was not found|project .* (was )?not found|has been deleted|DELETE_REQUESTED/i.test(error);
+export const projectGone = (error: string) => /requested project was not found|project .* (was )?not found|has been deleted|DELETE_REQUESTED|NoSuchBucket/i.test(error);
 
 /** How far an install got, from the resources Terraform has recorded. */
 export function installStatus(addresses: string[]): "installed" | "partial" | "empty" {
   const managed = addresses.filter((a) => a && !/(^|\.)data\./.test(a));
   if (managed.includes("module.kuriko.google_cloud_run_v2_service.web") && managed.includes("module.kuriko.google_cloud_run_v2_service.gateway")) return "installed";
   if (managed.includes("module.kuriko.azurerm_container_app.web") && managed.includes("module.kuriko.azurerm_container_app.gateway")) return "installed";
+  if (managed.includes('module.kuriko.aws_ecs_service.apps["web"]') && managed.includes('module.kuriko.aws_ecs_service.apps["gateway"]')) return "installed";
   return managed.length ? "partial" : "empty";
 }
 
 function isInstallDir(dir: string) {
   const main = join(dir, "main.tf");
-  return (existsSync(main) && /module\s+"kuriko"/.test(readFileSync(main, "utf8"))) || !!kurikoRunConfig(dir);
+  return (existsSync(main) && /module\s+"kuriko"/.test(readFileSync(main, "utf8"))) || !!kurikoRunConfig(dir) || !!startedInstall(dir);
 }
 
 /** Whether the install's config lets `-var deletion_protection=false` through to the module. */
@@ -139,11 +171,16 @@ export interface StateResource {
   type: string;
   values: Record<string, unknown>;
 }
+interface StateModule {
+  resources?: StateResource[];
+  child_modules?: StateModule[];
+}
 export interface State {
-  values?: { root_module?: { resources?: StateResource[]; child_modules?: { resources?: StateResource[] }[] } };
+  values?: { root_module?: StateModule };
 }
 
+/** Every resource in the state, at any depth: modules can hold modules (AWS's tools bucket is module.kuriko.module.tools). */
 export function resources(state: State): StateResource[] {
-  const root = state.values?.root_module;
-  return [...(root?.resources ?? []), ...(root?.child_modules ?? []).flatMap((m) => m.resources ?? [])];
+  const all = (m: StateModule | undefined): StateResource[] => [...(m?.resources ?? []), ...(m?.child_modules ?? []).flatMap(all)];
+  return all(state.values?.root_module);
 }

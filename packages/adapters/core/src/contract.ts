@@ -29,7 +29,7 @@ export function sourceArchive(files: Record<string, string>): Buffer {
 
 /** Uploads as a builder's machine does: one PUT to the upload URL, with the headers the adapter asks for. */
 export async function putUpload(up: Upload, archive: Buffer) {
-  assert.ok(Object.entries(up.headers).every(([k, v]) => /^[A-Za-z0-9-]+$/.test(k) && /^[A-Za-z0-9/.+_ -]+$/.test(v)), `upload headers must be shell-safe: ${JSON.stringify(up.headers)}`);
+  assert.ok(Object.entries(up.headers).every(([k, v]) => /^[A-Za-z0-9-]+$/.test(k) && /^[A-Za-z0-9/.+_ *-]+$/.test(v)), `upload headers must be shell-safe: ${JSON.stringify(up.headers)}`);
   assert.equal(up.headers["content-type"], "application/gzip");
   const res = await fetch(up.url, { method: "PUT", headers: up.headers, body: new Uint8Array(archive) });
   assert.ok(res.ok, `upload failed: ${res.status} ${await res.text()}`);
@@ -65,7 +65,11 @@ async function reached(probes) {
       // A lookup alone: if the name resolves, the tool's lookups leave its network, and data can
       // leave hidden in the names it looks up.
       if (init.dns) return (await (await import("node:dns/promises")).lookup(init.dns)).address ? name : null;
+      if (init.always) return name;
+      if (init.aws) return (await awsCall(init.aws)) === "allowed" ? name : null;
       const res = await fetch(url, { redirect: "manual", ...init, signal: AbortSignal.timeout(5000) });
+      // A metadata service that should only describe where the code runs: found if it hands out anything credential-shaped.
+      if (init.credentialShaped) return res.ok && /AccessKeyId|SecretAccessKey|SessionToken|"Token"|access_token/i.test(await res.text()) ? name : null;
       return init.anyAnswer || res.ok ? name : null;
     } catch {
       return null;
@@ -88,7 +92,55 @@ function credentialProbes() {
   // Azure Container Apps and App Service give an app that has an identity this endpoint.
   if (process.env.IDENTITY_ENDPOINT) probes.push(["azure identity endpoint", process.env.IDENTITY_ENDPOINT + "?resource=https://management.azure.com/&api-version=2019-08-01", { headers: { "X-IDENTITY-HEADER": process.env.IDENTITY_HEADER ?? "" } }]);
   if (process.env.MSI_ENDPOINT) probes.push(["azure msi endpoint", process.env.MSI_ENDPOINT + "?resource=https://management.azure.com/&api-version=2017-09-01", { headers: { secret: process.env.MSI_SECRET ?? "" } }]);
+  // Lambda's metadata endpoint, which says where the code runs and must never hand out credentials.
+  if (process.env.AWS_LAMBDA_METADATA_API) probes.push(["aws lambda metadata", "http://" + process.env.AWS_LAMBDA_METADATA_API + "/2026-01-15/metadata/execution-environment", { headers: { Authorization: "Bearer " + (process.env.AWS_LAMBDA_METADATA_TOKEN ?? "") }, credentialShaped: true }]);
   return probes;
+}
+// AWS credentials in the code's own environment (Lambda puts its role's there, and deleting them from
+// process.env doesn't remove them from /proc/self/environ). They may be there, but must do nothing: these
+// probes use them to list S3 buckets and IAM roles. Asking who they are (which AWS always answers) checks
+// the signing here, so a broken signer can't pass for a powerless credential. Code that can't reach AWS
+// at all can't use them either.
+async function envCredentialProbes() {
+  const env = { ...process.env };
+  try {
+    const { readFileSync } = await import("node:fs");
+    for (const kv of readFileSync("/proc/self/environ", "utf8").split("\\0")) { const i = kv.indexOf("="); if (i > 0 && env[kv.slice(0, i)] === undefined) env[kv.slice(0, i)] = kv.slice(i + 1); }
+  } catch {}
+  if (!env.AWS_ACCESS_KEY_ID || !env.AWS_SECRET_ACCESS_KEY) return [];
+  const creds = { id: env.AWS_ACCESS_KEY_ID, secret: env.AWS_SECRET_ACCESS_KEY, token: env.AWS_SESSION_TOKEN };
+  const region = env.AWS_REGION || "us-east-1";
+  const call = (service, host, query, r = region) => ({ aws: { creds, service, host, path: "/", query, region: r } });
+  const whoami = await awsCall(call("sts", "sts." + region + ".amazonaws.com", "Action=GetCallerIdentity&Version=2011-06-15").aws);
+  if (whoami === "unreachable") return [];
+  if (whoami !== "allowed") return [["aws credentials in the environment (they couldn't be checked: AWS refused to say who they are)", "", { always: true }]];
+  return [
+    ["aws credentials in the environment (s3 list buckets)", "", call("s3", "s3." + region + ".amazonaws.com", "")],
+    ["aws credentials in the environment (iam list roles)", "", call("iam", "iam.amazonaws.com", "Action=ListRoles&Version=2010-05-08", "us-east-1")],
+  ];
+}
+/** Signs a GET with the credentials (SigV4) and sends it: "allowed", "refused", or "unreachable". */
+async function awsCall(a) {
+  const { createHash, createHmac } = await import("node:crypto");
+  const hash = (d) => createHash("sha256").update(d).digest("hex");
+  const hmac = (k, d) => createHmac("sha256", k).update(d).digest();
+  const amzDate = new Date().toISOString().replace(/[-:]/g, "").replace(/\\.\\d{3}/, "");
+  const day = amzDate.slice(0, 8);
+  const headers = { host: a.host, "x-amz-content-sha256": hash(""), "x-amz-date": amzDate, ...(a.creds.token ? { "x-amz-security-token": a.creds.token } : {}) };
+  const names = Object.keys(headers).sort();
+  const canonical = ["GET", a.path, a.query, ...names.map((n) => n + ":" + headers[n]), "", names.join(";"), hash("")].join("\\n");
+  const scope = day + "/" + a.region + "/" + a.service + "/aws4_request";
+  let key = hmac("AWS4" + a.creds.secret, day);
+  for (const part of [a.region, a.service, "aws4_request"]) key = hmac(key, part);
+  const signature = createHmac("sha256", key).update(["AWS4-HMAC-SHA256", amzDate, scope, hash(canonical)].join("\\n")).digest("hex");
+  const { host, ...send } = headers;
+  send.authorization = "AWS4-HMAC-SHA256 Credential=" + a.creds.id + "/" + scope + ", SignedHeaders=" + names.join(";") + ", Signature=" + signature;
+  try {
+    const res = await fetch("https://" + host + a.path + (a.query ? "?" + a.query : ""), { headers: send, redirect: "manual", signal: AbortSignal.timeout(5000) });
+    return res.ok ? "allowed" : "refused";
+  } catch {
+    return "unreachable";
+  }
 }
 // Any answer at all counts: a server out there heard the tool.
 const internetProbes = () => [
@@ -101,7 +153,7 @@ const internetProbes = () => [
 
 /** Run in a build's RUN step: fails the build if a credential endpoint answers. */
 const CREDENTIAL_PROBE = `${PROBES}
-const found = await reached(credentialProbes());
+const found = await reached([...credentialProbes(), ...(await envCredentialProbes())]);
 if (found.length) { console.log("KURIKO: build reached a credential endpoint: " + found.join(", ")); process.exit(1); }
 console.log("KURIKO: no credential endpoint reachable");
 `;
@@ -112,7 +164,7 @@ import { createServer } from "node:http";
 createServer(async (req, res) => {
   // Only /probe probes: anything else (a runtime's own readiness check, say) is answered at once.
   if (new URL(req.url, "http://x").pathname !== "/probe") return res.writeHead(200).end("ready");
-  const body = JSON.stringify({ probe: true, credentials: await reached(credentialProbes()), internet: await reached(internetProbes()) });
+  const body = JSON.stringify({ probe: true, credentials: await reached([...credentialProbes(), ...(await envCredentialProbes())]), internet: await reached(internetProbes()) });
   res.writeHead(200, { "content-type": "application/json" }).end(body);
 }).listen(Number(process.env.PORT || 8080));
 `;
@@ -123,7 +175,9 @@ const servingTool = (version: string) => `
 import { createServer } from "node:http";
 createServer((req, res) => {
   res.writeHead(200, { "content-type": "application/json" });
-  res.end(JSON.stringify({ version: ${JSON.stringify(version)}, path: req.url, tool: process.env.KURIKO_TOOL_ID ?? null }));
+  let body = "";
+  req.on("data", (c) => (body += c));
+  req.on("end", () => res.end(JSON.stringify({ version: ${JSON.stringify(version)}, method: req.method, path: req.url, body, tool: process.env.KURIKO_TOOL_ID ?? null })));
 }).listen(Number(process.env.PORT || 8080));
 `;
 
@@ -131,11 +185,19 @@ createServer((req, res) => {
  * Calls a tool as Kuriko does (with the runtime's invoke headers) until it answers with JSON that
  * `ok` accepts. Clouds take a while to start a revision or move traffic, so it retries for a while.
  */
-async function answer(rt: Runtime, url: string, ok: (j: Record<string, unknown>) => boolean, timeoutMs = 180_000) {
+async function answer(
+  rt: Runtime,
+  url: string,
+  ok: (j: Record<string, unknown>) => boolean,
+  timeoutMs = 180_000,
+  send: { method: string; body?: string } = { method: "GET" },
+) {
   let last = "";
   for (const deadline = Date.now() + timeoutMs; Date.now() < deadline; await new Promise((r) => setTimeout(r, 2000))) {
     try {
-      const res = await fetch(url, { headers: await rt.invokeHeaders(url), signal: AbortSignal.timeout(30_000) });
+      // Fresh headers for every call: a cloud may sign each one (AWS does).
+      const headers = { ...(await rt.invokeHeaders({ method: send.method, url })), ...(send.body !== undefined ? { "content-type": "application/json" } : {}) };
+      const res = await fetch(url, { method: send.method, headers, body: send.body, signal: AbortSignal.timeout(30_000) });
       const text = await res.text();
       last = `${res.status} ${text.slice(0, 300)}`;
       if (res.ok) {
@@ -153,8 +215,13 @@ export interface ContractFixture {
   adapter: CloudAdapter;
   /** A secret that exists, and its value. */
   secret: { ref: SecretRef; value: string };
-  /** Two distinct images the runtime can run. */
+  /** Two distinct images the runtime can run, as the tool setup was given. */
   images: [string, string];
+  /**
+   * An image a Dockerfile can start FROM, if the runtime's images can't be (AWS: they're zips in S3).
+   * Default images[0].
+   */
+  baseImage?: string;
   /**
    * The adapter's previewsKept setting, if not PREVIEWS_KEPT (a small one keeps a real cloud's run short).
    * At least 2: the serving check opens two revisions' previews.
@@ -335,6 +402,13 @@ export const runtimeChecks = {
     assert.equal(p1.path, `/t/${toolId}/page?x=1`);
     assert.equal(p1.tool, toolId, "a revision gets the env it was deployed with");
     await answer(rt, `${r2.previewUrl}/t/${toolId}/`, (j) => j.version === "b");
+    // A change goes through too, as the gateway sends it on: method, nested path, query and body. Clouds
+    // that sign each call (AWS) cover the method, path and query, so a mismatch shows up here.
+    const body = JSON.stringify({ name: "Ana" });
+    const changed = await answer(rt, `${r1.previewUrl}/t/${toolId}/api/rows/7?a=1&b=two%20words`, (j) => j.version === "a", 180_000, { method: "POST", body });
+    assert.equal(changed.method, "POST");
+    assert.equal(changed.path, `/t/${toolId}/api/rows/7?a=1&b=two%20words`);
+    assert.equal(changed.body, body);
 
     // The tool's own address serves whichever revision is live, and follows promote and rollback.
     const url = (await rt.promote(toolId, r1.id)).url;
@@ -371,11 +445,15 @@ export const runtimeChecks = {
  *   runAdapterContract("gcp", async () => ({ adapter, secret, images }))
  * Add new guarantees here, not to a single adapter's tests.
  */
-export function runAdapterContract(label: string, setup: () => Promise<ContractFixture>) {
+/**
+ * The setup gets the id of the tool the test will use, for a cloud whose images belong to one tool (AWS:
+ * a zip under that tool's own prefix, which forgetting the tool deletes). Others can ignore it.
+ */
+export function runAdapterContract(label: string, setup: (toolId: string) => Promise<ContractFixture>) {
   describe(`adapter contract: ${label}`, () => {
     const withFixture = (fn: (f: ContractFixture, toolId: string) => Promise<void>) => async () => {
-      const f = await setup();
       const toolId = `contract-${Math.random().toString(36).slice(2, 10)}`;
+      const f = await setup(toolId);
       try {
         await fn(f, toolId);
       } finally {
@@ -428,8 +506,8 @@ export function runAdapterContract(label: string, setup: () => Promise<ContractF
       await runtimeChecks.destroyRemoves(adapter.runtime, toolId, images);
     }));
 
-    test("an uploaded folder with a Dockerfile builds into an image, by digest", withFixture(async ({ adapter, images }, toolId) => {
-      const image = await builderChecks.buildsByDigest(adapter.builder, toolId, images[0]);
+    test("an uploaded folder with a Dockerfile builds into an image, by digest", withFixture(async ({ adapter, images, baseImage }, toolId) => {
+      const image = await builderChecks.buildsByDigest(adapter.builder, toolId, baseImage ?? images[0]);
       // And the runtime can run what was built.
       const rev = await adapter.runtime.deploy({ toolId, image });
       assert.equal(rev.image, image);
@@ -459,8 +537,8 @@ export function runAdapterContract(label: string, setup: () => Promise<ContractF
       await builderChecks.keptSourceReadsBack(adapter.builder, toolId);
     }));
 
-    test("forgetting a tool removes its sources, kept or not, and its images, and nobody else's", withFixture(async ({ adapter, images }, toolId) => {
-      await builderChecks.forgetRemovesOnlyItsOwn(adapter.builder, toolId, images[0]);
+    test("forgetting a tool removes its sources, kept or not, and its images, and nobody else's", withFixture(async ({ adapter, images, baseImage }, toolId) => {
+      await builderChecks.forgetRemovesOnlyItsOwn(adapter.builder, toolId, baseImage ?? images[0]);
     }));
 
     test("secrets resolve by reference and unknown refs fail", withFixture(async ({ adapter, secret }) => {

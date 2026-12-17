@@ -7,8 +7,9 @@ import { POLICY_FILE, readPolicyFile } from "./policy.ts";
 import { requireSignIn } from "./gcp.ts";
 import { ensureUpToDate, offerCommit } from "./gitops.ts";
 import { chooseInstall } from "./status.ts";
-import { isAzureInstall, passesDeletionProtection, requireInstallsRoot, shortPath, resources, stateBucket, type State, kurikoRunConfig } from "./installs.ts";
+import { isAwsInstall, isAzureInstall, passesDeletionProtection, requireInstallsRoot, shortPath, resources, stateBucket, type State, kurikoRunConfig } from "./installs.ts";
 import { ask, bold, done, dim, red, say, step } from "./ui.ts";
+import { destroyAws } from "./destroy-aws.ts";
 
 const M = "module.kuriko";
 /** Resources with deletion protection or a deletion policy; one apply flips them just before destroy. */
@@ -80,7 +81,7 @@ interface PlanChange {
  * The unlock apply must change nothing real. If config and the cloud have drifted (a newer image,
  * an edited setting), stop rather than apply that on the way to deleting everything.
  */
-export function checkUnlockPlan(plan: { resource_changes?: PlanChange[] }): string[] {
+export function checkUnlockPlan(plan: { resource_changes?: PlanChange[] }, fields: ReadonlySet<string> = UNLOCK_FIELDS): string[] {
   const problems: string[] = [];
   for (const rc of plan.resource_changes ?? []) {
     const a = rc.change.actions;
@@ -95,7 +96,7 @@ export function checkUnlockPlan(plan: { resource_changes?: PlanChange[] }): stri
     const changed = [...keys].filter(
       (k) => rc.change.after_unknown?.[k] === true || JSON.stringify(before[k] ?? null) !== JSON.stringify(after[k] ?? null),
     );
-    const other = changed.filter((k) => !UNLOCK_FIELDS.has(k));
+    const other = changed.filter((k) => !fields.has(k));
     if (other.length) problems.push(`${rc.address} would also change ${other.join(", ")}`);
   }
   return problems;
@@ -104,12 +105,19 @@ export function checkUnlockPlan(plan: { resource_changes?: PlanChange[] }): stri
 export async function destroy(opts: { dir?: string; dryRun?: boolean; confirm?: string }) {
   step("Checking this machine");
   await ensureUpToDate(requireInstallsRoot(process.cwd(), opts.dir));
-  const dir = await chooseInstall(opts.dir, "Which install should be destroyed?", ["installed", "partial"], {
-    empty: "nothing left to destroy",
-    unknown: "can't read its state",
-  });
+  const dir = await chooseInstall(
+    opts.dir,
+    "Which install should be destroyed?",
+    ["installed", "partial"],
+    { empty: "nothing left to destroy", unknown: "can't read its state" },
+    { aws: true },
+  );
   if (isAzureInstall(dir))
     throw new Error(`${shortPath(dir)} is in Azure, where kuriko destroy doesn't work yet. Nothing was changed.`);
+  if (isAwsInstall(dir)) {
+    if (!(await has("terraform", "-version"))) throw new Error("terraform isn't installed (it runs the install's Terraform).");
+    return destroyAws(dir, opts);
+  }
   if (kurikoRunConfig(dir))
     throw new Error(`Kuriko runs ${shortPath(dir)} for you, so it can't be destroyed from here. To close it, ask Kuriko (https://kuriko.dev/contact); to just stop using it, delete its folder.`);
   for (const [cmd, why] of [["terraform", "runs the install's Terraform"], ["gcloud", "finds what Kuriko created outside Terraform"]] as const)

@@ -13,6 +13,8 @@ import { cookieSettings } from "./host-cookies.ts";
 import { saysUnverified } from "./email-verified.ts";
 import { IDP_RECHECK_S, signedInRecently } from "./idp-recheck.ts";
 import { GOOGLE_OIDC_ORIGINS, googleWorkspaceGroups } from "./google-groups.ts";
+import { checkGroupsSource, googleGroupsToken } from "./cloud.ts";
+import { personFromIdToken } from "./idp-userinfo.ts";
 
 const ENTRA_ORIGIN = "https://login.microsoftonline.com";
 const ENTRA_OIDC_ORIGINS = ["https://graph.microsoft.com"];
@@ -56,7 +58,8 @@ const groupsOf = (user: Record<string, unknown> | null | undefined): string[] =>
 function createAuth() {
   const idp = env.idp;
   const pool = getPool();
-  const lookupGroups = idp.groupsSource === "google-workspace" ? googleWorkspaceGroups() : null;
+  checkGroupsSource(idp.groupsSource, env.cloud);
+  const lookupGroups = idp.groupsSource === "google-workspace" ? googleWorkspaceGroups({ getToken: () => googleGroupsToken(env.cloud) }) : null;
   const google = new URL(idp.issuer).origin === "https://accounts.google.com";
   const entra = new URL(idp.issuer).origin === ENTRA_ORIGIN;
   // Discovery and token calls go only to the configured IdP: its issuer, its internal address if
@@ -136,11 +139,10 @@ function createAuth() {
               clientSecret: idp.clientSecret,
               pkce: true,
               scopes: ["openid", "email", "profile"],
-              // Entra's discovery names Microsoft Graph's userinfo, which never sends groups (and
-              // sends email only sometimes). Empty, the person comes from the ID token, which has
-              // both once the app's token configuration adds them; it's verified against Entra's keys.
+              // Entra's and Cognito's userinfo never send groups (idp-userinfo.ts). Empty, the person
+              // comes from the ID token, which has them; it's verified against the IdP's keys.
               // (@better-auth/sso keeps "" over discovery's value and skips an empty endpoint.)
-              ...(entra ? { userInfoEndpoint: "" } : {}),
+              ...(personFromIdToken(idp.issuer) ? { userInfoEndpoint: "" } : {}),
               mapping: { email: "email", emailVerified: "email_verified", name: "name", image: "picture", extraFields: { idpGroups: idp.groupsClaim } },
             },
           },

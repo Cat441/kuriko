@@ -5,7 +5,11 @@
 
 export interface Revision {
   id: string;
-  /** Immutable image reference, ideally by digest. */
+  /**
+   * What the revision runs: a build's artifact (Build.image), which never changes. A container image by
+   * digest on most clouds; on AWS, whose Web Functions run zips rather than images, a zip in S3 named by
+   * its SHA-256 (s3://<bucket>/artifacts/<tool>/<sha256>.zip@sha256:<sha256>).
+   */
   image: string;
   createdAt: Date;
   /**
@@ -40,6 +44,13 @@ export interface DeployInput {
   env?: Record<string, string>;
 }
 
+/** One call Kuriko makes to a tool: see Runtime.invokeHeaders. */
+export interface InvokeCall {
+  method: string;
+  /** The full address called: the tool's live or preview address, path and query included. */
+  url: string;
+}
+
 /**
  * Runs tools. Deploys never touch live traffic: deploy creates a revision, promote moves traffic
  * to it, rollback moves traffic to the revision that was live before.
@@ -52,10 +63,14 @@ export interface Runtime {
   status(toolId: string): Promise<ToolStatus | null>;
   destroy(toolId: string): Promise<void>;
   /**
-   * Headers that let Kuriko (and only Kuriko) call a tool at `url`, its live or preview address.
-   * Tools aren't reachable without them: people reach tools through Kuriko, signed in.
+   * Headers that let Kuriko (and only Kuriko) make one call to a tool: `method` on `url`, the full
+   * address called (the tool's live or preview address, with the path and query). Tools aren't
+   * reachable without them: people reach tools through Kuriko, signed in.
+   *
+   * A cloud may bind them to that one request (AWS signs the method, path and query), so ask for
+   * them once per call and send the request exactly as described.
    */
-  invokeHeaders(url: string): Promise<Record<string, string>>;
+  invokeHeaders(call: InvokeCall): Promise<Record<string, string>>;
 }
 
 /** Where a builder uploads a tool's source. The URL is itself the credential, so it is short-lived. */
@@ -66,8 +81,9 @@ export interface Upload {
   url: string;
   /**
    * Headers the PUT must carry, as the cloud's storage requires (Azure Blob Storage, for one, refuses
-   * an upload without x-ms-blob-type). Names and values are letters, digits and `-/.+_ ` only, so
-   * they're safe to put in a shell command.
+   * an upload without x-ms-blob-type; S3 holds an AWS link to `If-None-Match: *`, so it creates its
+   * object only once). Names are letters, digits and `-`; values letters, digits and `-/.+_ *` only, so
+   * they're safe in a shell command inside single quotes, which is where Kuriko puts them.
    */
   headers: Record<string, string>;
   expiresAt: Date;
@@ -79,7 +95,7 @@ export const UPLOAD_HEADERS = { "content-type": "application/gzip" } as const;
 export interface Build {
   id: string;
   state: "running" | "succeeded" | "failed";
-  /** The built image, by digest, once succeeded. */
+  /** What the build made, once succeeded: its immutable artifact, ending @sha256:<digest> (see Revision.image). */
   image?: string;
   /** The end of the build log when it failed, so whoever is building can fix it. */
   log?: string;
@@ -106,7 +122,7 @@ export interface Builder {
   keep(sourceId: string): Promise<void>;
   /** The archive exactly as it was uploaded, while it's kept (or still fresh); else null. */
   source(sourceId: string): Promise<Buffer | null>;
-  /** The images built for a tool that the registry still keeps, by digest. */
+  /** The artifacts built for a tool that the cloud still keeps, as Build.image gives them. */
   images(toolId: string): Promise<string[]>;
   /**
    * Removes everything the builder made for a tool, once the tool is deleted: every source uploaded
@@ -197,6 +213,59 @@ export interface JobRun {
   startedBy(): Promise<string>;
 }
 
+/**
+ * Google Workspace's groups, read as the install's web app: what Kuriko needs to know who's in which
+ * group when people sign in with Google, whose sign-in tokens carry no groups. Which groups to ask
+ * about is the web app's business; this is only who asks.
+ *
+ * Not part of CloudAdapter, which is the gateway's: the gateway never reads the company's directory.
+ * Where people sign in is separate from where Kuriko runs, so any cloud may offer this: Google Cloud
+ * as its own service account, another cloud by having Google trust its identity (none does yet).
+ */
+export interface GoogleGroupsIdentity {
+  /**
+   * A short-lived Google access token that can read Workspace groups and their members, and nothing
+   * else (scope cloud-identity.groups.readonly). There's deliberately no way to ask for more.
+   */
+  token(): Promise<string>;
+}
+
+/** What a deploy event is about: a build that finished, or an upload that arrived. */
+export type DeployEvent = { build: string } | { source: string };
+
+/** The call to /hooks/* didn't come from the cloud itself. */
+export class EventRefusedError extends Error {
+  override name = "EventRefusedError";
+}
+
+/**
+ * A cloud that calls the gateway when a build finishes or an upload arrives (POST /hooks/<kind>),
+ * so deploys move on without waiting to be checked. Without it, they're checked when someone looks.
+ */
+export interface DeployEvents {
+  /**
+   * Checks the call came from the cloud itself, before reading anything else, and says what it's
+   * about. Throws EventRefusedError if it isn't the cloud's own. Null for a call about something
+   * that isn't a deploy, or that can't be read: answered and not retried.
+   */
+  read(call: {
+    /** /hooks/<kind> */
+    path: string;
+    /** The Authorization header. */
+    authorization: string | undefined;
+    /** The gateway's own address for its hooks, which a genuine call is addressed to. */
+    audience: string;
+    /** The request body, read only once the call is checked. */
+    body: () => Promise<unknown>;
+  }): Promise<DeployEvent | null>;
+}
+
+/** The headers a cloud's front door puts the browser's own Host and Authorization in (lowercase, x-…). */
+export interface FrontDoor {
+  hostHeader: string;
+  authorizationHeader: string;
+}
+
 export interface CloudAdapter {
   name: string;
   runtime: Runtime;
@@ -206,6 +275,18 @@ export interface CloudAdapter {
   keys: Keys;
   /** Only on a cloud whose own identity BigQuery accepts (Google Cloud). */
   bigquery?: BigQueryIdentity;
+  /** Only on a cloud that calls the gateway about deploys (Google Cloud, through Pub/Sub; AWS, through EventBridge). */
+  events?: DeployEvents;
+  /**
+   * Only where a front door the cloud guarantees is the gateway's only way in (AWS: CloudFront, which
+   * signs every request to an endpoint that takes nothing else). That front door has to send the
+   * gateway's own hostname as Host, and can't pass a browser's Authorization on every request without
+   * caching, which could serve one tool's page at another's address. So it copies both into headers of
+   * its own, always overwriting (or removing) whatever the browser sent under those names. The gateway
+   * puts them back as Host and Authorization before anything else reads the request, and refuses any
+   * request without the host one.
+   */
+  frontDoor?: FrontDoor;
 }
 
 export class NotFoundError extends Error {

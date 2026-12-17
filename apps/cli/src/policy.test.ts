@@ -86,7 +86,9 @@ test("policy on Azure says what's wrong before touching the cloud", async () => 
   await bad({ cloud: "azure", subscription: sub, resourceGroup: "no/slashes" }, /isn't a resource group's name/);
   await bad({ cloud: "azure", subscription: sub, resourceGroup: "kuriko", project: "acme-kuriko" }, /--project and --region are for Google Cloud/);
   await bad({ subscription: sub, resourceGroup: "kuriko" }, /add --cloud azure/);
-  await bad({ cloud: "aws", project: "acme-kuriko" }, /--cloud is gcp \(the default\) or azure/);
+  await bad({ cloud: "oracle", project: "acme-kuriko" }, /--cloud is gcp \(the default\), azure or aws/);
+  await bad({ cloud: "aws", project: "acme-kuriko" }, /On AWS, say --region and --prefix/);
+  await bad({ cloud: "aws", region: "eu-west-2", prefix: "kuriko", file: "/nonexistent/policy.yaml" }, /no policy file at/);
   await bad({ cloud: "azure", subscription: sub, resourceGroup: "kuriko", file: "/nonexistent/policy.yaml" }, /no policy file at/);
 });
 
@@ -94,5 +96,8 @@ test("on Azure, the gateway's secret access is the module's list: what to add, a
   const v = "https://acme-kv.vault.azure.net/secrets";
   assert.deepEqual(listedAccess([], []), { allow: [], disallow: [] });
   assert.deepEqual(listedAccess([`${v}/hubspot`, `${v}/old-crm`], [`${v}/hubspot`, `${v}/snowflake`]), { allow: [`${v}/snowflake`], disallow: [`${v}/old-crm`] });
+  // Secrets Manager's names are case-sensitive: CRM and crm are two secrets.
+  const sm = "arn:aws:secretsmanager:eu-west-2:111122223333:secret:";
+  assert.deepEqual(listedAccess([`${sm}CRM`], [`${sm}crm`], true), { allow: [`${sm}crm`], disallow: [`${sm}CRM`] });
   assert.deepEqual(listedAccess(["https://ACME-KV.vault.azure.net/secrets/HubSpot"], [`${v}/hubspot`]), { allow: [], disallow: [] }, "Key Vault ignores case");
 });

@@ -35,8 +35,23 @@ export function open(url: string, opts: postgres.Options<{}> = {}) {
   }
 }
 
-function parse(url: string, opts: postgres.Options<{}>) {
-  const base = { onnotice: () => {}, idle_timeout: IDLE_S, ...opts };
+/**
+ * `sslmode=no-verify` (node-postgres's name, as in Kuriko's AWS install): TLS, without checking the
+ * server's certificate. postgres.js has no such mode (it checks on anything but require, allow and
+ * prefer, while node-postgres checks on those), so it's given here, for both to read one URL alike.
+ */
+function withoutVerify(url: string): { url: string; ssl?: { rejectUnauthorized: false } } {
+  const at = url.indexOf("?");
+  if (at < 0) return { url };
+  const params = new URLSearchParams(url.slice(at + 1));
+  if (params.get("sslmode") !== "no-verify") return { url };
+  params.delete("sslmode");
+  return { url: url.slice(0, at) + (params.size ? `?${params}` : ""), ssl: { rejectUnauthorized: false } };
+}
+
+function parse(given: string, opts: postgres.Options<{}>) {
+  const { url, ssl } = withoutVerify(given);
+  const base = { onnotice: () => {}, idle_timeout: IDLE_S, ...(ssl ? { ssl } : {}), ...opts };
   const m = /^(postgres(?:ql)?:\/\/[^/?#]*@)(\/[^?#]*)\?([^#]*)$/.exec(url);
   const params = new URLSearchParams(m?.[3] ?? "");
   const host = params.get("host");

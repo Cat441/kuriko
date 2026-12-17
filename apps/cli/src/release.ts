@@ -43,8 +43,9 @@ export const RELEASE_TOKEN_SECRET = "kuriko-release-token";
 
 /** The Terraform module: inside the package for a release, the checkout's own otherwise. */
 export let MODULE_DIR = RELEASE ? fileURLToPath(new URL("./module", import.meta.url)) : join(REPO, "infra/terraform/gcp");
-/** The Azure module, the same way. */
+/** The Azure and AWS modules, the same way. */
 const AZURE_MODULE_DIR = () => (RELEASE ? fileURLToPath(new URL("./module-azure", import.meta.url)) : join(REPO, "infra/terraform/azure"));
+const AWS_MODULE_DIR = () => (RELEASE ? fileURLToPath(new URL("./module-aws", import.meta.url)) : join(REPO, "infra/terraform/aws"));
 
 /**
  * Makes this process behave as release `version`, with the module at `moduleDir`. Only for Kuriko's
@@ -64,8 +65,8 @@ export const VENDORED_MODULE = ".kuriko/module";
  * A release writes its module into the install folder, so the installs repo shows exactly what is
  * applied and needs nothing else to run; a checkout points at its own copy.
  */
-export function prepareModule(installDir: string, cloud: "gcp" | "azure" = "gcp"): string {
-  const from = cloud === "azure" ? AZURE_MODULE_DIR() : MODULE_DIR;
+export function prepareModule(installDir: string, cloud: "gcp" | "azure" | "aws" = "gcp"): string {
+  const from = cloud === "azure" ? AZURE_MODULE_DIR() : cloud === "aws" ? AWS_MODULE_DIR() : MODULE_DIR;
   if (!RELEASE) return relative(installDir, from);
   const target = join(installDir, VENDORED_MODULE);
   rmSync(target, { recursive: true, force: true });

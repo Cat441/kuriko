@@ -4,11 +4,12 @@ import { cpSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { REPO } from "./installs.ts";
-import { ADDRESSES_TOP_UP, APP_DB_ROLES, AUTH_SECRET, SQL_USER, ownerSecretsPlan, TERRAFORM_MIN, terraformNewEnough, DATABASE_URL_SECRET, ownerDatabaseUrl, passwordInUrl, roleDatabaseUrl, planChanges, planDeletes, isAzureName, isProjectId, renderMain, renderTfvars, stillPropagating, topUpAddressTags, type Answers, type PlanJson, type ReleaseImages } from "./config.ts";
+import { ADDRESSES_TOP_UP, APP_DB_ROLES, AUTH_SECRET, SQL_USER, ownerSecretsPlan, TERRAFORM_MIN, terraformNewEnough, DATABASE_URL_SECRET, ownerDatabaseUrl, passwordInUrl, roleDatabaseUrl, planChanges, planDeletes, awsStateBucket, isAzureName, isProjectId, renderMain, renderTfvars, stillPropagating, topUpAddressTags, type Answers, type PlanJson, type ReleaseImages } from "./config.ts";
 import { randomBytes } from "node:crypto";
 import { CommandError, run, runJson } from "./exec.ts";
 import * as gcp from "./gcp.ts";
 import { runJobIn, type Where } from "./jobs.ts";
+import * as aws from "./aws.ts";
 import { isResourceGroup, isSubscriptionId, isVaultName } from "./azure.ts";
 import { RELEASE, RELEASE_REGISTRY, RELEASE_TOKEN_SECRET, VENDORED_MODULE, prepareModule, usageReportId } from "./release.ts";
 import { askSecret, done, manual, select, spinning, warn, ask, bold, dim } from "./ui.ts";
@@ -26,8 +27,8 @@ export function save(dir: string, a: Answers) {
   writeFileSync(join(dir, ANSWERS), JSON.stringify(a, null, 2) + "\n");
   saved?.(a);
 }
-/** `azure`: the command works on an Azure install too (the others say they don't yet). */
-export function loadAnswers(dir: string, opts: { azure?: boolean } = {}): Answers {
+/** `azure`, `aws`: the command works on an install there too (the others say they don't yet). */
+export function loadAnswers(dir: string, opts: { azure?: boolean; aws?: boolean } = {}): Answers {
   let a: Answers;
   try {
     a = JSON.parse(readFileSync(join(dir, ANSWERS), "utf8")) as Answers;
@@ -36,6 +37,14 @@ export function loadAnswers(dir: string, opts: { azure?: boolean } = {}): Answer
   }
   if (a.host === "azure" && !opts.azure)
     throw new Error(`${a.project} is in Azure, where this command doesn't work yet. On Azure: kuriko install, policy, migrate and addresses.`);
+  if (a.host === "aws") {
+    if (!opts.aws) throw new Error(`${a.project} is in AWS, where this command doesn't work yet. On AWS: kuriko install, upgrade, destroy, policy, migrate and secrets.`);
+    // Its names go into aws's arguments and Terraform, so they're held to AWS's rules.
+    const w = a.aws;
+    if (!w || !aws.isPrefix(a.project) || !aws.isAwsRegion(a.region) || !/^\d{12}$/.test(w.account) || w.stateBucket !== awsStateBucket(a.project, w.account, a.region) || !/^[A-Z0-9]{1,32}$/.test(w.zones?.web ?? "") || !/^[A-Z0-9]{1,32}$/.test(w.zones?.tools ?? ""))
+      throw new Error(`${join(dir, ANSWERS)} doesn't describe an AWS install kuriko install made.`);
+    return a;
+  }
   if (a.host === "azure") {
     // Its names go into Azure's API addresses, so they're held to Azure's rules.
     const z = a.azure;

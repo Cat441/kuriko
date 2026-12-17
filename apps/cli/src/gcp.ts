@@ -434,21 +434,27 @@ export async function registryAccess(
   try {
     const repo = `${reg.owner}/${image}`;
     const basic = Buffer.from(`${username}:${secret}`).toString("base64");
-    const t = await fetch(`${await tokenRealm(reg.host)}?service=${encodeURIComponent(reg.host)}&scope=repository:${repo}:pull`, { headers: { authorization: `Basic ${basic}` } });
-    if (t.status === 401 || t.status === 403) return "denied";
-    if (!t.ok) return "unreachable";
-    // The Docker registry spec allows either name (Azure's registries answer access_token).
-    const body = (await t.json()) as { token?: string; access_token?: string };
-    const token = body.token ?? body.access_token;
+    // A registry that asks for Basic sign-in (ECR does) takes it on each request, with no token to get.
+    const challenge = (await fetch(`https://${reg.host}/v2/`)).headers.get("www-authenticate") ?? "";
+    let authorization = `Basic ${basic}`;
+    if (!/^basic\b/i.test(challenge)) {
+      const t = await fetch(`${await tokenRealm(reg.host)}?service=${encodeURIComponent(reg.host)}&scope=repository:${repo}:pull`, { headers: { authorization } });
+      if (t.status === 401 || t.status === 403) return "denied";
+      if (!t.ok) return "unreachable";
+      // The Docker registry spec allows either name (Azure's registries answer access_token).
+      const body = (await t.json()) as { token?: string; access_token?: string };
+      authorization = `Bearer ${body.token ?? body.access_token}`;
+    }
     const m = await fetch(`https://${reg.host}/v2/${repo}/manifests/${version}`, {
       method: "HEAD",
       headers: {
-        authorization: `Bearer ${token}`,
+        authorization,
         accept: "application/vnd.oci.image.index.v1+json, application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json, application/vnd.docker.distribution.manifest.list.v2+json",
       },
     });
     if (m.ok) return "ok";
-    if (m.status === 401 || m.status === 403) return "denied";
+    // ECR answers a key it can't read with 400.
+    if (m.status === 401 || m.status === 403 || (m.status === 400 && authorization.startsWith("Basic"))) return "denied";
     return m.status === 404 ? "missing" : "unreachable";
   } catch {
     return "unreachable";

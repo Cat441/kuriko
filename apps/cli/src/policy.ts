@@ -8,22 +8,25 @@ import { readIfExists, writeNew } from "./files.ts";
 import { join, resolve } from "node:path";
 import { gzipSync } from "node:zlib";
 import {
-  DEFAULT_CLIENTS, KNOWN_CLIENTS, clientLabel, knownClient, connectorChanges, describeChange, normalize, policyToFile, secretLabel, secretsOf, secretsSetting,
+  DEFAULT_CLIENTS, KNOWN_CLIENTS, clientLabel, knownClient, connectorChanges, describeChange, normalize, policyToFile, secretLabel, secretRefIn, secretsOf, secretsSetting,
   type PolicyChange, type PolicyState,
 } from "@kuriko/access";
 import { readPolicyFile } from "@kuriko/access/policy-yaml";
-import { isKurikoRun, urls, type Answers, type AzureAnswers, type KurikoRun } from "./config.ts";
+import { isKurikoRun, urls, type Answers, type AwsAnswers, type AzureAnswers, type KurikoRun } from "./config.ts";
 
 type AzureInstallAnswers = Answers & { azure: AzureAnswers };
+type AwsInstallAnswers = Answers & { aws: AwsAnswers };
 import { remotePolicy, remoteTask } from "./kuriko-run.ts";
+import * as aws from "./aws.ts";
 import * as azure from "./azure.ts";
 import * as gcp from "./gcp.ts";
-import { chooseWhere, installWhere, isAzure, nameOf, runJobIn, whereFlags, type GcpInstall, type Where } from "./jobs.ts";
+import { chooseWhere, installWhere, isAws, isAzure, isGcp, nameOf, runJobIn, whereFlags, type GcpInstall, type Where } from "./jobs.ts";
 import { offerCommit, ensureUpToDate } from "./gitops.ts";
 import { requireInstallsRoot, shortPath } from "./installs.ts";
 import { chooseInstall } from "./status.ts";
 import { inState, loadAnswers } from "./steps.ts";
 import { applyDataSourceSecrets, ownVaultSecrets } from "./azure-secrets.ts";
+import { applyAwsDataSourceSecrets, awsSourceSecrets } from "./aws-secrets.ts";
 import { datasetGrantTerraform } from "./handoff.ts";
 import { renderWarehouse, renderWarehouseGrant } from "./warehouse.ts";
 import { bold, confirm, dim, done, green, red, say, spinning, step, warn, yellow } from "./ui.ts";
@@ -61,7 +64,19 @@ ${body.join("\n")}
  */
 export function renderPolicyFile(a: Pick<Answers, "project" | "adminsGroup" | "buildersGroup" | "clients" | "warehouse" | "host">, groups = ""): string {
   if (a.host === "azure") return azurePolicyFile(renderPolicyFileGcp({ ...a, warehouse: { kind: "none" } }, groups), a);
+  if (a.host === "aws") return awsPolicyFile(renderPolicyFileGcp({ ...a, warehouse: { kind: "none" } }, groups));
   return renderPolicyFileGcp(a, groups);
+}
+
+/**
+ * An AWS install's: the same file, where credentials are in Secrets Manager, groups are as the company's
+ * IdP sends them, and there's no BigQuery.
+ */
+function awsPolicyFile(text: string): string {
+  return text
+    .replace(/Secret Manager/g, "Secrets Manager")
+    .replace(/#   warehouse: +# BigQuery[\s\S]*?#\n(?=#   snowflake:)/, "")
+    .replace("is fine); Kuriko's gateway can read only the ones named here.", "is fine); Kuriko's gateway can read only the ones named here and in the\n# Terraform module's data_source_secrets.");
 }
 
 /**
@@ -224,7 +239,7 @@ function jobResult<T>(a: Where, what: string, r: { code: number | null; logs: st
   const line = r.logs.find((l) => l.startsWith(RESULT_PREFIX));
   if (r.code === 0 && line) return JSON.parse(line.slice(RESULT_PREFIX.length)) as T;
   if (r.logs.some((l) => l.includes("Unknown task")))
-    throw new Error(`${nameOf(a)} is on a Kuriko version without ${tooOld}. Upgrade it first${isAzure(a) ? "" : ": kuriko upgrade"}`);
+    throw new Error(`${nameOf(a)} is on a Kuriko version without ${tooOld}. Upgrade it first${isGcp(a) ? ": kuriko upgrade" : ""}`);
   const tail = r.logs.filter((l) => !l.startsWith(RESULT_PREFIX)).slice(-8);
   throw new Error(`${what} failed in the cloud${tail.length ? `:\n${tail.map((l) => `  ${l}`).join("\n")}` : " (no logs yet; try again)"}`);
 }
@@ -242,6 +257,9 @@ async function policyJob<T>(a: Where, what: string, want: PolicyState, apply?: {
   const payload = gzipSync(JSON.stringify(policyToFile(want))).toString("base64");
   if (payload.length > MAX_PAYLOAD) throw new Error(`${POLICY_FILE} is too big to send to ${nameOf(a)} (${payload.length} characters compressed, at most ${MAX_PAYLOAD}).`);
   const args = ["scripts/policy.ts", apply ? "apply" : "plan", payload, ...(apply ? [apply.hash, `--by=${apply.by}`] : []), "--access-checked"];
+  // ECS takes far less in one run than the other clouds: about 30 KB of policy.yaml.
+  if (isAws(a) && aws.overridesSize(args) > aws.MAX_OVERRIDES)
+    throw new Error(`${POLICY_FILE} is too big to send to ${nameOf(a)}'s migrate task: ECS takes at most ${aws.MAX_OVERRIDES} characters, and this is ${aws.overridesSize(args)} (compressed).`);
   const state = Buffer.from(JSON.stringify(want)).toString("base64");
   const older = apply ? ["policy-apply", state, apply.by, apply.hash] : ["policy-plan", state];
   const r = await spinning(what, async () => {
@@ -291,18 +309,19 @@ export interface PolicyOptions {
   region?: string;
   subscription?: string;
   resourceGroup?: string;
+  prefix?: string;
   file?: string;
 }
 
 /** The install's folder in the installs repo, kept up to date with the team's git. */
 async function chooseOwnInstall(dir?: string) {
   await ensureUpToDate(requireInstallsRoot(process.cwd(), dir));
-  return chooseInstall(dir, `Which install's policy?`, ["installed"], { partial: "finish it with kuriko install" }, { azure: true });
+  return chooseInstall(dir, `Which install's policy?`, ["installed"], { partial: "finish it with kuriko install" }, { azure: true, aws: true });
 }
 
 export async function policy(mode: "plan" | "apply", opts: PolicyOptions) {
-  const byProject = opts.project !== undefined || opts.cloud !== undefined || opts.subscription !== undefined || opts.resourceGroup !== undefined;
-  if (byProject && opts.dir) throw new Error("Say which install by where it is (--project, or --cloud azure) or by --dir, not both.");
+  const byProject = opts.project !== undefined || opts.cloud !== undefined || opts.subscription !== undefined || opts.resourceGroup !== undefined || opts.prefix !== undefined;
+  if (byProject && opts.dir) throw new Error("Say which install by where it is (--project, or --cloud azure or aws) or by --dir, not both.");
   if (!byProject && (opts.region || opts.file)) throw new Error("--region and --file go with --project: kuriko policy plan --project <project-id> --file policy.yaml");
   const where = byProject ? chooseWhere(opts, `policy ${mode}`) : null;
   if (byProject && !existsSync(resolve(opts.file ?? POLICY_FILE))) throw new Error(`There's no policy file at ${shortPath(resolve(opts.file ?? POLICY_FILE))}. Say where it is: --file <path>`);
@@ -310,14 +329,16 @@ export async function policy(mode: "plan" | "apply", opts: PolicyOptions) {
   step("Checking this machine");
   // The install's folder and answers, or just where it is. With a folder Kuriko can also be the one running it.
   const dir = byProject ? null : await chooseOwnInstall(opts.dir);
-  const full = dir ? loadAnswers(dir, { azure: true }) : null;
+  const full = dir ? loadAnswers(dir, { azure: true, aws: true }) : null;
   const a: Where = full ? installWhere(full) : where!;
   const remote = full && isKurikoRun(full) ? full : null;
   if (isAzure(a)) await azure.requireSignIn();
+  else if (isAws(a)) await aws.requireSignIn();
   else await gcp.requireSignIn(remote || byProject ? { gcloudOnly: true } : {});
-  // Where secrets named by their name alone are: the install's project, or its Key Vault.
-  let store = isAzure(a) ? "" : a.project;
+  // Where secrets named by their name alone are: the install's project, its Key Vault, or its account and region.
+  let store = isGcp(a) ? a.project : "";
   if (isAzure(a)) store = (await azureSecrets(a)).vault;
+  else if (isAws(a)) store = (await awsSecrets(a)).store;
   else if (byProject) {
     if (!(await gcp.jobExists(a.project, a.region, "kuriko-migrate"))) throw new Error(`${a.project} has no kuriko-migrate job in ${a.region}. Is Kuriko applied there yet, and is --region the module's region?`);
   } else if (!remote && !(await inState(dir!, "module.kuriko.google_cloud_run_v2_job.migrate"))) throw new Error(`${a.project} isn't fully installed yet. Finish it with kuriko install`);
@@ -354,6 +375,8 @@ export async function policy(mode: "plan" | "apply", opts: PolicyOptions) {
   // module is always what grants it, folder or not.
   // With an Azure install's folder, the list in its main.tf is changed here, for secrets in Kuriko's own vault.
   const ownList = isAzure(a) && full && !remote ? ownVaultSecrets(secretsOf(want), store) : null;
+  // On AWS the list takes names and ARNs alike, so with a folder it can always be changed here.
+  const awsList = isAws(a) && full ? awsSourceSecrets(secretsOf(want), store) : null;
   const moduleGrants = byProject || (isAzure(a) && !ownList);
   const access: SourceAccess = moduleGrants ? { allow: [], disallow: [] } : planned.access;
   if (missing.length) {
@@ -365,6 +388,14 @@ export async function policy(mode: "plan" | "apply", opts: PolicyOptions) {
           `  read -s TOKEN && printf '%s' "$TOKEN" | az keyvault secret set --vault-name ${vault} --name ${name} --file /dev/stdin -o none && unset TOKEN`,
       );
     }
+    if (isAws(a)) {
+      const name = missing[0]!.replace(/^arn:[^:]+:secretsmanager:[^:]+:[^:]+:secret:/, "");
+      throw new Error(
+        `Secrets Manager has no ${names} (or your account can't see ${missing.length > 1 ? "them" : "it"}). Whoever manages credentials creates it, e.g.:\n` +
+          `  read -s TOKEN && printf '%s' "$TOKEN" | aws secretsmanager create-secret --region ${a.region} --name ${name} --secret-string file:///dev/stdin --query Name --output text && unset TOKEN`,
+      );
+    }
+    if (!isGcp(a)) throw new Error(`Unreachable: ${nameOf(a)}`);
     if (remote) throw new Error(`${a.project} has no secret ${names} yet. Store ${missing.length > 1 ? "each one" : "it"} first (it goes straight to your install's Secret Manager):\n${missing.map((s) => `  kuriko secret set ${s.split("/").pop()} --dir ${a.project}`).join("\n")}`);
     const [project, name] = missing[0]!.split("/").filter((_, i) => i % 2 === 1);
     throw new Error(
@@ -376,7 +407,7 @@ export async function policy(mode: "plan" | "apply", opts: PolicyOptions) {
   if (secrets.length) done(`Secrets exist: ${secrets.map((s) => secretLabel(s, store)).join(", ")}`);
   const have: PolicyState = { roles: [], grants: [], clients: [], reviews: want.reviews, analytics: want.analytics, usageReport: want.usageReport, maxRecordsPerDay: want.maxRecordsPerDay, connectors: plan.connectors };
   // BigQuery datasets are the company's own, so they're checked as you, from here, either way.
-  const datasets = isAzure(a) ? null : await spinning("Checking which BigQuery datasets the gateway can read", () => datasetAccess(a, have, want));
+  const datasets = !isGcp(a) ? null : await spinning("Checking which BigQuery datasets the gateway can read", () => datasetAccess(a, have, want));
   if (plan.lastApply) say(dim(`  Last applied ${new Date(plan.lastApply.at).toLocaleString()} by ${plan.lastApply.appliedBy}`));
   else say(dim("  This would be the first apply. After it, access changes only go through this file."));
   if (moduleGrants) showSecretAccess(store, secrets, planned.access.allow, planned.access.disallow, dir ? join(dir, "main.tf") : null);
@@ -393,7 +424,7 @@ export async function policy(mode: "plan" | "apply", opts: PolicyOptions) {
   // Per-person sources: the source's OAuth app must send people back here.
   const perPerson = want.connectors.filter((c) => c.mode === "delegated");
   if (perPerson.length) {
-    const at = isAzure(a) ? await azureUrls(a) : await gcpUrls(a, remote);
+    const at = isAzure(a) ? await azureUrls(a) : isAws(a) ? await awsUrls(a) : await gcpUrls(a, remote);
     if (at) {
       const gw = at.mcp.replace(/\/mcp$/, "");
       for (const c of perPerson) say(dim(`  ${c.id}: set the OAuth redirect URI to ${gw}/connect/callback; people connect at ${at.web}/connect/${c.id}`));
@@ -408,7 +439,7 @@ export async function policy(mode: "plan" | "apply", opts: PolicyOptions) {
   if (apps.length)
     warn(`${apps.map((c) => clientLabel(c.client)).join(", ")} can't sign anyone in any more, and ${apps.length === 1 ? "its" : "their"} current sessions stop within an hour. People's access is unchanged in the apps that remain.`);
   if (access.disallow.length) warn(`Kuriko gives up ${access.disallow.length === 1 ? "a secret" : "secrets"} the file no longer names. Nobody loses access; the secret${access.disallow.length === 1 ? " itself is" : "s themselves are"} kept.`);
-  if (datasets && !isAzure(a)) showDatasetAccess(a, datasets);
+  if (datasets && isGcp(a)) showDatasetAccess(a, datasets);
   if (mode === "plan") {
     const again = byProject ? ` ${whereFlags(a, opts.region)} --file ${shortPath(file)}` : "";
     say(`\n${dim(`Plan only: nothing was changed. Apply with: kuriko policy apply${again}`)}`);
@@ -424,13 +455,18 @@ export async function policy(mode: "plan" | "apply", opts: PolicyOptions) {
     await spinning(`Changing data_source_secrets in ${shortPath(join(dir!, "main.tf"))} and applying it`, () => applyDataSourceSecrets(dir!, full as AzureInstallAnswers, ownList));
     done(`The gateway reads exactly the secrets ${POLICY_FILE} names ${dim("(new access can take a few minutes to reach it)")}`);
   }
+  if (awsList && (access.allow.length || access.disallow.length)) {
+    await spinning(`Changing data_source_secrets in ${shortPath(join(dir!, "main.tf"))} and applying it`, () => applyAwsDataSourceSecrets(dir!, full as AwsInstallAnswers, awsList));
+    done(`The gateway reads exactly the secrets ${POLICY_FILE} names ${dim("(the gateway restarts with the new list)")}`);
+  }
+  if (isAws(a)) say(dim("  The apply waits for CloudTrail to show who started it: usually a few minutes, at most twenty."));
   const { changes: applied, by } = remote
     ? await remoteTask<{ changes: PolicyChange[]; by: string }>(remote, "policy-apply", { file: text, hash: plan.hash }, "Applying")
-    : await applyInCloud(a, want, plan.hash, isAzure(a) ? await azure.account() : await gcp.account(), access);
+    : await applyInCloud(a, want, plan.hash, isAzure(a) ? await azure.account() : isAws(a) ? await aws.callerArn() : await gcp.account(), access);
   const result = { changes: applied };
   const total = result.changes.length + access.allow.length + access.disallow.length;
   done(`${nameOf(a)} matches ${POLICY_FILE} (${total} change${total === 1 ? "" : "s"}, recorded in the audit log as ${by})`);
-  if (access.allow.length) say(dim("  New secret access can take a minute or two to reach Google's servers."));
+  if (access.allow.length && isGcp(a)) say(dim("  New secret access can take a minute or two to reach Google's servers."));
   if (!byProject) await offerCommit([file], `Policy for ${nameOf(a)}: ${result.changes.length ? result.changes.map(describeChange).slice(0, 3).join("; ") + (result.changes.length > 3 ? "; …" : "") : "first apply"}`);
 }
 
@@ -457,7 +493,7 @@ export interface CloudPlan {
 export async function planInCloud(a: Where, want: PolicyState): Promise<CloudPlan> {
   const missing: string[] = [];
   await spinning("Checking the secrets it names exist", async () => {
-    const exists = isAzure(a) ? keyVaultSecretExists() : gcp.secretExists;
+    const exists = isAzure(a) ? keyVaultSecretExists() : isAws(a) ? async (s: string) => (await aws.secretState(a, s)) === "exists" : gcp.secretExists;
     for (const s of secretsOf(want)) if (!(await exists(s))) missing.push(s);
   });
   const empty: SourceAccess = { allow: [], disallow: [] };
@@ -476,7 +512,13 @@ export async function planInCloud(a: Where, want: PolicyState): Promise<CloudPla
     return true;
   });
   const have: PolicyState = { roles: [], grants: [], clients: [], reviews: want.reviews, analytics: want.analytics, usageReport: want.usageReport, maxRecordsPerDay: want.maxRecordsPerDay, connectors: plan.connectors };
-  const access = await spinning("Checking which secrets the gateway can read", () => (isAzure(a) ? azureSecrets(a).then((s) => listedAccess(s.listed, secretsOf(want))) : sourceAccess(a, have, want)));
+  const access = await spinning("Checking which secrets the gateway can read", () =>
+    isAzure(a)
+      ? azureSecrets(a).then((s) => listedAccess(s.listed, secretsOf(want)))
+      : isAws(a)
+        ? awsSecrets(a).then((s) => listedAccess(s.listed, secretsOf(want), true))
+        : sourceAccess(a, have, want),
+  );
   return { plan, access, missing };
 }
 
@@ -492,10 +534,10 @@ export async function applyInCloud(a: Where, want: PolicyState, hash: string, by
     if (fresh.plan.hash !== hash) throw new Error("The install changed since that plan (someone else applied, or the file differs). Run kuriko policy plan again.");
     access = fresh.access;
   }
-  // On Azure only the module grants secret access, so there's never any to give or take here.
-  if (!isAzure(a)) await giveAccess(a, access);
+  // On Azure and AWS only the module grants secret access, so there's never any to give or take here.
+  if (isGcp(a)) await giveAccess(a, access);
   const result = await policyJob<{ changes: PolicyChange[]; appliedBy?: string }>(a, "Applying, in the cloud", want, { hash, by });
-  if (!isAzure(a)) await takeAccess(a, access);
+  if (isGcp(a)) await takeAccess(a, access);
   // What the audit log says: the install's own account of who, where it gives one.
   return { changes: result.changes, by: result.appliedBy ?? by };
 }
@@ -570,14 +612,15 @@ function showSecretAccess(store: string, wanted: readonly string[], waiting: rea
   if (unused.length) say(dim(`  No longer named here, so the module's data_source_secrets can drop: ${unused.map((s) => secretLabel(s, store)).join(", ")}`));
 }
 
-/** As applyInitialPolicy, for an Azure install: its data sources' secret access is the module's, never given here. */
-async function applyInitialAzurePolicy(a: Answers, file: string) {
-  const at = installWhere(a) as azure.AzureInstall;
-  const { vault } = await azureSecrets(at);
-  const want = readPolicyFile(readFileSync(file, "utf8"), vault);
+/** As applyInitialPolicy, for an Azure or AWS install: its data sources' secret access is the module's, never given here. */
+async function applyInitialModulePolicy(a: Answers, file: string) {
+  const at = installWhere(a);
+  const store = isAzure(at) ? (await azureSecrets(at)).vault : isAws(at) ? (await awsSecrets(at)).store : "";
+  const want = readPolicyFile(readFileSync(file, "utf8"), store);
   const plan = await policyJob<Plan>(at, "Reading the install's access, in the cloud", want);
   if (plan.lastApply) return done(`Access comes from ${POLICY_FILE} (change it with kuriko policy apply)`);
-  await policyJob(at, `Applying ${POLICY_FILE}, in the cloud`, want, { hash: plan.hash, by: await azure.account() });
+  if (isAws(at)) say(dim("  The apply waits for CloudTrail to show who started it: usually a few minutes, at most twenty."));
+  await policyJob(at, `Applying ${POLICY_FILE}, in the cloud`, want, { hash: plan.hash, by: isAws(at) ? await aws.callerArn() : await azure.account() });
   done(`Roles for your two groups, from ${POLICY_FILE}`);
 }
 
@@ -591,6 +634,28 @@ async function azureUrls(a: azure.AzureInstall): Promise<{ mcp: string; web: str
   const fqdn = async (app: string) => (await azure.containerApp(a, app)).properties?.configuration?.ingress?.fqdn;
   const [gateway, web] = [await fqdn("kuriko-gateway"), await fqdn("kuriko-web")];
   return gateway && web ? { mcp: `https://${gateway}/mcp`, web: `https://${web}` } : null;
+}
+
+async function awsUrls(a: aws.AwsInstall): Promise<{ mcp: string; web: string } | null> {
+  const d = await aws.taskDefinition(a, "migrate");
+  const [mcp, web] = d ? [aws.taskSetting(d, "KURIKO_GATEWAY_RESOURCE"), aws.taskSetting(d, "BETTER_AUTH_URL")] : [];
+  return mcp && web ? { mcp, web } : null;
+}
+
+/**
+ * An AWS install's secrets, from its migrate task's definition, as the module set it up: where a secret
+ * named by its name alone is (the install's account and region, as a partial ARN), and the secrets
+ * data_source_secrets lets the gateway read, in the same form as the file's.
+ */
+export async function awsSecrets(a: aws.AwsInstall): Promise<{ store: string; listed: string[] }> {
+  const d = await aws.taskDefinition(a, "migrate");
+  if (!d) throw new Error(`${a.prefix} has no migrate task in ${a.region}. Is Kuriko applied there yet, and are --prefix and --region the module's?`);
+  const region = aws.taskSetting(d, "KURIKO_AWS_REGION");
+  const account = aws.taskSetting(d, "KURIKO_AWS_ACCOUNT");
+  if (!region || !account) throw new Error(`${a.prefix}'s migrate task doesn't say which account it's in. Apply a newer version of the module first.`);
+  const store = aws.secretArnPrefix(region, account);
+  const listed = (JSON.parse(aws.taskSetting(d, "KURIKO_DATA_SOURCE_SECRETS") ?? "[]") as string[]).map(secretRefIn(store));
+  return { store, listed };
 }
 
 /**
@@ -607,11 +672,12 @@ export async function azureSecrets(a: azure.AzureInstall): Promise<{ vault: stri
 }
 
 /**
- * On Azure, the gateway reads exactly the secrets the module's data_source_secrets lists, so access is
- * that list compared with the file's: which to add, and which it can drop. Key Vault addresses ignore case.
+ * On Azure and AWS, the gateway reads exactly the secrets the module's data_source_secrets lists, so access is
+ * that list compared with the file's: which to add, and which it can drop. Key Vault addresses ignore case;
+ * Secrets Manager's names don't.
  */
-export function listedAccess(listed: readonly string[], wanted: readonly string[]): SourceAccess {
-  const key = (s: string) => s.toLowerCase().replace(/\/$/, "");
+export function listedAccess(listed: readonly string[], wanted: readonly string[], caseMatters = false): SourceAccess {
+  const key = (s: string) => (caseMatters ? s : s.toLowerCase()).replace(/\/$/, "");
   const has = new Set(listed.map(key));
   const named = new Set(wanted.map(key));
   return { allow: wanted.filter((s) => !has.has(key(s))), disallow: listed.filter((s) => !named.has(key(s))) };
@@ -671,7 +737,7 @@ export async function ensureSecretAccess(a: Answers, dir: string) {
 export async function applyInitialPolicy(a: Answers, dir: string, groups = "") {
   const file = join(dir, POLICY_FILE);
   writeNew(file, renderPolicyFile(a, groups));
-  if (a.host === "azure") return applyInitialAzurePolicy(a, file);
+  if (a.host === "azure" || a.host === "aws") return applyInitialModulePolicy(a, file);
   const want = readPolicyFile(readFileSync(file, "utf8"), a.project);
   const plan = await policyJob<Plan>(a, "Reading the install's access, in the cloud", want);
   if (plan.lastApply) return done(`Access comes from ${POLICY_FILE} (change it with kuriko policy apply)`);
